@@ -107,7 +107,11 @@ pub(crate) fn attrs_from_flags(flags: Flags) -> TerminalAttrs {
     )
 }
 
-fn color_to_rgb(color: Color, palette: &TerminalPalette, overrides: &Colors) -> TerminalColor {
+pub(crate) fn color_to_rgb(
+    color: Color,
+    palette: &TerminalPalette,
+    overrides: &Colors,
+) -> TerminalColor {
     match color {
         Color::Named(named) => palette_slot_color(named as usize, palette, overrides),
         Color::Spec(rgb) => TerminalColor::rgb(rgb.r, rgb.g, rgb.b),
@@ -250,10 +254,15 @@ pub(crate) fn style_origin_for_cell(
     if attrs.inverse() {
         std::mem::swap(&mut foreground, &mut background);
     }
-    TerminalStyleOrigin::new(
+    let origin = TerminalStyleOrigin::new(
         !matches!(foreground, Color::Named(NamedColor::Foreground)),
         !matches!(background, Color::Named(NamedColor::Background)),
-    )
+    );
+    if matches!(foreground, Color::Named(NamedColor::Background)) {
+        origin.with_foreground_default_background()
+    } else {
+        origin
+    }
 }
 
 #[cfg(test)]

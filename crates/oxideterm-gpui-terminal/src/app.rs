@@ -21,11 +21,12 @@ use gpui::{
 };
 use oxideterm_ssh::SshConnectionHandle;
 use oxideterm_terminal::{
-    GraphicsOptions, KittyFileTransmissionControl, LocalPtyConfig, SerialControlLine,
-    SerialControlState, SerialDisplayMode, SerialLineEnding, SerialRuntimeOptions, SerialSendMode,
-    SerialSessionConfig, ShellIntegrationLifecycleState, ShellIntegrationStatus, SshSessionConfig,
-    TelnetSessionConfig, TermMode, TerminalCell, TerminalCommandMark, TerminalCommandMarkClosedBy,
-    TerminalCommandMarkConfidence, TerminalCommandMarkDetectionSource, TerminalCommandMarkEvent,
+    BleConnectionStatus, BleSessionConfig, GraphicsOptions, KittyFileTransmissionControl,
+    LocalPtyConfig, SerialControlLine, SerialControlState, SerialDisplayMode, SerialLineEnding,
+    SerialRuntimeOptions, SerialSendMode, SerialSessionConfig, ShellIntegrationLifecycleState,
+    ShellIntegrationStatus, SshSessionConfig, TelnetSessionConfig, TermMode, TerminalCell,
+    TerminalCommandMark, TerminalCommandMarkClosedBy, TerminalCommandMarkConfidence,
+    TerminalCommandMarkDetectionSource, TerminalCommandMarkEvent,
     TerminalCwdIntegrationLaunchState, TerminalDrainBudget, TerminalDrainReport,
     TerminalEditorApplication, TerminalEditorClipboardOperation, TerminalEditorIntegrationEvent,
     TerminalEvent, TerminalLifecycle, TerminalOutputProcessor, TerminalProcessInfo,
@@ -56,6 +57,7 @@ use oxideterm_terminal_recording::{
 };
 
 mod command_folding;
+mod image_animation;
 mod image_cache;
 mod ime;
 mod interactions;
@@ -109,6 +111,8 @@ pub enum TerminalShortcut {
     Kill,
     WordBackward,
     WordForward,
+    SuggestPrevious,
+    SuggestNext,
     PageUp,
     PageDown,
     LineUp,
@@ -188,9 +192,8 @@ pub enum TerminalPaneEvent {
     // The pane retains the hovered value; Workspace owns tooltip timing and placement.
     HoverTooltipChanged,
     // Persistence stays workspace-owned because panes do not own saved connection profiles.
-    SerialLineEndingsChanged {
-        input: Option<SerialLineEnding>,
-        output: Option<SerialLineEnding>,
+    SerialRuntimeOptionsChanged {
+        options: SerialRuntimeOptions,
     },
     TelnetLineEndingsChanged {
         input: Option<SerialLineEnding>,
@@ -317,6 +320,16 @@ pub struct TerminalSerialStatus {
     pub can_reconnect: bool,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TerminalBleStatus {
+    pub config: BleSessionConfig,
+    pub lifecycle: TerminalLifecycle,
+    pub connection_status: BleConnectionStatus,
+    pub runtime_options: SerialRuntimeOptions,
+    /// ATT MTU negotiated at runtime; `None` before the first worker event.
+    pub negotiated_mtu: Option<u16>,
+}
+
 /// A serial operation requested by another application-owned surface.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TerminalSerialAction {
@@ -421,6 +434,7 @@ fn populate_default_session_log_context(
         TerminalSessionKind::Telnet => "telnet",
         TerminalSessionKind::Mosh => "mosh",
         TerminalSessionKind::Serial => "serial",
+        TerminalSessionKind::Ble => "ble",
     };
     if context.protocol.is_empty() {
         context.protocol = protocol.to_string();
@@ -465,6 +479,7 @@ pub struct TerminalPane {
     // The backend kind is immutable for the pane's full lifetime.
     session_kind: TerminalSessionKind,
     serial_session_config: Option<SerialSessionConfig>,
+    ble_session_config: Option<BleSessionConfig>,
     serial_port_available: Option<bool>,
     control_bar_expanded: bool,
     focus_handle: FocusHandle,
@@ -569,6 +584,7 @@ pub struct TerminalPane {
     command_history: SharedTerminalCommandHistory,
     // Shell integration opens this boundary at a prompt and command submission closes it.
     autosuggest_prompt_active: bool,
+    autosuggest_input_start: Option<oxideterm_terminal::TerminalCommandPosition>,
     autosuggest_selected_index: Option<usize>,
     autosuggest_scroll: gpui::ScrollHandle,
     autosuggest_dismissed_query: Option<String>,
@@ -1033,6 +1049,30 @@ impl TerminalPane {
         Ok(pane)
     }
 
+    pub fn new_ble_with_preferences(
+        config: BleSessionConfig,
+        adapter_guard: Option<oxideterm_terminal::BleAdapterGuard>,
+        preferences: TerminalUiPreferences,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        i18n: oxideterm_i18n::I18n,
+    ) -> Result<Self> {
+        let session_config = config.clone();
+        let terminal = Arc::new(Mutex::new(TerminalSession::ble_with_graphics_and_encoding(
+            config,
+            adapter_guard,
+            DEFAULT_COLS,
+            DEFAULT_ROWS,
+            graphics_options_from_preferences(&preferences),
+            preferences.terminal_encoding,
+            preferences.scrollback_lines,
+            i18n,
+        )));
+        let mut pane = Self::from_session(terminal, preferences, window, cx)?;
+        pane.ble_session_config = Some(session_config);
+        Ok(pane)
+    }
+
     pub fn open_serial_session_with_preferences(
         config: SerialSessionConfig,
         preferences: &TerminalUiPreferences,
@@ -1241,6 +1281,7 @@ impl TerminalPane {
             terminal,
             session_kind,
             serial_session_config: None,
+            ble_session_config: None,
             serial_port_available: None,
             control_bar_expanded: true,
             focus_handle,
@@ -1337,6 +1378,7 @@ impl TerminalPane {
             input_tracker: TerminalInputTracker::default(),
             command_history: preferences.command_history.clone(),
             autosuggest_prompt_active: false,
+            autosuggest_input_start: None,
             autosuggest_selected_index: None,
             autosuggest_scroll: gpui::ScrollHandle::new(),
             autosuggest_dismissed_query: None,
@@ -1742,6 +1784,7 @@ impl TerminalPane {
             && self.autosuggest_prompt_active
             && self.history_input_available(mode)
             && !self.input_tracker.untracked
+            && !self.input_tracker.recovered_from_screen
             && self.input_tracker.value.is_empty()
             && self.marked_text.is_none()
             && self.pending_paste.is_none()
@@ -1807,10 +1850,21 @@ impl TerminalPane {
     }
 
     fn history_input_available(&self, mode: TermMode) -> bool {
-        let prompt_available = match &self.serial_session_config {
-            Some(config) => {
-                config.runtime_options.display_mode == SerialDisplayMode::Text
-                    && config.runtime_options.send_mode == SerialSendMode::Text
+        // Serial and BLE consoles share runtime options; an opaque send or
+        // display mode cannot be reconstructed as history text input.
+        let transport_options = self
+            .serial_session_config
+            .as_ref()
+            .map(|config| config.runtime_options)
+            .or_else(|| {
+                self.ble_session_config
+                    .as_ref()
+                    .map(|config| config.runtime_options)
+            });
+        let prompt_available = match transport_options {
+            Some(options) => {
+                options.display_mode == SerialDisplayMode::Text
+                    && options.send_mode == SerialSendMode::Text
                     // Device consoles usually have no OSC prompt markers. If supplied, keep
                     // respecting them so input to a running command is not treated as a prompt.
                     && (!self.shell_integration_status.detected || self.autosuggest_prompt_active)
@@ -1839,11 +1893,14 @@ impl TerminalPane {
             .get(self.snapshot.cursor_row)
             .is_some_and(|row| row.active_input);
         if !self.preferences.autosuggest_enabled
+            || (self.input_tracker.recovered_from_screen && self.autosuggest_input_start.is_none())
             || (!self.autosuggest_prompt_active
                 && !self.is_serial_transport()
                 && !matches!(
                     self.session_kind,
-                    TerminalSessionKind::Telnet | TerminalSessionKind::Mosh
+                    TerminalSessionKind::Telnet
+                        | TerminalSessionKind::Mosh
+                        | TerminalSessionKind::Ble
                 ))
             || self.marked_text.is_some()
             || self.tmux_prompt.is_some()
@@ -1880,15 +1937,65 @@ impl TerminalPane {
         cx.notify();
     }
 
+    fn recover_terminal_autosuggest_input(&mut self) {
+        if (!self.input_tracker.untracked && !self.input_tracker.recovered_from_screen)
+            || (self.input_tracker.untracked && !self.input_tracker.screen_recovery_allowed)
+            // After an edit, the local prediction includes input the shell may not have echoed.
+            || self.input_tracker.recovered_input_edited
+            || !self.history_input_available(self.render_mode)
+            || self.marked_text.is_some()
+            || self.privilege_prompt_inline_hint.is_some()
+        {
+            return;
+        }
+        let Some(value) = self
+            .autosuggest_input_start
+            .and_then(|start| interactions::terminal_prompt_input(&self.snapshot, start))
+        else {
+            if self.input_tracker.recovered_from_screen {
+                self.input_tracker.invalidate();
+                self.input_tracker.screen_recovery_allowed = true;
+                self.autosuggest_selected_index = None;
+            }
+            return;
+        };
+        if !self.input_tracker.untracked
+            && self.input_tracker.value == *value
+            && self.input_tracker.cursor_index == value.len()
+        {
+            return;
+        }
+        self.input_tracker.recover(value);
+        self.autosuggest_selected_index = None;
+        self.autosuggest_dismissed_query = None;
+    }
+
     fn fill_terminal_autosuggest_command(
         &mut self,
         command: &str,
         append_enter: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(state) = self.input_tracker.tracked_state() else {
+        if self.input_tracker.untracked {
             return false;
-        };
+        }
+        let state = self.input_tracker.state();
+        if self.input_tracker.recovered_from_screen {
+            // A shell redraw can lag newer input. Never edit or execute against a stale line.
+            let (snapshot, mode) = {
+                let terminal = self.terminal.lock();
+                (terminal.snapshot(), terminal.mode())
+            };
+            if !self.history_input_available(mode) {
+                return false;
+            }
+            let confirmed = self
+                .autosuggest_input_start
+                .and_then(|start| interactions::terminal_prompt_input(&snapshot, start));
+            if confirmed.as_deref().map(|text| text.as_str()) != Some(state.value.as_str()) {
+                return false;
+            }
+        }
         let mode = self.terminal.lock().mode();
         let Some(bytes) =
             interactions::terminal_autosuggest_edit_bytes(&state, command, append_enter, mode)
@@ -2336,6 +2443,22 @@ impl TerminalPane {
         self.serial_session_config.is_some()
     }
 
+    pub fn is_ble_transport(&self) -> bool {
+        self.ble_session_config.is_some()
+    }
+
+    pub fn ble_status(&self) -> Option<TerminalBleStatus> {
+        let config = self.ble_session_config.clone()?;
+        let terminal = self.terminal.lock();
+        Some(TerminalBleStatus {
+            config,
+            lifecycle: terminal.lifecycle(),
+            connection_status: terminal.ble_connection_status().unwrap_or_default(),
+            runtime_options: terminal.serial_runtime_options().unwrap_or_default(),
+            negotiated_mtu: terminal.ble_negotiated_mtu(),
+        })
+    }
+
     pub fn serial_status(&self) -> Option<TerminalSerialStatus> {
         let config = self.serial_session_config.clone()?;
         let terminal = self.terminal.lock();
@@ -2512,6 +2635,9 @@ impl TerminalPane {
         if let Some(config) = self.serial_session_config.as_mut() {
             config.runtime_options = options;
         }
+        if let Some(config) = self.ble_session_config.as_mut() {
+            config.runtime_options = options;
+        }
         if previous_options.is_some_and(|previous| {
             previous.display_mode != options.display_mode || previous.send_mode != options.send_mode
         }) {
@@ -2520,17 +2646,15 @@ impl TerminalPane {
             self.autosuggest_selected_index = None;
             self.autosuggest_dismissed_query = None;
         }
-        let changed_input = previous_options
-            .filter(|previous| previous.line_ending != options.line_ending)
-            .map(|_| options.line_ending);
-        let changed_output = previous_options
-            .filter(|previous| previous.output_line_ending != options.output_line_ending)
-            .map(|_| options.output_line_ending);
-        if changed_input.is_some() || changed_output.is_some() {
-            cx.emit(TerminalPaneEvent::SerialLineEndingsChanged {
-                input: changed_input,
-                output: changed_output,
-            });
+        if let Some(previous) = previous_options
+            && (previous.line_ending != options.line_ending
+                || previous.output_line_ending != options.output_line_ending
+                || previous.send_mode != options.send_mode
+                || previous.display_mode != options.display_mode
+                || previous.local_echo != options.local_echo)
+            && (self.is_serial_transport() || self.is_ble_transport())
+        {
+            cx.emit(TerminalPaneEvent::SerialRuntimeOptionsChanged { options });
         }
         cx.notify();
         Ok(())
@@ -3426,12 +3550,7 @@ impl TerminalPane {
             .ok_or_else(|| std::io::Error::other("Kitty file transmission is unavailable"))
             .and_then(KittyFileTransmissionControl::authorize_for_session);
         match result {
-            Ok(sandbox_path) => {
-                // Clipboard export is the explicit user-authorized capability boundary;
-                // the path is never retained by pane state, logs, or persistence.
-                cx.write_to_clipboard(ClipboardItem::new_string(
-                    sandbox_path.to_string_lossy().into_owned(),
-                ));
+            Ok(()) => {
                 self.emit_kitty_file_transmission_notice(
                     labels.allowed_title.clone(),
                     labels.allowed_description.clone(),
@@ -4068,6 +4187,15 @@ impl TerminalPane {
                 TerminalEventEffect::default()
             }
             TerminalEvent::ShellIntegration(event) => {
+                self.autosuggest_input_start = match event.kind {
+                    oxideterm_terminal::ShellIntegrationEventKind::CommandStart => {
+                        Some(oxideterm_terminal::TerminalCommandPosition {
+                            line: event.line,
+                            column: event.col,
+                        })
+                    }
+                    _ => None,
+                };
                 if event.kind == oxideterm_terminal::ShellIntegrationEventKind::PromptStart {
                     self.input_tracker.reset();
                     self.autosuggest_selected_index = None;
@@ -4162,14 +4290,21 @@ impl TerminalPane {
                         }
                     }
                     TerminalCommandMarkEvent::Reset => {
+                        self.autosuggest_input_start = None;
                         self.clear_visual_command_marks();
                     }
                     TerminalCommandMarkEvent::HistoryTrimmed { lines } => {
+                        self.autosuggest_input_start =
+                            self.autosuggest_input_start.and_then(|mut start| {
+                                start.line = start.line.checked_sub(lines)?;
+                                Some(start)
+                            });
                         self.command_marks
                             .retain_mut(|mark| mark.trim_history(lines));
                         self.command_fact_ledger.trim_history(lines);
                     }
                     TerminalCommandMarkEvent::Reflowed { cols, rows, marks } => {
+                        self.autosuggest_input_start = None;
                         self.apply_reflowed_command_marks(cols, rows, marks);
                     }
                 }
@@ -4763,6 +4898,7 @@ impl TerminalPane {
             self.snapshot = self.stamp_snapshot(snapshot);
             self.mark_terminal_content_changed(cx);
             if grid_changed {
+                self.autosuggest_input_start = None;
                 // Keep collapse identities while the parser publishes rebased boundaries.
                 self.command_reflow_pending = true;
             }

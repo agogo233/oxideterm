@@ -27,7 +27,7 @@ use crate::recording_output::RecordingOutput;
 use alacritty_terminal::{
     event::{Event, EventListener, Notify, OnResize, WindowSize},
     sync::FairMutex,
-    term::{Term, TermMode},
+    term::Term,
     tty::{self, EventedPty, EventedReadWrite},
     vte::ansi,
 };
@@ -42,7 +42,7 @@ use oxideterm_terminal_graphics::{
 use polling::{Event as PollingEvent, Events, PollMode, Poller};
 
 use crate::{
-    TerminalEvent, TerminalOutputProcessor, TerminalSize,
+    LocalProtocolReplies, TerminalEvent, TerminalOutputProcessor, TerminalPalette, TerminalSize,
     backpressure::{
         LOCAL_MAX_LOCKED_PARSE_BYTES, LOCAL_PTY_READ_BUFFER_BYTES, MagicScanWindow,
         TerminalMagicKind, Utf8ResidualGuard,
@@ -66,6 +66,7 @@ pub(crate) enum LocalGraphicsMsg {
     Shutdown,
     Resize(WindowSize),
     SetEncoding(TerminalEncoding),
+    SetPalette(TerminalPalette),
     SetOutputProcessor(Option<TerminalOutputProcessor>),
     SetOutputEventsEnabled(bool),
     SetTriggerRules(Option<Arc<oxideterm_terminal_triggers::CompiledTriggerSet>>),
@@ -98,6 +99,7 @@ pub(crate) struct LocalGraphicsEventLoop<U: EventListener> {
     tx: Sender<LocalGraphicsMsg>,
     terminal: Arc<FairMutex<Term<U>>>,
     event_proxy: U,
+    protocol_rx: Option<crossbeam_channel::Receiver<Event>>,
     drain_on_exit: bool,
     read_eof: bool,
     graphics_tx: CrossbeamSender<TerminalGraphicsEvent>,
@@ -118,6 +120,7 @@ where
     pub(crate) fn new(
         terminal: Arc<FairMutex<Term<U>>>,
         event_proxy: U,
+        protocol_rx: crossbeam_channel::Receiver<Event>,
         pty: tty::Pty,
         drain_on_exit: bool,
         graphics_tx: CrossbeamSender<TerminalGraphicsEvent>,
@@ -143,6 +146,7 @@ where
             tx,
             terminal,
             event_proxy,
+            protocol_rx: Some(protocol_rx),
             drain_on_exit,
             read_eof: false,
             graphics_tx,
@@ -170,12 +174,14 @@ where
             let _ = magic_tx.send(kind);
         }
 
+        state.graphics.attach_grid(terminal.graphics_events());
         let cursor = Cell::new(graphics_cursor_from_term(terminal, size));
         let mut parsed_bytes = 0usize;
         let mut graphics_events = Vec::new();
         let mut priority_writes = Vec::new();
         {
             let graphics = &mut state.graphics;
+            let protocol = &state.protocol;
             let parser = &mut state.parser;
             let encoding_detector = &mut state.encoding_detector;
             let output_decoder = &mut state.output_decoder;
@@ -187,7 +193,6 @@ where
             let trigger_stream = &mut state.trigger_stream;
             let privilege_prompt = &mut state.privilege_prompt;
             let shell_integration = &mut state.shell_integration;
-            let alt_screen_active = &mut state.alt_screen_active;
             graphics.advance_ordered(
                 bytes,
                 |segment| match segment {
@@ -234,17 +239,15 @@ where
                                 },
                             );
                         }
-                        if let Some(event) =
-                            LocalGraphicsState::alt_screen_clear_event(alt_screen_active, terminal)
-                        {
-                            graphics_events.push(event);
-                        }
+                        priority_writes.extend(protocol.drain(terminal, size));
                         cursor.set(graphics_cursor_from_term(terminal, size));
                     }
                     TerminalGraphicsSegment::Event(TerminalGraphicsEvent::Respond(bytes)) => {
                         priority_writes.push(Cow::Owned(bytes));
                     }
                     TerminalGraphicsSegment::Event(event) => {
+                        crate::apply_graphics_terminal_event(terminal, &event);
+                        cursor.set(graphics_cursor_from_term(terminal, size));
                         graphics_events.push(event);
                     }
                 },
@@ -466,6 +469,10 @@ where
                         );
                     }
                     self.pty.on_resize(window_size);
+                    let changes = state.graphics.synchronize_grid();
+                    if !changes.is_empty() {
+                        let _ = self.graphics_tx.send(TerminalGraphicsEvent::Batch(changes));
+                    }
                     if grid_changed {
                         if let Some(pending) = &state.recording_pending {
                             pending
@@ -479,6 +486,10 @@ where
                 }
                 LocalGraphicsMsg::SetEncoding(encoding) => {
                     state.set_encoding(encoding);
+                }
+                LocalGraphicsMsg::SetPalette(palette) => {
+                    state.protocol.palette = palette;
+                    self.terminal.lock().notify_palette_changed();
                 }
                 LocalGraphicsMsg::SetOutputProcessor(processor) => {
                     state.output_processor = processor;
@@ -692,7 +703,16 @@ where
         })
     }
 
+    fn queue_protocol_replies(&self, state: &mut LocalGraphicsState) {
+        if state.protocol.rx.is_empty() {
+            return;
+        }
+        let replies = state.protocol.drain(&self.terminal.lock(), self.size);
+        state.push_priority_writes(replies);
+    }
+
     fn pty_write(&mut self, state: &mut LocalGraphicsState) -> io::Result<()> {
+        self.queue_protocol_replies(state);
         state.ensure_next();
 
         'write_many: while let Some(mut current) = state.take_current() {
@@ -772,6 +792,9 @@ where
                         .take()
                         .expect("local tmux controller must be transferred once"),
                     self.recording_sink.take(),
+                    self.protocol_rx
+                        .take()
+                        .expect("local protocol replies belong to the PTY reader"),
                 );
                 if let Some(sink) = &state.recording_sink {
                     let poll = self.poll.clone();
@@ -964,6 +987,7 @@ where
                         }
                     }
 
+                    self.queue_protocol_replies(&mut state);
                     let needs_write = state.needs_write();
                     #[cfg(target_os = "macos")]
                     let needs_read = false;
@@ -1070,6 +1094,7 @@ impl LocalGraphicsEventLoopSender {
 }
 
 struct LocalGraphicsState {
+    protocol: LocalProtocolReplies,
     priority_writes: VecDeque<Writing>,
     write_list: VecDeque<Writing>,
     writing: Option<Writing>,
@@ -1087,7 +1112,6 @@ struct LocalGraphicsState {
     encoding_detector: EncodingMismatchDetector,
     shell_integration: TerminalShellIntegration,
     modem_consumer: ModemConsumer,
-    alt_screen_active: bool,
     tmux_controller: Option<crate::tmux::TmuxController>,
 }
 
@@ -1098,11 +1122,16 @@ impl LocalGraphicsState {
         modem_wake: Arc<dyn Fn() + Send + Sync + 'static>,
         tmux_controller: crate::tmux::TmuxController,
         recording_sink: Option<oxideterm_audit::RecordingSink>,
+        protocol_rx: crossbeam_channel::Receiver<Event>,
     ) -> Self {
         let recording_pending = recording_sink
             .as_ref()
             .map(|sink| Rc::new(RefCell::new(RecordingOutput::new(sink.clone()))));
         Self {
+            protocol: LocalProtocolReplies {
+                rx: protocol_rx,
+                palette: TerminalPalette::default(),
+            },
             priority_writes: VecDeque::new(),
             write_list: VecDeque::new(),
             writing: None,
@@ -1120,7 +1149,6 @@ impl LocalGraphicsState {
             encoding_detector: EncodingMismatchDetector::new(encoding),
             shell_integration: TerminalShellIntegration::default(),
             modem_consumer: ModemConsumer::with_wake(modem_wake),
-            alt_screen_active: false,
             tmux_controller: Some(tmux_controller),
         }
     }
@@ -1230,21 +1258,6 @@ impl LocalGraphicsState {
         self.writing.as_ref().is_some_and(Writing::is_modem)
             || self.priority_writes.iter().any(Writing::is_modem)
             || self.write_list.iter().any(Writing::is_modem)
-    }
-
-    fn alt_screen_clear_event<U: EventListener>(
-        alt_screen_active: &mut bool,
-        terminal: &Term<U>,
-    ) -> Option<TerminalGraphicsEvent> {
-        let next_active = terminal.mode().contains(TermMode::ALT_SCREEN);
-        if next_active == *alt_screen_active {
-            return None;
-        }
-
-        *alt_screen_active = next_active;
-        // Local PTY graphics events are applied on the UI/session side, so emit a
-        // protocol-level clear at the same ordered point as the screen switch.
-        Some(TerminalGraphicsEvent::Delete { id: None })
     }
 }
 

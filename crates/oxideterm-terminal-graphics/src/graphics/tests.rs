@@ -54,6 +54,109 @@ mod tests {
     }
 
     #[test]
+    fn default_cache_retains_large_pngs_but_small_explicit_cache_rejects_them() {
+        let mut png = Vec::new();
+        image::write_buffer_with_format(
+            &mut std::io::Cursor::new(&mut png),
+            &vec![127; 3840 * 2160 * 4],
+            3840,
+            2160,
+            image::ExtendedColorType::Rgba8,
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+        let payload = BASE64.encode(png);
+        let mut ingress = GraphicsIngress::new(GraphicsOptions::default());
+        for id in 1..=9 {
+            let result = ingress.advance(
+                format!("\x1b_Ga=t,i={id},f=100;{payload}\x1b\\").as_bytes(),
+                cursor(),
+            );
+            let image = result
+                .events
+                .iter()
+                .find_map(|event| match event {
+                    TerminalGraphicsEvent::ImageReady(image) => Some(image),
+                    _ => None,
+                })
+                .expect("default cache accepts 4K pixels");
+            assert_eq!(
+                (image.width, image.height, image.rgba.len()),
+                (3840, 2160, 33_177_600)
+            );
+            assert_eq!(&image.rgba[..4], &[127, 127, 127, 127]);
+            assert_eq!(&image.rgba[image.rgba.len() - 4..], &[127, 127, 127, 127]);
+            let deleted = result
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    TerminalGraphicsEvent::Delete { id } => *id,
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                deleted,
+                if id == 9 {
+                    vec![TerminalImageId(1)]
+                } else {
+                    Vec::new()
+                }
+            );
+        }
+        let mut small = GraphicsIngress::new(GraphicsOptions {
+            storage_limit_mb: 16,
+            ..Default::default()
+        });
+        let result = small.advance(
+            format!("\x1b_Ga=t,i=7,f=100;{payload}\x1b\\").as_bytes(),
+            cursor(),
+        );
+        assert!(result.events.contains(&TerminalGraphicsEvent::Respond(
+            b"\x1b_Gi=7;ENOSPC:Graphics resource limit exceeded\x1b\\".to_vec()
+        )));
+        assert!(
+            !result
+                .events
+                .iter()
+                .any(|e| matches!(e, TerminalGraphicsEvent::ImageReady(_)))
+        );
+    }
+
+    #[test]
+    fn sixel_canvas_budget_rejects_repeat_and_raster_expansion_before_decode() {
+        let mut ingress = GraphicsIngress::new(GraphicsOptions {
+            storage_limit_mb: 1,
+            ..Default::default()
+        });
+        for input in [
+            b"\x1bPq\"1;1;4096;4096\x1b\\".as_slice(),
+            b"\x1bPq!65535~\x1b\\",
+        ] {
+            let result = ingress.advance(input, cursor());
+            assert!(result.events.contains(&TerminalGraphicsEvent::Error(
+                GraphicsError::StorageLimitExceeded.to_string()
+            )));
+            assert!(
+                !result
+                    .events
+                    .iter()
+                    .any(|e| matches!(e, TerminalGraphicsEvent::ImageReady(_)))
+            );
+        }
+        assert_eq!(
+            scan_sixel(
+                b"\x1bPq#1;2;0;100;0!3~$#2;2;0;0;100@-!2~\x1b\\",
+                DEFAULT_PIXEL_LIMIT,
+                1,
+                SIXEL_COLORS
+            )
+            .map(|s| s.width as usize * s.height as usize * 4)
+            .unwrap(),
+            144
+        );
+    }
+
+    #[test]
     fn kitty_budget_releases_evicted_pixels_and_keeps_recent_image_usable() {
         let mut ingress = GraphicsIngress::new(GraphicsOptions {
             storage_limit_mb: 1,
@@ -108,10 +211,10 @@ mod tests {
 
         assert!(
             ingress
-                .advance_segments(b"\x1b_Ga=q,i=7;", cursor)
+                .advance_segments(b"\x1b_Ga=q,i=7,f=24,s=1,v=1;", cursor)
                 .is_empty()
         );
-        assert!(ingress.advance_segments(b"payload", cursor).is_empty());
+        assert!(ingress.advance_segments(b"AAAA", cursor).is_empty());
         let segments = ingress.advance_segments(b"\x1b\\tail", cursor);
         assert!(
             matches!(&segments[..], [TerminalGraphicsSegment::Event(TerminalGraphicsEvent::Respond(_)), TerminalGraphicsSegment::Terminal(bytes)] if bytes.as_ref() == b"tail")
@@ -150,7 +253,10 @@ mod tests {
             cursor,
         );
 
-        assert_eq!(seen, ["terminal:before", "image", "place", "terminal:after"]);
+        assert_eq!(
+            seen,
+            ["terminal:before", "image", "place", "terminal:after"]
+        );
     }
 
     #[test]
@@ -186,21 +292,56 @@ mod tests {
         let seq = format!("\x1b]1337;File=inline=1:{payload}\x07");
         let first = ingress_advance_chunks(seq.as_bytes());
         assert!(first.terminal_bytes.contains(&b' '));
-        assert!(
-            first
-                .events
-                .iter()
-                .any(|event| {
-                    matches!(
-                        event,
-                        TerminalGraphicsEvent::ImageReady(image)
-                            if image.protocol == TerminalImageProtocol::Iterm2
-                                && image.width == 1
-                                && image.height == 1
-                                && image.rgba.as_ref() == &[255, 0, 0, 255]
-                    )
-                })
-        );
+        assert!(first.events.iter().any(|event| {
+            matches!(
+                event,
+                TerminalGraphicsEvent::ImageReady(image)
+                    if image.protocol == TerminalImageProtocol::Iterm2
+                        && image.width == 1
+                        && image.height == 1
+                        && image.rgba.as_ref() == &[255, 0, 0, 255]
+            )
+        }));
+    }
+
+    #[test]
+    fn osc_payload_batches_preserve_opaque_bytes_and_split_terminators() {
+        let payload: Vec<_> = (0..=255).filter(|byte| !matches!(byte, 0x07 | 0x1b)).collect();
+        for terminator in [b"\x07".as_slice(), b"\x1b\\"] {
+            let mut input = b"before\x1b]2;".to_vec();
+            input.extend_from_slice(&payload);
+            input.extend_from_slice(terminator);
+            input.extend_from_slice(b"after\x1b[31mred\x1b[0m");
+            let mut expected = b"before\x1b]2;".to_vec();
+            expected.extend_from_slice(&payload);
+            // The existing graphics ingress canonicalizes forwarded OSC endings to BEL.
+            expected.extend_from_slice(b"\x07after\x1b[31mred\x1b[0m");
+            for split in 0..=input.len() {
+                let mut ingress = GraphicsIngress::new(GraphicsOptions::default());
+                let mut terminal = Vec::new();
+                for chunk in [&input[..split], &input[split..]] {
+                    ingress.advance_ordered(chunk, |segment| match segment {
+                        TerminalGraphicsSegment::Terminal(bytes) => terminal.extend_from_slice(&bytes),
+                        TerminalGraphicsSegment::Event(event) => panic!("unexpected event: {event:?}"),
+                    }, cursor);
+                }
+                assert_eq!(terminal, expected, "split={split}, terminator={terminator:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn osc_payload_batch_keeps_the_encoded_limit_and_recovers_after_discard() {
+        let limit = encoded_storage_limit();
+        let mut data = Vec::with_capacity(limit);
+        data.resize(limit - 3, b'x');
+        let mut ingress = GraphicsIngress::new(GraphicsOptions::default());
+        ingress.state = ParserState::Osc(data);
+        let result = ingress.advance(b"XXY\x07after", cursor());
+        assert_eq!(result.terminal_bytes, b"after");
+        assert!(matches!(result.events.as_slice(), [TerminalGraphicsEvent::Error(message)]
+            if message == &GraphicsError::StorageLimitExceeded.to_string()));
+        assert_eq!(ingress.advance(b"\x1b]2;ok\x07", cursor()).terminal_bytes, b"\x1b]2;ok\x07");
     }
 
     #[test]
@@ -306,13 +447,20 @@ mod tests {
                 })
             )
         }));
-        assert!(!uploaded
-            .events
-            .iter()
-            .any(|event| matches!(event, TerminalGraphicsEvent::Place(_))));
+        assert!(
+            !uploaded
+                .events
+                .iter()
+                .any(|event| matches!(event, TerminalGraphicsEvent::Place(_)))
+        );
 
         let placed = ingress.advance(b"\x1b_Ga=p,i=42,c=3,r=2,z=4\x1b\\", cursor());
-        assert_eq!(placed.terminal_bytes, b"   \r\n   ");
+        assert!(placed.terminal_bytes.is_empty());
+        assert!(
+            placed
+                .events
+                .contains(&TerminalGraphicsEvent::MoveCursor { cols: 3, rows: 2 })
+        );
         assert!(placed.events.iter().any(|event| {
             matches!(
                 event,
@@ -362,7 +510,7 @@ mod tests {
             .expect("animation control update");
         assert!(controlled.animation.running);
         assert!(!controlled.animation.loading);
-        assert_eq!(controlled.animation.loop_limit, Some(2));
+        assert_eq!(controlled.animation.loop_limit, Some(1));
     }
 
     #[test]
@@ -432,12 +580,16 @@ mod tests {
         let payload = BASE64.encode([
             255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
         ]);
-        let seq = format!(
-            "\x1b_Ga=T,f=32,s=2,v=2,i=77,x=1,y=0,w=1,h=2,c=4,r=2,z=-3;{payload}\x1b\\"
-        );
+        let seq =
+            format!("\x1b_Ga=T,f=32,s=2,v=2,i=77,x=1,y=0,w=1,h=2,c=4,r=2,z=-3;{payload}\x1b\\");
         let result = ingress.advance(seq.as_bytes(), cursor());
 
-        assert_eq!(result.terminal_bytes, b"    \r\n    ");
+        assert!(result.terminal_bytes.is_empty());
+        assert!(
+            result
+                .events
+                .contains(&TerminalGraphicsEvent::MoveCursor { cols: 4, rows: 2 })
+        );
         assert!(result.events.iter().any(|event| {
             matches!(
                 event,
@@ -481,7 +633,7 @@ mod tests {
             matches!(
                 event,
                 TerminalGraphicsEvent::ImageReady(TerminalImageData {
-                    id: TerminalImageId(1),
+                    id: TerminalImageId(4294967296),
                     width: 2,
                     height: 2,
                     protocol: TerminalImageProtocol::Kitty,
@@ -493,7 +645,7 @@ mod tests {
             matches!(
                 event,
                 TerminalGraphicsEvent::Place(TerminalImagePlacement {
-                    id: TerminalImageId(1),
+                    id: TerminalImageId(4294967296),
                     row: 0,
                     col: 0,
                     ..
@@ -505,11 +657,20 @@ mod tests {
     #[test]
     fn kitty_yazi_kgp_old_delete_without_payload_clears_all_images() {
         let mut ingress = GraphicsIngress::new(GraphicsOptions::default());
+        ingress.advance(
+            b"\x1b_Ga=T,i=17,f=32,s=1,v=1,C=1,q=2;/wAA/w==\x1b\\",
+            cursor(),
+        );
         let result = ingress.advance(b"\x1b_Gq=2,a=d,d=A\x1b\\", cursor());
 
         assert_eq!(
             result.events,
-            vec![TerminalGraphicsEvent::Delete { id: None }]
+            vec![
+                TerminalGraphicsEvent::DeletePlacement { serial: 1 },
+                TerminalGraphicsEvent::Delete {
+                    id: Some(TerminalImageId(17))
+                }
+            ]
         );
         assert!(result.terminal_bytes.is_empty());
     }
@@ -520,27 +681,22 @@ mod tests {
         let split = payload.len() / 2;
         let mut ingress = GraphicsIngress::new(GraphicsOptions::default());
         let first = format!("\x1b_Ga=T,f=100,i=7,m=1;{}\x1b\\", &payload[..split]);
-        let second = format!("\x1b_Ga=T,f=100,i=7,m=0;{}\x1b\\", &payload[split..]);
+        let second = format!("\x1b_Gm=0;{}\x1b\\", &payload[split..]);
 
         let first = ingress.advance(first.as_bytes(), cursor());
         assert!(first.events.is_empty());
 
         let second = ingress.advance(second.as_bytes(), cursor());
-        assert!(
-            second
-                .events
-                .iter()
-                .any(|event| {
-                    matches!(
-                        event,
-                        TerminalGraphicsEvent::ImageReady(image)
-                            if image.id == TerminalImageId(7)
-                                && image.width == 1
-                                && image.height == 1
-                                && image.rgba.as_ref() == &[255, 0, 0, 255]
-                    )
-                })
-        );
+        assert!(second.events.iter().any(|event| {
+            matches!(
+                event,
+                TerminalGraphicsEvent::ImageReady(image)
+                    if image.id == TerminalImageId(7)
+                        && image.width == 1
+                        && image.height == 1
+                        && image.rgba.as_ref() == &[255, 0, 0, 255]
+            )
+        }));
     }
 
     #[test]
@@ -555,8 +711,7 @@ mod tests {
             let options = GraphicsOptions::default();
             let control = options.kitty_file_transmission.clone();
             let mut ingress = GraphicsIngress::new(options);
-            let sequence =
-                format!("\x1b_Ga=T,t={transmission},f=100,i=12;{payload}\x1b\\");
+            let sequence = format!("\x1b_Ga=T,t={transmission},f=100,i=12;{payload}\x1b\\");
             let result = ingress.advance(sequence.as_bytes(), cursor());
 
             assert!(result.events.iter().any(|event| {
@@ -573,71 +728,73 @@ mod tests {
     }
 
     #[test]
-    fn kitty_file_transmission_is_confined_to_the_approved_session_sandbox() {
+    fn kitty_authorized_files_preserve_pixels_and_clean_only_marked_temporaries() {
         let options = GraphicsOptions::default();
         let control = options.kitty_file_transmission.clone();
-        let sandbox = control.authorize_for_session().unwrap();
-        let bytes = one_pixel_png();
-        let approved_file = sandbox.join("tty-graphics-protocol-图片.png");
-        std::fs::write(&approved_file, &bytes).unwrap();
+        control.authorize_for_session().unwrap();
+        let directory = tempfile::tempdir().unwrap();
         let mut ingress = GraphicsIngress::new(options);
-
-        for transmission in ["f", "t"] {
-            let result = kitty_file_advance(&mut ingress, transmission, &approved_file);
-            assert!(result.events.iter().any(|event| {
-                matches!(
-                    event,
-                    TerminalGraphicsEvent::ImageReady(TerminalImageData {
-                        protocol: TerminalImageProtocol::Kitty,
-                        width: 1,
-                        height: 1,
-                        ..
-                    })
-                )
-            }));
-            // Temporary-mode files remain owned by the sandbox until the
-            // session control is dropped; payload data never chooses deletion.
-            assert!(approved_file.exists());
+        for (mode, name, retained) in [
+            ("f", "图片.png", true),
+            ("t", "ordinary.png", true),
+            ("t", "tty-graphics-protocol-图片.png", false),
+        ] {
+            let path = directory.path().join(name);
+            fs::write(&path, one_pixel_png()).unwrap();
+            let result = kitty_file_advance(&mut ingress, mode, &path);
+            let image = result
+                .events
+                .iter()
+                .find_map(|event| match event {
+                    TerminalGraphicsEvent::ImageReady(image) => Some(image),
+                    _ => None,
+                })
+                .expect("authorized file image");
+            assert_eq!(image.rgba.as_ref(), &[255, 0, 0, 255], "{mode}: {name}");
+            assert_eq!(path.exists(), retained, "{mode}: {name}");
         }
-
-        let outside = tempfile::tempdir().unwrap();
-        let outside_file = outside.path().join("tty-graphics-protocol-outside.png");
-        std::fs::write(&outside_file, &bytes).unwrap();
-        let outside_result = kitty_file_advance(&mut ingress, "t", &outside_file);
-        assert!(outside_result.events.iter().any(|event| {
-            matches!(
-                event,
-                TerminalGraphicsEvent::Error(message)
-                    if message == "Kitty local file transmission path is not allowed"
-            )
-        }));
-        assert!(outside_file.exists());
-
-        let directory = sandbox.join("tty-graphics-protocol-directory");
-        std::fs::create_dir(&directory).unwrap();
-        let directory_result = kitty_file_advance(&mut ingress, "f", &directory);
-        assert!(directory_result.events.iter().any(|event| {
-            matches!(
-                event,
-                TerminalGraphicsEvent::Error(message)
-                    if message == "Kitty local file transmission path is not allowed"
-            )
-        }));
-
-        let debug = format!("{control:?}");
-        assert!(!debug.contains(&sandbox.to_string_lossy().into_owned()));
-        assert!(debug.contains("[redacted session capability]"));
+        let inaccessible = [
+            directory.path().join("missing"),
+            directory.path().to_owned(),
+        ];
+        for path in inaccessible {
+            let result = kitty_file_advance(&mut ingress, "f", &path);
+            assert!(result.events.contains(&TerminalGraphicsEvent::Respond(
+                b"\x1b_Gi=12;EBADF:Failed to read image file\x1b\\".to_vec()
+            )));
+        }
+        ingress.reset_stream();
+        let denied = kitty_file_advance(&mut ingress, "f", &directory.path().join("图片.png"));
+        assert!(denied.events.contains(&TerminalGraphicsEvent::Respond(
+            b"\x1b_Gi=12;EBADF:Failed to read image file\x1b\\".to_vec()
+        )));
+        assert!(control.take_authorization_request());
+        control.deny_for_session();
+        let denied = kitty_file_advance(&mut ingress, "f", &directory.path().join("图片.png"));
+        assert!(denied.events.contains(&TerminalGraphicsEvent::Respond(
+            b"\x1b_Gi=12;EBADF:Failed to read image file\x1b\\".to_vec()
+        )));
+        assert!(!control.take_authorization_request());
+        control.authorize_for_session().unwrap();
+        let granted = kitty_file_advance(&mut ingress, "f", &directory.path().join("图片.png"));
+        assert!(granted.events.contains(&TerminalGraphicsEvent::Respond(
+            b"\x1b_Gi=12;OK\x1b\\".to_vec()
+        )));
+        assert!(!format!("{control:?}").contains(&directory.path().to_string_lossy().into_owned()));
     }
 
     #[cfg(unix)]
     #[test]
-    fn kitty_file_transmission_rejects_unreadable_sandbox_files() {
+    fn kitty_file_transmission_rejects_unreadable_files() {
         use std::os::unix::fs::PermissionsExt;
 
         let options = GraphicsOptions::default();
         let control = options.kitty_file_transmission.clone();
-        let sandbox = control.authorize_for_session().unwrap();
-        let path = sandbox.join("tty-graphics-protocol-unreadable.png");
+        control.authorize_for_session().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory
+            .path()
+            .join("tty-graphics-protocol-unreadable.png");
         std::fs::write(&path, one_pixel_png()).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
 
@@ -692,25 +849,24 @@ mod tests {
         );
         ingress.advance(b"\x1b_Ga=d,d=I,i=42\x1b\\", cursor());
         let missing = ingress.advance(b"\x1b_Ga=p,i=42,C=1\x1b\\", cursor());
-        assert!(matches!(
-            missing.events.as_slice(),
-            [TerminalGraphicsEvent::Error(_)]
-        ));
+        assert!(missing.events.contains(&TerminalGraphicsEvent::Respond(
+            b"\x1b_Gi=42;ENOENT:Image or placement not found\x1b\\".to_vec()
+        )));
     }
 
     #[test]
     fn kitty_delete_and_query_emit_control_events() {
         let mut ingress = GraphicsIngress::new(GraphicsOptions::default());
 
-        let delete = ingress.advance(b"\x1b_Ga=d,i=9;\x1b\\", cursor());
+        let delete = ingress.advance(b"\x1b_Ga=d,d=i,i=9;\x1b\\", cursor());
         assert_eq!(
             delete.events,
-            vec![TerminalGraphicsEvent::DeletePlacements {
-                id: Some(TerminalImageId(9))
-            }]
+            vec![TerminalGraphicsEvent::Respond(
+                b"\x1b_Gi=9;OK\x1b\\".to_vec()
+            )]
         );
 
-        let query = ingress.advance(b"\x1b_Ga=q,i=9;\x1b\\", cursor());
+        let query = ingress.advance(b"\x1b_Ga=q,i=9,f=24,s=1,v=1;AAAA\x1b\\", cursor());
         assert_eq!(
             query.events,
             vec![TerminalGraphicsEvent::Respond(
@@ -724,13 +880,75 @@ mod tests {
         let mut ingress = GraphicsIngress::new(GraphicsOptions::default());
         let result = ingress.advance(b"\x1bPq#0;2;100;0;0#0~-\x1b\\", cursor());
 
-        assert!(result.terminal_bytes.contains(&b' '));
+        assert!(result.terminal_bytes.is_empty());
+        let image = result
+            .events
+            .iter()
+            .find_map(|event| match event {
+                TerminalGraphicsEvent::ImageReady(image) => Some(image),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!((image.width, image.height), (1, 6));
+        assert_eq!(image.rgba.as_ref(), [255, 0, 0, 255].repeat(6));
         assert!(
             result
                 .events
-                .iter()
-                .any(|event| matches!(event, TerminalGraphicsEvent::ImageReady(_)))
+                .contains(&TerminalGraphicsEvent::SixelCursor { rows: 0, column: 0 })
         );
+    }
+
+    #[test]
+    fn sixel_c1_cancel_and_utf8_are_packet_independent() {
+        for sequence in [
+            b"\x90q#1;2;100;0;0~\x9c".as_slice(),
+            b"\x1bPq#1;2;100;0;0~\x1b\\",
+        ] {
+            for split in 0..=sequence.len() {
+                let mut ingress = GraphicsIngress::new(GraphicsOptions::default());
+                let first = ingress.advance(&sequence[..split], cursor());
+                let second = ingress.advance(&sequence[split..], cursor());
+                assert!(first.terminal_bytes.is_empty() && second.terminal_bytes.is_empty());
+                let events = first
+                    .events
+                    .into_iter()
+                    .chain(second.events)
+                    .collect::<Vec<_>>();
+                let image = events
+                    .iter()
+                    .find_map(|event| match event {
+                        TerminalGraphicsEvent::ImageReady(image) => Some(image),
+                        _ => None,
+                    })
+                    .unwrap();
+                assert_eq!(image.rgba.as_ref(), [255, 0, 0, 255].repeat(6));
+            }
+        }
+        for input in [
+            b"\x1bPq~\x18text".as_slice(),
+            b"\x1bPq~\x1atext",
+            b"\x1bPq~\x1b[2Jtext",
+        ] {
+            let mut ingress = GraphicsIngress::new(GraphicsOptions::default());
+            let result = ingress.advance(input, cursor());
+            assert!(result.events.is_empty());
+            assert_eq!(
+                result.terminal_bytes,
+                if input.contains(&0x18) || input.contains(&0x1a) {
+                    b"text".as_slice()
+                } else {
+                    b"\x1b[2Jtext"
+                }
+            );
+        }
+        let text = "А\u{410}中\u{10eeee}".as_bytes();
+        for split in 0..=text.len() {
+            let mut ingress = GraphicsIngress::new(GraphicsOptions::default());
+            let first = ingress.advance(&text[..split], cursor());
+            let second = ingress.advance(&text[split..], cursor());
+            assert!(first.events.is_empty() && second.events.is_empty());
+            assert_eq!([first.terminal_bytes, second.terminal_bytes].concat(), text);
+        }
     }
 
     #[test]

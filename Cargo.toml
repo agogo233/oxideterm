@@ -12,6 +12,7 @@ members = [
   "crates/oxideterm-mosh",
   "crates/oxideterm-atomic-file",
   "crates/oxideterm-app-lock",
+  "crates/oxideterm-ble",
   "crates/oxideterm-gpui-markdown",
   "crates/oxideterm-cli",
   "crates/oxideterm-pcm-audio",
@@ -110,7 +111,7 @@ vte = { path = "crates/vte" }
 edition = "2024"
 license = "GPL-3.0-only"
 publish = false
-version = "2.2.6"
+version = "2.3.0"
 
 [workspace.dependencies]
 accesskit = { version = "0.24.0", features = ["enumn"] }
@@ -131,6 +132,7 @@ base64 = "0.22"
 backtrace = "0.3"
 bitflags = "2.6.0"
 block = "0.1"
+btleplug = "0.13"
 block2 = "0.6"
 bytes = "1.11"
 chacha20poly1305 = "0.10"

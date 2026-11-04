@@ -68,6 +68,29 @@ fn serial_profile_line_ending(
     }
 }
 
+fn serial_profile_send_mode(
+    mode: oxideterm_terminal::SerialSendMode,
+) -> oxideterm_connections::SerialSendMode {
+    match mode {
+        oxideterm_terminal::SerialSendMode::Text => oxideterm_connections::SerialSendMode::Text,
+        oxideterm_terminal::SerialSendMode::Hex => oxideterm_connections::SerialSendMode::Hex,
+    }
+}
+
+fn serial_profile_display_mode(
+    mode: oxideterm_terminal::SerialDisplayMode,
+) -> oxideterm_connections::SerialDisplayMode {
+    match mode {
+        oxideterm_terminal::SerialDisplayMode::Text => {
+            oxideterm_connections::SerialDisplayMode::Text
+        }
+        oxideterm_terminal::SerialDisplayMode::Hex => oxideterm_connections::SerialDisplayMode::Hex,
+        oxideterm_terminal::SerialDisplayMode::Mixed => {
+            oxideterm_connections::SerialDisplayMode::Mixed
+        }
+    }
+}
+
 #[derive(Clone)]
 struct TerminalInputBroadcastRoute {
     source_pane_id: PaneId,
@@ -337,8 +360,49 @@ impl WorkspaceApp {
                     cx.notify();
                 }
             }
-            TerminalPaneEvent::SerialLineEndingsChanged { input, output } => {
-                self.persist_serial_line_endings(session_id, input, output, cx);
+            TerminalPaneEvent::SerialRuntimeOptionsChanged { options } => {
+                // Serial profiles persist line-ending changes only; BLE persists
+                // all five fields (line endings, send/display mode, local echo).
+                let input = options.line_ending;
+                let output = options.output_line_ending;
+                let Some(saved_connection) = self.terminal_saved_connection_refs.get(&session_id)
+                else {
+                    return;
+                };
+                match saved_connection.kind {
+                    oxideterm_terminal_triggers::SavedConnectionKind::Serial => {
+                        let profile_id = saved_connection.id.clone();
+                        match self.connection_store.set_serial_profile_line_endings(
+                            &profile_id,
+                            Some(serial_profile_line_ending(input)),
+                            Some(serial_profile_line_ending(output)),
+                        ) {
+                            Ok(true) => self.queue_cloud_sync_dirty_refresh(cx),
+                            Ok(false) => {}
+                            Err(error) => {
+                                tracing::warn!(%profile_id, %error, "failed to persist Serial runtime options")
+                            }
+                        }
+                    }
+                    oxideterm_terminal_triggers::SavedConnectionKind::Ble => {
+                        let profile_id = saved_connection.id.clone();
+                        match self.connection_store.set_ble_profile_runtime_options(
+                            &profile_id,
+                            Some(serial_profile_line_ending(input)),
+                            Some(serial_profile_line_ending(output)),
+                            Some(serial_profile_send_mode(options.send_mode)),
+                            Some(serial_profile_display_mode(options.display_mode)),
+                            Some(options.local_echo),
+                        ) {
+                            Ok(true) => self.queue_cloud_sync_dirty_refresh(cx),
+                            Ok(false) => {}
+                            Err(error) => {
+                                tracing::warn!(%profile_id, %error, "failed to persist BLE runtime options")
+                            }
+                        }
+                    }
+                    _ => {}
+                }
             }
             TerminalPaneEvent::TelnetLineEndingsChanged { input, output } => {
                 self.persist_telnet_line_endings(session_id, input, output, cx);
@@ -392,35 +456,6 @@ impl WorkspaceApp {
             Ok(false) => {}
             Err(error) => {
                 tracing::warn!(%profile_id, %error, "failed to persist Telnet line endings")
-            }
-        }
-    }
-
-    fn persist_serial_line_endings(
-        &mut self,
-        session_id: TerminalSessionId,
-        input: Option<oxideterm_terminal::SerialLineEnding>,
-        output: Option<oxideterm_terminal::SerialLineEnding>,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(saved_connection) = self.terminal_saved_connection_refs.get(&session_id) else {
-            return;
-        };
-        if saved_connection.kind != SavedConnectionKind::Serial {
-            return;
-        }
-        let profile_id = saved_connection.id.clone();
-        let input_line_ending = input.map(serial_profile_line_ending);
-        let output_line_ending = output.map(serial_profile_line_ending);
-        match self.connection_store.set_serial_profile_line_endings(
-            &profile_id,
-            input_line_ending,
-            output_line_ending,
-        ) {
-            Ok(true) => self.queue_cloud_sync_dirty_refresh(cx),
-            Ok(false) => {}
-            Err(error) => {
-                tracing::warn!(%profile_id, %error, "failed to persist serial line endings");
             }
         }
     }
@@ -1010,6 +1045,23 @@ impl WorkspaceApp {
         .into_any_element()
     }
 
+    fn toggle_terminal_pane_zoom(
+        &mut self,
+        tab_id: TabId,
+        pane_id: PaneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .tab_host
+            .update(cx, |host, _| host.toggle_pane_zoom(tab_id, pane_id))
+        {
+            self.finish_split_drag(cx);
+            self.focus_tab_terminal(tab_id, window, cx);
+            cx.notify();
+        }
+    }
+
     fn render_terminal_pane_header(
         &self,
         tab_id: TabId,
@@ -1036,7 +1088,33 @@ impl WorkspaceApp {
                     .truncate()
                     .child(self.terminal_pane_label(pane_id, cx)),
             )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    if event.click_count == 2 {
+                        this.toggle_terminal_pane_zoom(tab_id, pane_id, window, cx);
+                        cx.stop_propagation();
+                    }
+                }),
+            )
             .child(format!("#{}", pane_id.0))
+            .child(self.pane_header_action(
+                if self.tab_host.read(cx).zoomed_pane(tab_id) == Some(pane_id) {
+                    LucideIcon::Layers
+                } else {
+                    LucideIcon::Square
+                },
+                if self.tab_host.read(cx).zoomed_pane(tab_id) == Some(pane_id) {
+                    "tabbar.restore_pane_layout"
+                } else {
+                    "tabbar.zoom_pane"
+                },
+                move |this, _, window, cx| {
+                    this.toggle_terminal_pane_zoom(tab_id, pane_id, window, cx);
+                    cx.stop_propagation();
+                },
+                cx,
+            ))
             .child(self.pane_header_action(
                 LucideIcon::AppWindow,
                 "tabbar.move_pane_to_tab",
@@ -1166,6 +1244,22 @@ impl WorkspaceApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if node.pane_count() > 1 {
+            if let Some((pane, session)) = tab_id
+                .and_then(|id| self.tab_host.read(cx).zoomed_pane(id))
+                .and_then(|pane| {
+                    node.session_id_for_pane(pane)
+                        .map(|session| (pane, session))
+                })
+            {
+                return self.render_pane_tree_for_tab(
+                    tab_id,
+                    &PaneNode::leaf(pane, session),
+                    window,
+                    cx,
+                );
+            }
+        }
         let active_pane_id = tab_id
             .and_then(|tab_id| self.tab_by_id(tab_id, cx))
             .and_then(|tab| tab.active_pane_id);
@@ -1292,8 +1386,8 @@ impl WorkspaceApp {
                     .id(("workspace-pane", pane_id.0))
                     .size_full()
                     .relative()
-                    .min_w(px(self.tokens.metrics.min_pane_width))
-                    .min_h(px(self.tokens.metrics.min_pane_height))
+                    .min_w_0()
+                    .min_h_0()
                     .overflow_hidden()
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1384,9 +1478,10 @@ impl WorkspaceApp {
                         div()
                             .flex_none()
                             .flex_basis(basis)
+                            .flex_shrink_1()
                             .relative()
-                            .min_w(px(self.tokens.metrics.min_pane_width))
-                            .min_h(px(self.tokens.metrics.min_pane_height))
+                            .min_w_0()
+                            .min_h_0()
                             .overflow_hidden()
                             .child(
                                 div()
@@ -1528,15 +1623,19 @@ impl WorkspaceApp {
                 }
 
                 let direction = *direction;
+                let handle_extent =
+                    self.tokens.metrics.split_handle_size * children.len().saturating_sub(1) as f32;
                 div()
                     .size_full()
                     .child(group)
                     .on_children_prepainted(move |bounds, _, _| {
                         if let Some(bounds) = bounds.first() {
-                            extent.set(f32::from(match direction {
-                                SplitDirection::Horizontal => bounds.size.width,
-                                SplitDirection::Vertical => bounds.size.height,
-                            }));
+                            extent.set(
+                                f32::from(match direction {
+                                    SplitDirection::Horizontal => bounds.size.width,
+                                    SplitDirection::Vertical => bounds.size.height,
+                                }) - handle_extent,
+                            );
                         }
                     })
                     .into_any_element()

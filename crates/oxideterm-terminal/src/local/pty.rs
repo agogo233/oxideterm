@@ -130,7 +130,11 @@ impl LocalPtySession {
             prepare_local_shell_launch(&local_config, &shell, terminal_env, base_shell_args);
         let shell_args = launch.args;
 
-        let (listener, event_rx) = local_event_channel();
+        let (mut listener, event_rx) = local_event_channel();
+        let (protocol_tx, protocol_rx) = unbounded();
+        // Only the outer terminal replies directly. tmux pane listeners keep
+        // their per-pane routing through the control-mode owner.
+        listener.protocol_tx = Some(protocol_tx);
         let tmux_display = Arc::new(crate::tmux::TmuxDisplay::default());
         let (graphics_tx, graphics_rx) = unbounded();
         let (magic_tx, magic_rx) = unbounded();
@@ -194,6 +198,7 @@ impl LocalPtySession {
         let event_loop = LocalGraphicsEventLoop::new(
             term.clone(),
             listener.clone(),
+            protocol_rx,
             pty,
             true,
             graphics_tx,
@@ -438,9 +443,9 @@ impl LocalPtySession {
             return;
         }
         self.palette = palette;
+        let _ = self.notifier.0.send(LocalGraphicsMsg::SetPalette(palette));
         // Unchanged rows still hold colors resolved from the old palette.
         self.term.lock().mark_fully_damaged();
-        self.term.lock().notify_palette_changed();
         self.tmux_display.set_palette(palette);
         for command in self.tmux_display.palette_report_commands() {
             let _ = self.write_control_bytes(command, None);
@@ -1089,7 +1094,7 @@ pub(crate) fn incremental_snapshot_from_term<T: EventListener>(
         next_row.line_id = line_id;
         snapshot.lines[row] = next_row;
     }
-    refresh_snapshot_metadata(&mut snapshot, term, size, graphics, display_offset);
+    refresh_snapshot_metadata(&mut snapshot, term, size, graphics, palette, display_offset);
     snapshot
 }
 
@@ -1130,7 +1135,7 @@ fn snapshot_from_term_after_scroll_up<T: EventListener>(
         }
         snapshot.lines[row] = next_row;
     }
-    refresh_snapshot_metadata(&mut snapshot, term, size, graphics, 0);
+    refresh_snapshot_metadata(&mut snapshot, term, size, graphics, palette, 0);
     snapshot
 }
 
@@ -1203,7 +1208,7 @@ pub(crate) fn scroll_snapshot_from_term<T: EventListener>(
         lines,
         images: Vec::new(),
     };
-    refresh_snapshot_metadata(&mut snapshot, term, size, graphics, display_offset);
+    refresh_snapshot_metadata(&mut snapshot, term, size, graphics, palette, display_offset);
     term.reset_damage();
     snapshot
 }
@@ -1237,6 +1242,8 @@ pub(crate) fn snapshot_from_term_with_display_offset<T: EventListener>(
         }
     }
 
+    let mut images = graphics.visible_images(display_offset, requested_rows);
+    resolve_sixel_backgrounds(&mut images, palette, term.colors());
     TerminalSnapshot {
         generation: 0,
         cols: size.cols,
@@ -1247,7 +1254,7 @@ pub(crate) fn snapshot_from_term_with_display_offset<T: EventListener>(
         display_offset,
         scrollback_lines,
         lines: rows,
-        images: graphics.visible_images(display_offset, requested_rows),
+        images,
     }
 }
 
@@ -1451,6 +1458,7 @@ fn refresh_snapshot_metadata<T: EventListener>(
     term: &Term<T>,
     size: TerminalSize,
     graphics: &TerminalGraphicsState,
+    palette: &TerminalPalette,
     display_offset: usize,
 ) {
     let content = term.renderable_content();
@@ -1492,6 +1500,7 @@ fn refresh_snapshot_metadata<T: EventListener>(
     snapshot.cursor_row = cursor_row;
     snapshot.cursor_shape = content.cursor.shape.into();
     snapshot.images = graphics.visible_images(display_offset, snapshot.lines.len());
+    resolve_sixel_backgrounds(&mut snapshot.images, palette, term.colors());
     // Damaged rows already carry fresh signatures. Rehash only rows whose cursor or active-input
     // metadata changed instead of walking every visible cell after a small terminal update.
     metadata_rows.sort_unstable();
@@ -1525,6 +1534,29 @@ mod incremental_snapshot_tests {
             assert_eq!(actual.signature, expected.signature);
         }
         assert_eq!(actual.images, expected.images);
+    }
+
+    #[test]
+    fn snapshot_preserves_powerline_default_background_through_reverse_video() {
+        let size = TerminalSize { cols: 4, rows: 1, cell_width: 0, cell_height: 0 };
+        let (listener, _events) = local_event_channel();
+        let mut term = Term::new(Config::default(), &size, listener);
+        let mut parser = Processor::<StdSyncHandler>::new();
+        // Oh My Posh's transparent foreground uses SGR 49 followed by SGR 7.
+        // The second cell explicitly requests the same RGB and must remain opaque.
+        parser.advance(&mut term, "\x1b[0m\x1b[36;49m\x1b[7m\u{e0b0}\x1b[0m\x1b[36;48;2;13;15;18m\x1b[7m\u{e0b0}\x1b[27m".as_bytes());
+        let snapshot = snapshot_from_term(
+            &term, size, &TerminalGraphicsState::default(), &TerminalPalette::default(),
+        );
+        let cells = &snapshot.lines[0].cells;
+        for cell in &cells[..2] {
+            assert_eq!((cell.ch, cell.fg, cell.bg), (
+                '\u{e0b0}', TerminalColor::rgb(13, 15, 18), TerminalColor::rgb(0x56, 0xc7, 0xda),
+            ));
+        }
+        assert!(cells[0].style_origin.foreground_is_default_background());
+        assert!(!cells[1].style_origin.foreground_is_default_background());
+        assert!(!cells[2].style_origin.foreground_is_default_background());
     }
 
     #[test]

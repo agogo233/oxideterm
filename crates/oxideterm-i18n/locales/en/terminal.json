@@ -1,5 +1,13 @@
 {
   "terminal": {
+    "ssh_latency": {
+      "measured": "SSH round-trip time; includes network and server response. Updated {{seconds}} s ago.",
+      "pending": "Measuring SSH latency…",
+      "timeout": "Timeout",
+      "unavailable": "SSH connection unavailable",
+      "unsupported": "Latency probing is disabled for this device's compatibility mode.",
+      "stale": "Latency sample expired"
+    },
     "archive": {
       "title": "Extract archive",
       "command": "Extraction command",
@@ -155,6 +163,9 @@
       "error_busy": "A target is used by another sender"
     },
     "broadcast": {
+      "tile_selected": "Tile selected terminals",
+      "tile_selection_hint": "Select 2–{{max}} terminals in the main window.",
+      "tiled_title": "Tiled terminals",
       "members_hint": "Select specific terminals, then enable sync. New terminals do not join automatically. Remove a terminal from its current group before moving it.",
       "isolate_member": "Isolate",
       "resume_member": "Resume sync",
@@ -192,14 +203,14 @@
       "paste": "Paste"
     },
     "kitty_file_transmission": {
-      "title": "Allow Kitty local-file access for this session?",
-      "description": "The request was blocked. If you allow it, OxideTerm creates a private session directory and copies its path. Retry the transfer using a tty-graphics-protocol file directly inside that directory.",
+      "title": "Allow Kitty local resources for this session?",
+      "description": "Programs in this terminal, including remote programs, will be able to read local files and shared memory for images. Only allow sessions you trust. Permission ends on close or reconnect; retry blocked transfers after allowing.",
       "cancel": "Deny",
       "allow": "Allow for this session",
       "allowed_title": "Kitty file access allowed for this session",
-      "allowed_description": "The private transfer directory was copied to the clipboard. The permission ends when this terminal session closes.",
+      "allowed_description": "Local image resources are allowed until this session closes or reconnects. Retry the transfer.",
       "failed_title": "Could not enable Kitty file access",
-      "failed_description": "OxideTerm could not create the private transfer directory."
+      "failed_description": "OxideTerm could not authorize local resources for this session."
     },
     "command_selection": {
       "actions": "Command selection actions",
@@ -253,10 +264,10 @@
       "flow_none": "No flow",
       "flow_software": "XON/XOFF",
       "flow_hardware": "RTS/CTS",
-      "send_mode": "Send",
-      "display_mode": "Display",
-      "line_ending": "TX line ending",
-      "output_line_ending": "RX line ending",
+      "send_mode": "Send mode",
+      "display_mode": "Display mode",
+      "line_ending": "TX line ending character",
+      "output_line_ending": "RX line ending character",
       "local_echo": "Echo",
       "text_mode": "Text",
       "hex_mode": "Hex",
@@ -642,7 +653,14 @@
       "ssh_shell": "SSH (shell channel)",
       "agent_installing": "Installing agent: {{percent}}% ({{transferred}} / {{total}} KiB)",
       "agent_starting": "Starting agent…"
-    }
+    },
+      "ble": {
+        "connection_failed": "BLE connection failed: {error}",
+        "runtime_init_failed": "failed to initialize BLE runtime",
+        "adapter_index_out_of_range": "bluetooth adapter index {n} is out of range",
+        "service_not_found": "service {uuid} not found",
+        "no_notify_write_pair": "selected service has no notify+write characteristic pair"
+      }
   },
   "search": {
     "placeholder": "Search",

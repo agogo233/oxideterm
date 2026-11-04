@@ -1,5 +1,13 @@
 {
   "terminal": {
+    "ssh_latency": {
+      "measured": "Tiempo de ida y vuelta SSH, incluida la red y la respuesta del servidor. Actualizado hace {{seconds}} s.",
+      "pending": "Midiendo latencia SSH…",
+      "timeout": "Agotado",
+      "unavailable": "Conexión SSH no disponible",
+      "unsupported": "La medición de latencia está desactivada en el modo de compatibilidad de este dispositivo.",
+      "stale": "El dato de latencia ha caducado"
+    },
     "archive": {
       "title": "Extraer archivo",
       "command": "Comando de extracción",
@@ -104,14 +112,14 @@
       "paste": "Pegar"
     },
     "kitty_file_transmission": {
-      "title": "¿Permitir a Kitty acceder a archivos locales en esta sesión?",
-      "description": "La solicitud se bloqueó. Si la permites, OxideTerm crea un directorio privado para la sesión y copia su ruta. Reintenta la transferencia con un archivo tty-graphics-protocol directamente dentro de ese directorio.",
+      "title": "¿Permitir recursos locales de Kitty en esta sesión?",
+      "description": "Los programas de este terminal, incluidos los remotos, podrán leer archivos locales y memoria compartida para mostrar imágenes. Autorice solo sesiones de confianza. El permiso caduca al cerrar o reconectar. Después, reintente la transferencia bloqueada.",
       "cancel": "Denegar",
       "allow": "Permitir en esta sesión",
       "allowed_title": "Acceso de Kitty permitido en esta sesión",
-      "allowed_description": "El directorio privado de transferencia se copió al portapapeles. El permiso termina al cerrar esta sesión de terminal.",
+      "allowed_description": "Los recursos de imagen locales están permitidos hasta cerrar o reconectar esta sesión. Reintente la transferencia.",
       "failed_title": "No se pudo activar el acceso de Kitty",
-      "failed_description": "OxideTerm no pudo crear el directorio privado de transferencia."
+      "failed_description": "OxideTerm no pudo autorizar los recursos locales para esta sesión."
     },
     "command_selection": {
       "actions": "Acciones de selección de comando",
@@ -165,10 +173,10 @@
       "flow_none": "Sin control de flujo",
       "flow_software": "XON/XOFF",
       "flow_hardware": "RTS/CTS",
-      "send_mode": "Enviar",
-      "display_mode": "Vista",
-      "line_ending": "Final de línea TX",
-      "output_line_ending": "Final de línea RX",
+      "send_mode": "Modo de envío",
+      "display_mode": "Modo de visualización",
+      "line_ending": "Carácter de final de línea TX",
+      "output_line_ending": "Carácter de final de línea RX",
       "local_echo": "Eco",
       "text_mode": "Texto",
       "hex_mode": "Hex",
@@ -582,6 +590,9 @@
       "error_busy": "Otro emisor está usando un destino"
     },
     "broadcast": {
+      "tile_selected": "Distribuir terminales seleccionados",
+      "tile_selection_hint": "Selecciona entre 2 y {{max}} terminales de la ventana principal.",
+      "tiled_title": "Terminales en mosaico",
       "members_hint": "Selecciona terminales concretos y activa la sincronización. Los nuevos terminales no se unen automáticamente. Quita un terminal de su grupo actual antes de moverlo.",
       "isolate_member": "Aislar",
       "resume_member": "Reanudar",
@@ -642,7 +653,14 @@
       "ssh_shell": "SSH (canal Shell)",
       "agent_installing": "Instalando agente: {{percent}}% ({{transferred}} / {{total}} KiB)",
       "agent_starting": "Iniciando agente…"
-    }
+    },
+      "ble": {
+        "connection_failed": "Error de conexión BLE: {error}",
+        "runtime_init_failed": "Error al inicializar el runtime BLE",
+        "adapter_index_out_of_range": "El índice del adaptador Bluetooth {n} está fuera de rango",
+        "service_not_found": "Servicio {uuid} no encontrado",
+        "no_notify_write_pair": "El servicio seleccionado no tiene un par de características notify+write"
+      }
   },
   "search": {
     "placeholder": "Buscar",

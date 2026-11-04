@@ -1,5 +1,13 @@
 {
   "terminal": {
+    "ssh_latency": {
+      "measured": "ネットワークとサーバーの応答を含む SSH の往復時間。{{seconds}} 秒前に更新。",
+      "pending": "SSH の遅延を測定中…",
+      "timeout": "時間切れ",
+      "unavailable": "SSH 接続を利用できません",
+      "unsupported": "このデバイスの互換モードでは遅延を測定できません。",
+      "stale": "遅延データが古くなっています"
+    },
     "archive": {
       "title": "アーカイブを展開",
       "command": "展開コマンド",
@@ -104,14 +112,14 @@
       "paste": "ペースト"
     },
     "kitty_file_transmission": {
-      "title": "このセッションで Kitty のローカルファイルアクセスを許可しますか？",
-      "description": "要求はブロックされました。許可すると、OxideTerm はセッション専用の非公開ディレクトリを作成し、そのパスをコピーします。そのディレクトリ直下に tty-graphics-protocol ファイルを置いて転送を再試行してください。",
+      "title": "このセッションで Kitty のローカルリソースへのアクセスを許可しますか？",
+      "description": "この端末内のプログラムは、リモートのプログラムも含め、画像表示のためにローカルファイルと共有メモリを読み取れるようになります。信頼できるセッションのみ許可してください。閉じるか再接続すると権限は失効します。許可後、ブロックされた転送を再試行してください。",
       "cancel": "拒否",
       "allow": "このセッションで許可",
       "allowed_title": "このセッションで Kitty のファイルアクセスを許可しました",
-      "allowed_description": "非公開の転送ディレクトリをクリップボードにコピーしました。この権限はターミナルセッションを閉じると失効します。",
+      "allowed_description": "このセッションを閉じるか再接続するまで、ローカル画像リソースへのアクセスが許可されます。転送を再試行してください。",
       "failed_title": "Kitty のファイルアクセスを有効にできませんでした",
-      "failed_description": "OxideTerm は非公開の転送ディレクトリを作成できませんでした。"
+      "failed_description": "このセッションでローカルリソースへのアクセスを許可できませんでした。"
     },
     "command_selection": {
       "actions": "コマンド選択アクション",
@@ -165,10 +173,10 @@
       "flow_none": "フローなし",
       "flow_software": "XON/XOFF",
       "flow_hardware": "RTS/CTS",
-      "send_mode": "送信",
-      "display_mode": "表示",
-      "line_ending": "送信改行",
-      "output_line_ending": "受信改行",
+      "send_mode": "送信モード",
+      "display_mode": "表示モード",
+      "line_ending": "送信改行文字",
+      "output_line_ending": "受信改行文字",
       "local_echo": "エコー",
       "text_mode": "テキスト",
       "hex_mode": "16進",
@@ -582,6 +590,9 @@
       "error_busy": "送信先は別の送信タスクで使用中です"
     },
     "broadcast": {
+      "tile_selected": "選択したターミナルを並べる",
+      "tile_selection_hint": "メインウィンドウのターミナルを2～{{max}}個選択してください。",
+      "tiled_title": "並べたターミナル",
       "members_hint": "対象の端末を選択して同期を有効にします。新しい端末は自動参加しません。別のグループに移す前に現在のグループから外してください。",
       "isolate_member": "一時的に分離",
       "resume_member": "同期を再開",
@@ -642,7 +653,14 @@
       "ssh_shell": "SSH（Shell チャネル）",
       "agent_installing": "エージェントをインストール中：{{percent}}%（{{transferred}} / {{total}} KiB）",
       "agent_starting": "エージェントを起動中…"
-    }
+    },
+      "ble": {
+        "connection_failed": "BLE接続に失敗しました：{error}",
+        "runtime_init_failed": "BLEランタイムの初期化に失敗しました",
+        "adapter_index_out_of_range": "Bluetoothアダプターのインデックス {n} は範囲外です",
+        "service_not_found": "サービス {uuid} が見つかりません",
+        "no_notify_write_pair": "選択したサービスにnotify+writeキャラクタリスティックのペアがありません"
+      }
   },
   "search": {
     "placeholder": "検索",

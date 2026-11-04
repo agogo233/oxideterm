@@ -1028,6 +1028,7 @@ impl WorkspaceApp {
                     pane.session_kind(),
                     TerminalSessionKind::Telnet
                         | TerminalSessionKind::Serial
+                        | TerminalSessionKind::Ble
                         | TerminalSessionKind::Mosh
                 )
             })
@@ -1308,6 +1309,25 @@ impl WorkspaceApp {
                     .t("terminal.kitty_file_transmission.failed_description"),
             },
             autosuggest_labels: TerminalAutosuggestLabels {
+                selection_shortcut: Some({
+                    let shortcuts = ["terminal.suggestPrevious", "terminal.suggestNext"]
+                        .into_iter()
+                        .filter_map(crate::keybindings::action_definition)
+                        .flat_map(|definition| {
+                            crate::keybindings::effective_combos(
+                                definition,
+                                &settings.keybindings.overrides,
+                                crate::keybindings::KeybindingSide::current(),
+                            )
+                        })
+                        .map(|combo| crate::keybindings::format_combo(&combo))
+                        .collect::<Vec<_>>();
+                    if shortcuts.is_empty() {
+                        self.i18n.t("settings_view.keybindings.unbound")
+                    } else {
+                        shortcuts.join(" / ")
+                    }
+                }),
                 history_source: self.i18n.t("terminal.command_bar.source_history"),
                 matches: self.i18n.t("terminal.autosuggest.matches"),
                 navigation_hint: self.i18n.t("terminal.autosuggest.navigation_hint"),
@@ -1359,7 +1379,9 @@ impl WorkspaceApp {
             control_bar_collapse_label: self.i18n.t("terminal.control_bar.hide_controls"),
             serial_control_labels: TerminalSerialControlLabels {
                 serial: self.i18n.t("terminal.serial_control.serial"),
+                ble: self.i18n.t("modals.new_connection.transport_ble"),
                 connected: self.i18n.t("terminal.serial_control.connected"),
+                connecting: self.i18n.t("common.status_connecting"),
                 disconnected: self.i18n.t("terminal.serial_control.disconnected"),
                 closed: self.i18n.t("terminal.serial_control.closed"),
                 port_available: self.i18n.t("terminal.serial_control.port_available"),

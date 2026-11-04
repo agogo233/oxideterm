@@ -173,7 +173,6 @@ pub struct SerialSession {
     graphics_ingress: GraphicsIngress,
     graphics: TerminalGraphicsState,
     palette: TerminalPalette,
-    graphics_alt_screen_active: bool,
     output_queue: VecDeque<crate::backpressure::ByteBoundedItem<SerialWorkerEvent>>,
     magic_scan: MagicScanWindow,
     encoding: TerminalEncoding,
@@ -186,7 +185,7 @@ pub struct SerialSession {
     modem_consumer: ModemConsumer,
     shell_integration: TerminalShellIntegration,
     serial_console_ingress: SerialConsoleIngress,
-    serial_line_ending_ingress: LineEndingIngress,
+    line_ending_ingress: LineEndingIngress,
     control_state: SerialControlState,
     runtime_options: SerialRuntimeOptions,
     hexdump_offset: u64,
@@ -228,56 +227,55 @@ const ESC_BYTE: u8 = 0x1b;
 const SERIAL_STRING_CONTROL_MARKER: &[u8] = b"?";
 
 #[derive(Debug, Default)]
-struct SerialConsoleIngress {
-    pending_escape: bool,
+enum SerialEscapePrefix {
+    #[default]
+    None,
+    Escape,
+    Osc,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct SerialConsoleIngress {
+    pending_prefix: SerialEscapePrefix,
 }
 
 impl SerialConsoleIngress {
-    fn filter(&mut self, bytes: &[u8]) -> Vec<u8> {
-        if bytes.is_empty() {
-            return Vec::new();
-        }
-
+    pub(crate) fn filter(&mut self, bytes: &[u8]) -> Vec<u8> {
         let mut filtered = Vec::with_capacity(bytes.len());
-        let mut index = 0;
-        if self.pending_escape {
-            self.pending_escape = false;
-            append_serial_escape_pair(&mut filtered, bytes[0]);
-            index = 1;
-        }
-
-        while index < bytes.len() {
-            let byte = bytes[index];
-            if byte != ESC_BYTE {
-                filtered.push(byte);
-                index += 1;
-                continue;
+        for &byte in bytes {
+            match std::mem::take(&mut self.pending_prefix) {
+                SerialEscapePrefix::Escape => {
+                    match byte {
+                        // Wait for the OSC selector even when serial reads split the prefix.
+                        b']' => self.pending_prefix = SerialEscapePrefix::Osc,
+                        b'P' | b'_' | b'^' | b'X' => {
+                            filtered.extend_from_slice(SERIAL_STRING_CONTROL_MARKER);
+                        }
+                        _ => filtered.extend_from_slice(&[ESC_BYTE, byte]),
+                    }
+                    continue;
+                }
+                SerialEscapePrefix::Osc => {
+                    // Numeric (or omitted) selectors belong to the terminal parser.
+                    // Escaping them exposes shell markers and working-directory URIs as text.
+                    if byte.is_ascii_digit() || byte == b';' {
+                        filtered.extend_from_slice(&[ESC_BYTE, b']', byte]);
+                        continue;
+                    }
+                    // Non-OSC boot noise must not start an unterminated string that
+                    // hides subsequent console output. Process a new ESC normally.
+                    filtered.extend_from_slice(SERIAL_STRING_CONTROL_MARKER);
+                }
+                SerialEscapePrefix::None => {}
             }
-
-            let Some(next) = bytes.get(index + 1).copied() else {
-                // Serial reads can split an escape sequence across chunks.
-                self.pending_escape = true;
-                break;
-            };
-            append_serial_escape_pair(&mut filtered, next);
-            index += 2;
+            if byte == ESC_BYTE {
+                self.pending_prefix = SerialEscapePrefix::Escape;
+            } else {
+                filtered.push(byte);
+            }
         }
 
         filtered
-    }
-}
-
-fn append_serial_escape_pair(output: &mut Vec<u8>, next: u8) {
-    match next {
-        // Raw serial boot noise can contain unterminated terminal string controls.
-        // Passing them to the VTE parser can hide every later printable byte.
-        b']' | b'P' | b'_' | b'^' | b'X' => {
-            output.extend_from_slice(SERIAL_STRING_CONTROL_MARKER)
-        }
-        _ => {
-            output.push(ESC_BYTE);
-            output.push(next);
-        }
     }
 }
 
@@ -380,7 +378,6 @@ impl SerialSession {
             graphics_ingress: GraphicsIngress::new(serial_graphics_options),
             graphics: TerminalGraphicsState::default(),
             palette: TerminalPalette::default(),
-            graphics_alt_screen_active: false,
             output_queue: VecDeque::new(),
             magic_scan: MagicScanWindow::default(),
             encoding,
@@ -393,7 +390,7 @@ impl SerialSession {
             modem_consumer: ModemConsumer::new(),
             shell_integration: TerminalShellIntegration::default(),
             serial_console_ingress: SerialConsoleIngress::default(),
-            serial_line_ending_ingress: LineEndingIngress::default(),
+            line_ending_ingress: LineEndingIngress::default(),
             control_state: SerialControlState::default(),
             runtime_options,
             hexdump_offset: 0,
@@ -566,15 +563,7 @@ impl SerialSession {
         report
     }
 
-    fn feed_transport_output(&mut self, bytes: &[u8]) {
-        let events = self.modem_consumer.process_server_output(bytes);
-        self.handle_modem_consumer_events(events);
-    }
-
-    fn feed_plain_transport_output(&mut self, bytes: &[u8]) {
-        self.feed_display_output(bytes, true);
-    }
-
+    raw_stream_inherent_methods!();
     fn feed_display_output(&mut self, bytes: &[u8], remote_output: bool) {
         // Modem framing is defined on raw serial bytes, before display plugins.
         let processed_output = apply_terminal_output_processor(&self.output_processor, bytes);
@@ -594,6 +583,7 @@ impl SerialSession {
             cell_width: self.resize.cell_width,
             cell_height: self.resize.cell_height,
         };
+        self.graphics_ingress.attach_grid(term.graphics_events());
         let cursor = Cell::new(graphics_cursor_from_term(&term, size));
         let mut protocol_responses = Vec::new();
         self.graphics_ingress.advance_ordered(
@@ -642,11 +632,11 @@ impl SerialSession {
                             |event| self.pending_events.push(event),
                         );
                     }
-                    self.graphics
-                        .clear_for_alt_screen_transition(&term, &mut self.graphics_alt_screen_active);
                     cursor.set(graphics_cursor_from_term(&term, size));
                 }
                 TerminalGraphicsSegment::Event(event) => {
+                    apply_graphics_terminal_event(&mut term, &event);
+                    cursor.set(graphics_cursor_from_term(&term, size));
                     if let Some(response) = self.graphics.handle_event(event) {
                         protocol_responses.push(response);
                     }
@@ -659,157 +649,6 @@ impl SerialSession {
             let _ = self.write_protocol_bytes(&response);
         }
     }
-
-    fn flush_modem_server_writes(&mut self) -> bool {
-        let Some(transfer) = self.modem_consumer.active_transfer_input() else {
-            return false;
-        };
-        let mut changed = false;
-        while let Some(bytes) = transfer.take_server_write() {
-            let byte_len = bytes.len();
-            if self.write_protocol_bytes(&bytes).is_ok() {
-                transfer.complete_server_write(byte_len);
-                changed = true;
-            } else {
-                transfer.restore_server_write(bytes);
-                break;
-            }
-        }
-        changed
-    }
-
-    fn handle_modem_consumer_events(&mut self, events: Vec<ModemConsumerEvent>) {
-        for event in events {
-            match event {
-                ModemConsumerEvent::WriteTerminal(bytes) => self.feed_plain_transport_output(&bytes),
-                ModemConsumerEvent::SendServer(bytes) => {
-                    let _ = self.write_protocol_bytes(&bytes);
-                }
-                ModemConsumerEvent::TransferStarted(request) => {
-                    if let Some(transfer) = self.modem_consumer.active_transfer().cloned() {
-                        self.pending_events
-                            .push(TerminalEvent::ModemTransferPrompt { request, transfer });
-                    }
-                }
-                ModemConsumerEvent::TransferDataQueued => {}
-                ModemConsumerEvent::TransferCancelRequested => {}
-            }
-        }
-    }
-
-    fn flush_buffered_modem_output(&mut self) -> bool {
-        // The serial session owns the undecided bytes and releases them at the
-        // maintenance deadline or when the device can no longer send a suffix.
-        let events = if self.lifecycle.is_running() {
-            self.modem_consumer.flush_expired_plain_output()
-        } else {
-            self.modem_consumer.flush_pending_plain_output()
-        };
-        let changed = !events.is_empty();
-        self.handle_modem_consumer_events(events);
-        changed
-    }
-
-    fn prepare_display_output(&mut self, bytes: &[u8]) -> Vec<u8> {
-        match self.runtime_options.display_mode {
-            SerialDisplayMode::Text => {
-                let normalized = self
-                    .serial_line_ending_ingress
-                    .normalize(bytes, self.runtime_options.output_line_ending);
-                self.serial_console_ingress.filter(&normalized)
-            }
-            SerialDisplayMode::Hex => {
-                format_serial_hexdump(bytes, &mut self.hexdump_offset, false)
-            }
-            SerialDisplayMode::Mixed => {
-                format_serial_hexdump(bytes, &mut self.hexdump_offset, true)
-            }
-        }
-    }
-
-    fn feed_utf8_terminal_output(&mut self, bytes: &[u8]) {
-        self.push_output_event(bytes);
-        let mut term = self.term.lock();
-        self.shell_integration
-            .advance(&mut self.parser, &mut *term, bytes, |event| {
-                self.pending_events.push(event);
-            });
-    }
-
-    fn push_output_event(&mut self, bytes: &[u8]) {
-        if self.output_events_enabled && !bytes.is_empty() {
-            // File consumers are opt-in, so keep this allocation off the normal rendering path.
-            self.pending_events.push(TerminalEvent::Output(bytes.to_vec()));
-        }
-    }
-
-    fn handle_alacritty_event(&mut self, event: AlacEvent) -> bool {
-        match event {
-            AlacEvent::Title(title) => {
-                self.title = Some(title.clone());
-                self.pending_events.push(TerminalEvent::TitleChanged(title));
-                false
-            }
-            AlacEvent::ResetTitle => {
-                self.title = Some(self.title_text());
-                self.pending_events
-                    .push(TerminalEvent::TitleChanged(self.title_text()));
-                false
-            }
-            AlacEvent::Bell => {
-                self.pending_events.push(TerminalEvent::Bell);
-                false
-            }
-            AlacEvent::Wakeup | AlacEvent::MouseCursorDirty => {
-                self.pending_events.push(TerminalEvent::Wakeup);
-                true
-            }
-            AlacEvent::CursorBlinkingChange => {
-                let blinking = self.term.lock().cursor_style().blinking;
-                self.pending_events
-                    .push(TerminalEvent::BlinkChanged(blinking));
-                true
-            }
-            AlacEvent::PtyWrite(text) => {
-                let _ = self.write_protocol_bytes(text.as_bytes());
-                false
-            }
-            AlacEvent::ClipboardStore(_, text) => {
-                self.pending_events.push(TerminalEvent::ClipboardStore(text));
-                false
-            }
-            AlacEvent::ClipboardLoad(_, formatter) => {
-                self.pending_events
-                    .push(TerminalEvent::ClipboardLoad(formatter));
-                false
-            }
-            AlacEvent::ColorSchemeRequest => {
-                let _ = self.write_protocol_bytes(self.palette.color_scheme_report().as_bytes());
-                false
-            }
-            AlacEvent::ColorRequest(index, formatter) => {
-                let color = crate::color_for_alacritty_request(
-                    index,
-                    &self.palette,
-                    self.term.lock().colors(),
-                );
-                let _ = self.write_protocol_bytes(formatter(color).as_bytes());
-                false
-            }
-            AlacEvent::TextAreaSizeRequest(_) => false,
-            AlacEvent::ChildExit(_) | AlacEvent::Exit => false,
-        }
-    }
-
-    fn encode_user_input(&self, bytes: &[u8]) -> Result<Vec<u8>> {
-        match self.runtime_options.send_mode {
-            SerialSendMode::Text => Ok(encode_text_line_endings(
-                bytes,
-                self.runtime_options.line_ending,
-            )),
-            SerialSendMode::Hex => parse_serial_hex_input(bytes),
-        }
-    }
 }
 
 impl Drop for SerialSession {
@@ -820,75 +659,9 @@ impl Drop for SerialSession {
 }
 
 impl TerminalSessionBackend for SerialSession {
+    raw_stream_backend_methods!();
     fn kind(&self) -> TerminalSessionKind {
         TerminalSessionKind::Serial
-    }
-
-    fn title(&self) -> Option<String> {
-        Some(self.title.clone().unwrap_or_else(|| self.title_text()))
-    }
-
-    fn lifecycle(&self) -> TerminalLifecycle {
-        self.lifecycle.clone()
-    }
-
-    fn process_info(&self) -> TerminalProcessInfo {
-        TerminalProcessInfo::default()
-    }
-
-    fn refresh_process_info(&mut self) {}
-
-    fn read_pending(&mut self) -> bool {
-        self.read_pending_with_budget(TerminalDrainBudget::unlimited())
-            .changed
-    }
-
-    fn read_pending_with_budget(&mut self, budget: TerminalDrainBudget) -> TerminalDrainReport {
-        let started = Instant::now();
-        let mut report = self.drain_worker_events_with_budget(budget);
-        if self.flush_buffered_modem_output() {
-            report.mark_changed();
-        }
-        if self.flush_modem_server_writes() {
-            report.mark_changed();
-        }
-        while report.events_drained < budget.max_events && !budget.time_exhausted(started) {
-            let Ok(event) = self.event_rx.try_recv() else {
-                break;
-            };
-            report.events_drained += 1;
-            if self.handle_alacritty_event(event) {
-                report.mark_changed();
-            }
-        }
-        if (report.events_drained >= budget.max_events || budget.time_exhausted(started))
-            && !self.event_rx.is_empty()
-        {
-            report.budget_exhausted = true;
-        }
-        report.drain_duration = started.elapsed();
-        report
-    }
-
-    fn pending_output_flush_delay(&self) -> Option<Duration> {
-        self.modem_consumer.pending_plain_output_delay()
-    }
-
-    fn activity_receiver(&self) -> TerminalActivityReceiver {
-        self.event_rx.activity_receiver()
-    }
-
-    fn take_events(&mut self) -> Vec<TerminalEvent> {
-        std::mem::take(&mut self.pending_events)
-    }
-
-    fn write_input(&mut self, bytes: &[u8]) -> Result<()> {
-        let encoded = self.encode_user_input(bytes)?;
-        self.write_protocol_bytes(&encoded)?;
-        if self.runtime_options.local_echo {
-            self.feed_display_output(&encoded, false);
-        }
-        Ok(())
     }
 
     fn write_protocol_bytes(&mut self, bytes: &[u8]) -> Result<()> {
@@ -900,67 +673,13 @@ impl TerminalSessionBackend for SerialSession {
         Ok(())
     }
 
-    fn write_text(&mut self, text: &str) -> Result<()> {
-        let encoded = self.input_encoder.encode_text(text);
-        self.write_input(encoded.as_ref())
-    }
-
-    fn paste_text(&mut self, text: &str) -> Result<()> {
-        let bytes = self
-            .input_encoder
-            .encode_paste(text, self.mode().contains(TermMode::BRACKETED_PASTE));
-        self.write_input(&bytes)
-    }
-
-    fn set_palette(&mut self, palette: TerminalPalette) {
-        if self.palette == palette {
-            return;
-        }
-        self.palette = palette;
-        // Unchanged rows still hold colors resolved from the old palette.
-        self.term.lock().mark_fully_damaged();
-        self.term.lock().notify_palette_changed();
-    }
-
-    fn set_encoding(&mut self, encoding: TerminalEncoding) {
-        if self.encoding == encoding {
-            return;
-        }
-        self.encoding = encoding;
-        self.output_decoder.set_encoding(encoding);
-        self.output_decoder.reset();
-        self.input_encoder.set_encoding(encoding);
-        self.encoding_detector.set_encoding(encoding);
-    }
-
-    fn set_output_processor(&mut self, processor: Option<TerminalOutputProcessor>) {
-        self.output_processor = processor;
-        self.output_decoder.reset();
-        self.encoding_detector.set_encoding(self.encoding);
-    }
-
-    fn set_output_events_enabled(&mut self, enabled: bool) {
-        self.output_events_enabled = enabled;
-    }
-
-    fn set_trigger_rules(
-        &mut self,
-        rules: Option<Arc<oxideterm_terminal_triggers::CompiledTriggerSet>>,
-    ) {
-        self.trigger_stream = rules.map(oxideterm_terminal_triggers::TerminalTriggerStream::new);
-    }
-
-    fn serial_runtime_options(&self) -> Option<SerialRuntimeOptions> {
-        Some(self.runtime_options)
-    }
-
     fn set_serial_runtime_options(&mut self, options: SerialRuntimeOptions) -> Result<()> {
         if self.runtime_options.display_mode != options.display_mode
             || self.runtime_options.output_line_ending != options.output_line_ending
         {
             // Presentation changes apply only to future bytes, so no partial stream state may leak.
             self.hexdump_offset = 0;
-            self.serial_line_ending_ingress.reset();
+            self.line_ending_ingress.reset();
         }
         self.runtime_options = options;
         Ok(())
@@ -997,39 +716,6 @@ impl TerminalSessionBackend for SerialSession {
             .map_err(|error| anyhow::anyhow!(error.to_string()))
     }
 
-    fn start_modem_transfer(
-        &mut self,
-        request: TerminalModemTransferRequest,
-    ) -> Option<ModemTransfer> {
-        self.modem_consumer.start_manual_transfer(request)
-    }
-
-    fn interrupt_modem_transfer(&mut self) {
-        self.modem_consumer.interrupt_transfer();
-    }
-
-    fn finish_modem_transfer(&mut self) {
-        let trailing_output = self.modem_consumer.finish_transfer();
-        self.feed_plain_transport_output(&trailing_output);
-    }
-
-    fn mode(&self) -> TermMode {
-        *self.term.lock().mode()
-    }
-
-    fn set_focused(&mut self, focused: bool) -> Result<()> {
-        let should_report = {
-            let mut term = self.term.lock();
-            term.is_focused = focused;
-            term.mode().contains(TermMode::FOCUS_IN_OUT)
-        };
-
-        if let Some(report) = focus_report_sequence(should_report, focused) {
-            self.write_protocol_bytes(report)?;
-        }
-        Ok(())
-    }
-
     fn resize_with_cell_size(&mut self, resize: TerminalResize) -> Result<()> {
         let grid_changed = self.resize.cols != resize.cols || self.resize.rows != resize.rows;
         self.resize = resize;
@@ -1044,6 +730,9 @@ impl TerminalSessionBackend for SerialSession {
             term.resize(size);
             self.shell_integration
                 .reflow_command_marks(&term, |event| self.pending_events.push(event));
+            for event in self.graphics_ingress.synchronize_grid() {
+                self.graphics.handle_event(event);
+            }
         }
         if grid_changed {
             if let Some(pending) = &mut self.recording_pending {
@@ -1053,156 +742,6 @@ impl TerminalSessionBackend for SerialSession {
             }
         }
         Ok(())
-    }
-
-    fn scroll_lines(&mut self, delta: i32) {
-        if delta != 0 {
-            self.term.lock().scroll_display(Scroll::Delta(delta));
-        }
-    }
-
-    fn scroll_lines_snapshot_incremental(
-        &mut self,
-        delta: i32,
-        previous: &TerminalSnapshot,
-    ) -> TerminalSnapshot {
-        let mut term = self.term.lock();
-        scroll_snapshot_from_term(
-            &mut term,
-            TerminalSize {
-                cols: self.resize.cols,
-                rows: self.resize.rows,
-                cell_width: self.resize.cell_width,
-                cell_height: self.resize.cell_height,
-            },
-            &self.graphics,
-            &self.palette,
-            delta,
-            previous,
-        )
-    }
-
-    fn page_up(&mut self) {
-        self.term.lock().scroll_display(Scroll::PageUp);
-    }
-
-    fn page_down(&mut self) {
-        self.term.lock().scroll_display(Scroll::PageDown);
-    }
-
-    fn scroll_to_top(&mut self) {
-        self.term.lock().scroll_display(Scroll::Top);
-    }
-
-    fn scroll_to_bottom(&mut self) {
-        self.term.lock().scroll_display(Scroll::Bottom);
-    }
-
-    fn scroll_to_display_offset(&mut self, offset: usize) {
-        let mut term = self.term.lock();
-        let max_offset = term.total_lines().saturating_sub(term.screen_lines());
-        let target = offset.min(max_offset);
-        let current = term.grid().display_offset();
-        let delta = target as i32 - current as i32;
-        if delta != 0 {
-            term.scroll_display(Scroll::Delta(delta));
-        }
-    }
-
-    fn search_matches(&self, query: &str) -> Vec<TerminalSearchMatch> {
-        let term = self.term.lock();
-        search_matches_from_term(&term, self.resize.cols, query)
-    }
-
-    fn search_source(&self) -> Option<crate::TerminalSearchSource> {
-        Some(crate::TerminalSearchSource::new(
-            self.term.clone(),
-            self.resize.cols,
-        ))
-    }
-
-    fn set_selection(&self, selection: Option<crate::TerminalSelectionRange>) {
-        crate::selection::set_term_selection(&mut self.term.lock(), selection);
-    }
-
-    fn selection(&self) -> Option<crate::TerminalSelectionRange> {
-        crate::selection::term_selection(&self.term.lock())
-    }
-
-    fn clear_buffer(&mut self) {
-        let mut term = self.term.lock();
-        clear_terminal_buffer(&mut term);
-        self.graphics.clear();
-    }
-
-    fn command_output_text(&self, mark: &TerminalCommandMark) -> String {
-        let term = self.term.lock();
-        command_output_text_from_term(&term, mark)
-    }
-
-    fn buffer_text(&self) -> String {
-        let term = self.term.lock();
-        terminal_buffer_text_from_term(&term, self.resize.cols)
-    }
-
-    fn snapshot(&self) -> TerminalSnapshot {
-        let term = self.term.lock();
-        snapshot_from_term(
-            &term,
-            TerminalSize {
-                cols: self.resize.cols,
-                rows: self.resize.rows,
-                cell_width: self.resize.cell_width,
-                cell_height: self.resize.cell_height,
-            },
-            &self.graphics,
-            &self.palette,
-        )
-    }
-
-    fn snapshot_incremental(&self, previous: &TerminalSnapshot) -> TerminalSnapshot {
-        let mut term = self.term.lock();
-        incremental_snapshot_from_term(
-            &mut term,
-            TerminalSize {
-                cols: self.resize.cols,
-                rows: self.resize.rows,
-                cell_width: self.resize.cell_width,
-                cell_height: self.resize.cell_height,
-            },
-            &self.graphics,
-            &self.palette,
-            previous,
-        )
-    }
-
-    fn snapshot_with_display_offset(
-        &self,
-        display_offset: usize,
-        rows: usize,
-    ) -> TerminalSnapshot {
-        let term = self.term.lock();
-        snapshot_from_term_with_display_offset(
-            &term,
-            TerminalSize {
-                cols: self.resize.cols,
-                rows: self.resize.rows,
-                cell_width: self.resize.cell_width,
-                cell_height: self.resize.cell_height,
-            },
-            &self.graphics,
-            &self.palette,
-            display_offset,
-            rows,
-        )
-    }
-
-    fn terminate_active_task(&mut self) -> Result<()> {
-        self.write_protocol_bytes(b"\x03")
-    }
-
-    fn kill_active_task(&mut self) -> Result<()> {
-        self.write_protocol_bytes(b"\x03")
     }
 
     fn shutdown(&mut self) {
@@ -1443,7 +982,10 @@ fn open_serial_port(
 fn map_serial_port_info(port: serialport::SerialPortInfo) -> SerialPortInfo {
     match port.port_type {
         serialport::SerialPortType::UsbPort(info) => SerialPortInfo {
-            display_name: info.product.clone().unwrap_or_else(|| port.port_name.clone()),
+            display_name: info
+                .product
+                .clone()
+                .unwrap_or_else(|| port.port_name.clone()),
             port_path: port.port_name,
             port_type: "usb".to_string(),
             manufacturer: info.manufacturer,
@@ -1452,7 +994,9 @@ fn map_serial_port_info(port: serialport::SerialPortInfo) -> SerialPortInfo {
             vid: Some(info.vid),
             pid: Some(info.pid),
         },
-        serialport::SerialPortType::BluetoothPort => serial_port_info_without_usb(port, "bluetooth"),
+        serialport::SerialPortType::BluetoothPort => {
+            serial_port_info_without_usb(port, "bluetooth")
+        }
         serialport::SerialPortType::PciPort => serial_port_info_without_usb(port, "pci"),
         serialport::SerialPortType::Unknown => serial_port_info_without_usb(port, "unknown"),
     }
@@ -1523,8 +1067,9 @@ fn reserve_serial_port(port_path: &str) -> Result<SerialPortReservation, SerialE
 }
 
 fn serial_port_owners() -> &'static std::sync::Mutex<std::collections::HashMap<String, String>> {
-    static OWNERS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
-        std::sync::OnceLock::new();
+    static OWNERS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, String>>,
+    > = std::sync::OnceLock::new();
     OWNERS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
@@ -1663,7 +1208,7 @@ fn map_serial_io_error(
     SerialError::new(code, error.to_string(), Some(port_path.to_string()), true)
 }
 
-fn parse_serial_hex_input(bytes: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn parse_serial_hex_input(bytes: &[u8]) -> Result<Vec<u8>> {
     let text = std::str::from_utf8(bytes).context("Serial hex input must be UTF-8 text")?;
     let mut nibbles = Vec::new();
     for ch in text.chars() {
@@ -1686,7 +1231,11 @@ fn parse_serial_hex_input(bytes: &[u8]) -> Result<Vec<u8>> {
     Ok(parsed)
 }
 
-fn format_serial_hexdump(bytes: &[u8], offset: &mut u64, include_ascii: bool) -> Vec<u8> {
+pub(crate) fn format_serial_hexdump(
+    bytes: &[u8],
+    offset: &mut u64,
+    include_ascii: bool,
+) -> Vec<u8> {
     use std::fmt::Write as _;
 
     if bytes.is_empty() {
@@ -1864,7 +1413,6 @@ mod serial_tests {
             graphics_ingress: GraphicsIngress::new(GraphicsOptions::default()),
             graphics: TerminalGraphicsState::default(),
             palette: TerminalPalette::default(),
-            graphics_alt_screen_active: false,
             output_queue: VecDeque::new(),
             magic_scan: MagicScanWindow::default(),
             encoding: TerminalEncoding::Utf8,
@@ -1877,7 +1425,7 @@ mod serial_tests {
             modem_consumer: ModemConsumer::new(),
             shell_integration: TerminalShellIntegration::default(),
             serial_console_ingress: SerialConsoleIngress::default(),
-            serial_line_ending_ingress: LineEndingIngress::default(),
+            line_ending_ingress: LineEndingIngress::default(),
             control_state: SerialControlState::default(),
             runtime_options: SerialRuntimeOptions::default(),
             hexdump_offset: 0,
@@ -2001,14 +1549,18 @@ mod serial_tests {
     #[ignore = "timed serial parsing and snapshot probe"]
     fn serial_frequent_output_ui_cadence_probe() {
         let frame_ms = std::env::var("OXIDE_SERIAL_PROBE_FRAME_MS")
-            .unwrap_or_else(|_| "0".into()).parse::<u64>().unwrap();
+            .unwrap_or_else(|_| "0".into())
+            .parse::<u64>()
+            .unwrap();
         let mut session = test_serial_session();
         session.output_events_enabled = true;
         let (sender, receiver) = crate::backpressure::byte_bounded_channel(
             crate::backpressure::TRANSPORT_OUTPUT_BACKLOG_BYTES,
         );
         session.worker_rx = receiver;
-        let packets = (0..200).map(|index| format!("serial packet {index:04}: abcdef0123456789\r\n").into_bytes()).collect::<Vec<_>>();
+        let packets = (0..200)
+            .map(|index| format!("serial packet {index:04}: abcdef0123456789\r\n").into_bytes())
+            .collect::<Vec<_>>();
         let expected = packets.concat();
         let producer = std::thread::spawn(move || {
             let start = Instant::now();
@@ -2035,16 +1587,21 @@ mod serial_tests {
         let mut parse_time = Duration::ZERO;
         let mut snapshot_time = Duration::ZERO;
         while drained < expected.len() && start.elapsed() < Duration::from_secs(10) {
-            if session.worker_rx.is_empty() || last_tick.elapsed() < Duration::from_millis(frame_ms) {
+            if session.worker_rx.is_empty() || last_tick.elapsed() < Duration::from_millis(frame_ms)
+            {
                 std::thread::sleep(Duration::from_millis(1));
                 continue;
             }
             last_tick = Instant::now();
-            let report = session.read_pending_with_budget(TerminalDrainBudget::normal().with_max_duration(Duration::from_millis(2)));
+            let report = session.read_pending_with_budget(
+                TerminalDrainBudget::normal().with_max_duration(Duration::from_millis(2)),
+            );
             parse_time += last_tick.elapsed();
             drained += report.drained_bytes;
             for event in session.take_events() {
-                if let TerminalEvent::Output(bytes) = event { output.extend(bytes); }
+                if let TerminalEvent::Output(bytes) = event {
+                    output.extend(bytes);
+                }
             }
             if report.changed {
                 ticks += 1;
@@ -2282,9 +1839,8 @@ mod serial_tests {
     #[test]
     fn fake_serial_worker_lifecycle_closes_without_reading_after_close_command() {
         let config = valid_config();
-        let mut port = FakeSerialPort::new(VecDeque::from([FakeRead::Bytes(
-            b"unexpected".to_vec(),
-        )]));
+        let mut port =
+            FakeSerialPort::new(VecDeque::from([FakeRead::Bytes(b"unexpected".to_vec())]));
         let (command_tx, command_rx) = crossbeam_channel::unbounded();
         let (worker_tx, worker_rx) = crate::backpressure::byte_bounded_channel(
             crate::backpressure::TRANSPORT_OUTPUT_BACKLOG_BYTES,
@@ -2326,7 +1882,10 @@ mod serial_tests {
         });
         let deadline = Instant::now() + Duration::from_secs(3);
         while !reads.lock().unwrap().is_empty() {
-            assert!(Instant::now() < deadline, "serial worker did not read its pending output");
+            assert!(
+                Instant::now() < deadline,
+                "serial worker did not read its pending output"
+            );
             std::thread::sleep(Duration::from_millis(1));
         }
         command_tx
@@ -2453,17 +2012,53 @@ mod serial_tests {
     }
 
     #[test]
+    fn serial_shell_control_sequences_do_not_leak_into_prompt_text() {
+        for terminator in ["\x07", "\x1b\\"] {
+            let prompt = format!(
+                "\x1b]133;D;0;aid=oxideterm{terminator}\x1b]7;file://Lechi/%72%6f%6f%74{terminator}\x1b]133;A;aid=oxideterm{terminator}root@Lechi:~# \x1b]133;B;aid=oxideterm{terminator}\r\n"
+            );
+            let output = prompt.repeat(2);
+            for chunk_size in [1, 7, output.len()] {
+                let mut session = test_serial_session();
+                for chunk in output.as_bytes().chunks(chunk_size) {
+                    session.feed_transport_output(chunk);
+                }
+
+                let snapshot = session.snapshot();
+                for line in &snapshot.lines[..2] {
+                    assert_eq!(line.text().trim_end(), "root@Lechi:~#");
+                }
+                let directories: Vec<_> = session
+                    .pending_events
+                    .iter()
+                    .filter_map(|event| match event {
+                        TerminalEvent::CwdChanged { cwd, host } => {
+                            Some((cwd.as_str(), host.as_deref()))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(directories, [("/root", Some("Lechi")); 2]);
+            }
+        }
+    }
+
+    #[test]
     fn serial_boot_text_survives_unfinished_osc_noise() {
-        let mut session = test_serial_session();
+        for chunk_size in [1, 64] {
+            let mut session = test_serial_session();
 
-        session.feed_transport_output(b"\x1b]boot-noise-without-terminator");
-        session.feed_transport_output(b"I (30) boot: ESP-IDF v3.0.7 2nd stage bootloader\r\n");
+            for chunk in b"\x1b]boot-noise-without-terminator".chunks(chunk_size) {
+                session.feed_transport_output(chunk);
+            }
+            session.feed_transport_output(b"I (30) boot: ESP-IDF v3.0.7 2nd stage bootloader\r\n");
 
-        assert!(
-            session
-                .buffer_text()
-                .contains("I (30) boot: ESP-IDF v3.0.7")
-        );
+            assert!(
+                session
+                    .buffer_text()
+                    .contains("I (30) boot: ESP-IDF v3.0.7")
+            );
+        }
     }
 
     #[test]
@@ -2493,5 +2088,4 @@ mod serial_tests {
             Color::Named(NamedColor::Foreground)
         );
     }
-
 }

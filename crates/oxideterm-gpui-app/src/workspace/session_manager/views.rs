@@ -22,12 +22,13 @@ impl Render for SessionManagerDrag {
 }
 
 #[derive(Clone)]
-pub(super) enum SessionManagerDisplayItem {
+pub(in crate::workspace) enum SessionManagerDisplayItem {
     Tunnel(TunnelDisplayItem),
     Plugin(oxideterm_connections::PluginConnectionProfile),
     Connection(ConnectionInfo),
     SshConfig(SessionManagerSshConfigDisplayItem),
     Serial(SerialProfile),
+    Ble(BleProfile),
     LocalTerminal(LocalTerminalProfile),
     Telnet(TelnetProfile),
     Ftp(oxideterm_connections::FtpProfile),
@@ -37,14 +38,14 @@ pub(super) enum SessionManagerDisplayItem {
 }
 
 #[derive(Clone)]
-pub(super) struct TunnelDisplayItem {
+pub(in crate::workspace) struct TunnelDisplayItem {
     forward: oxideterm_forwarding::PersistedForward,
     profile: oxideterm_forwarding::SshTunnelProfile,
     host: Option<ConnectionInfo>,
 }
 
 #[derive(Clone)]
-pub(super) struct SessionManagerSshConfigDisplayItem {
+pub(in crate::workspace) struct SessionManagerSshConfigDisplayItem {
     alias: String,
     hostname: Option<String>,
     user: Option<String>,
@@ -65,13 +66,14 @@ impl From<&SshConfigHost> for SessionManagerSshConfigDisplayItem {
     }
 }
 
-#[derive(Clone)]
-pub(super) enum SessionManagerOpenTarget {
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::workspace) enum SessionManagerOpenTarget {
     Tunnel(String),
     Plugin(String),
     Connection(String),
     SshConfig(String),
     Serial(String),
+    Ble(String),
     LocalTerminal(String),
     Telnet(String),
     Ftp(String),
@@ -129,12 +131,13 @@ pub(super) fn session_manager_item_pointer_action(
 }
 
 impl SessionManagerDisplayItem {
-    pub(super) fn id(&self) -> &str {
+    pub(in crate::workspace) fn id(&self) -> &str {
         match self {
             Self::Tunnel(item) => &item.forward.id,
             Self::Connection(connection) => &connection.id,
             Self::SshConfig(host) => &host.alias,
             Self::Serial(profile) => &profile.id,
+            Self::Ble(profile) => &profile.id,
             Self::LocalTerminal(profile) => &profile.id,
             Self::Plugin(profile) => &profile.id,
             Self::Telnet(profile) => &profile.id,
@@ -160,6 +163,7 @@ impl SessionManagerDisplayItem {
             Self::Serial(profile) => {
                 Some(SessionManagerSelectionTarget::Serial(profile.id.clone()))
             }
+            Self::Ble(profile) => Some(SessionManagerSelectionTarget::Ble(profile.id.clone())),
             Self::LocalTerminal(profile) => Some(SessionManagerSelectionTarget::LocalTerminal(
                 profile.id.clone(),
             )),
@@ -193,6 +197,7 @@ impl SessionManagerDisplayItem {
             Self::Serial(profile) => {
                 Some(SessionManagerRowActionTarget::Serial(profile.id.clone()))
             }
+            Self::Ble(profile) => Some(SessionManagerRowActionTarget::Ble(profile.id.clone())),
             Self::LocalTerminal(profile) => Some(SessionManagerRowActionTarget::LocalTerminal(
                 profile.id.clone(),
             )),
@@ -211,7 +216,7 @@ impl SessionManagerDisplayItem {
         }
     }
 
-    pub(super) fn open_target(&self) -> SessionManagerOpenTarget {
+    pub(in crate::workspace) fn open_target(&self) -> SessionManagerOpenTarget {
         match self {
             Self::Tunnel(item) => SessionManagerOpenTarget::Tunnel(item.forward.id.clone()),
             Self::Plugin(profile) => SessionManagerOpenTarget::Plugin(profile.id.clone()),
@@ -220,6 +225,7 @@ impl SessionManagerDisplayItem {
             }
             Self::SshConfig(host) => SessionManagerOpenTarget::SshConfig(host.alias.clone()),
             Self::Serial(profile) => SessionManagerOpenTarget::Serial(profile.id.clone()),
+            Self::Ble(profile) => SessionManagerOpenTarget::Ble(profile.id.clone()),
             Self::LocalTerminal(profile) => {
                 SessionManagerOpenTarget::LocalTerminal(profile.id.clone())
             }
@@ -235,13 +241,14 @@ impl SessionManagerDisplayItem {
         }
     }
 
-    pub(super) fn name(&self) -> &str {
+    pub(in crate::workspace) fn name(&self) -> &str {
         match self {
             Self::Tunnel(item) => &item.profile.name,
             Self::Plugin(profile) => &profile.name,
             Self::Connection(connection) => &connection.name,
             Self::SshConfig(host) => &host.alias,
             Self::Serial(profile) => &profile.name,
+            Self::Ble(profile) => &profile.name,
             Self::LocalTerminal(profile) => &profile.name,
             Self::Telnet(profile) => &profile.name,
             Self::Ftp(profile) => &profile.name,
@@ -251,13 +258,14 @@ impl SessionManagerDisplayItem {
         }
     }
 
-    pub(super) fn group(&self) -> Option<&str> {
+    pub(in crate::workspace) fn group(&self) -> Option<&str> {
         match self {
             Self::Tunnel(item) => item.profile.group.as_deref(),
             Self::Plugin(profile) => profile.group.as_deref(),
             Self::Connection(connection) => connection.group.as_deref(),
             Self::SshConfig(_) => None,
             Self::Serial(profile) => profile.group.as_deref(),
+            Self::Ble(profile) => profile.group.as_deref(),
             Self::LocalTerminal(profile) => profile.group.as_deref(),
             Self::Telnet(profile) => profile.group.as_deref(),
             Self::Ftp(profile) => profile.group.as_deref(),
@@ -274,6 +282,7 @@ impl SessionManagerDisplayItem {
             Self::Connection(connection) => connection.last_used_at.clone(),
             Self::SshConfig(_) => None,
             Self::Serial(profile) => profile.last_used_at.map(|time| time.to_rfc3339()),
+            Self::Ble(profile) => profile.last_used_at.map(|time| time.to_rfc3339()),
             Self::LocalTerminal(profile) => profile.last_used_at.map(|time| time.to_rfc3339()),
             Self::Telnet(profile) => profile.last_used_at.map(|time| time.to_rfc3339()),
             Self::Ftp(profile) => profile.last_used_at.map(|time| time.to_rfc3339()),
@@ -290,6 +299,11 @@ impl SessionManagerDisplayItem {
             Self::Connection(connection) => &connection.host,
             Self::SshConfig(host) => host.hostname.as_deref().unwrap_or(&host.alias),
             Self::Serial(profile) => &profile.port_path,
+            Self::Ble(profile) => profile
+                .device_name
+                .as_deref()
+                .or_else(|| profile.device_mac.as_deref())
+                .unwrap_or(""),
             Self::LocalTerminal(profile) => profile.cwd.as_deref().unwrap_or_default(),
             Self::Telnet(profile) => &profile.host,
             Self::Ftp(profile) => &profile.host,
@@ -306,6 +320,7 @@ impl SessionManagerDisplayItem {
             Self::Connection(connection) => u32::from(connection.port),
             Self::SshConfig(host) => u32::from(host.port.unwrap_or(22)),
             Self::Serial(profile) => profile.baud_rate,
+            Self::Ble(_) => 0,
             Self::LocalTerminal(_) => 0,
             Self::Telnet(profile) => u32::from(profile.port),
             Self::Ftp(profile) => u32::from(profile.port),
@@ -321,7 +336,7 @@ impl SessionManagerDisplayItem {
             Self::Plugin(_) => "",
             Self::Connection(connection) => &connection.username,
             Self::SshConfig(host) => host.user.as_deref().unwrap_or_default(),
-            Self::Serial(_) | Self::Telnet(_) => "",
+            Self::Serial(_) | Self::Ble(_) | Self::Telnet(_) => "",
             Self::LocalTerminal(_) => "",
             Self::Ftp(profile) => &profile.username,
             Self::Mosh(profile) => &profile.username,
@@ -337,6 +352,7 @@ impl SessionManagerDisplayItem {
             Self::Connection(connection) => auth_label(connection.auth_type).to_lowercase(),
             Self::SshConfig(_) => "ssh config".to_string(),
             Self::Serial(_) => "serial".to_string(),
+            Self::Ble(_) => "ble".to_string(),
             Self::LocalTerminal(_) => "local".to_string(),
             Self::Telnet(_) => "telnet".to_string(),
             Self::Ftp(_) => "ftp".to_string(),
@@ -346,7 +362,7 @@ impl SessionManagerDisplayItem {
         }
     }
 
-    pub(super) fn subtitle(&self) -> String {
+    pub(in crate::workspace) fn subtitle(&self) -> String {
         match self {
             Self::Tunnel(item) => {
                 let rule = &item.forward.rule;
@@ -382,6 +398,14 @@ impl SessionManagerDisplayItem {
                 ),
             },
             Self::Serial(profile) => format!("{} · {}", profile.port_path, profile.baud_rate),
+            Self::Ble(profile) => format!(
+                "{} · {}",
+                profile
+                    .device_name
+                    .clone()
+                    .unwrap_or_else(|| profile.device_mac.clone().unwrap_or_default()),
+                oxideterm_ble::service_display_name_from_str(&profile.service_uuid)
+            ),
             Self::LocalTerminal(profile) => profile.cwd.clone().unwrap_or_default(),
             Self::Telnet(profile) => format!("{}:{}", profile.host, profile.port),
             Self::Ftp(profile) => format!("{}:{}", profile.host, profile.port),
@@ -400,7 +424,7 @@ impl SessionManagerDisplayItem {
         }
     }
 
-    pub(super) fn search_text(&self) -> String {
+    pub(in crate::workspace) fn search_text(&self) -> String {
         match self {
             Self::Tunnel(item) => format!(
                 "{}\n{}\n{}\n{}\nssh tunnel",
@@ -429,6 +453,17 @@ impl SessionManagerDisplayItem {
                 profile.name,
                 profile.port_path,
                 profile.baud_rate,
+                profile.group.as_deref().unwrap_or_default()
+            ),
+            Self::Ble(profile) => format!(
+                "{}\n{}\n{}\n{}",
+                profile.name,
+                profile
+                    .device_name
+                    .as_deref()
+                    .or_else(|| profile.device_mac.as_deref())
+                    .unwrap_or_default(),
+                profile.service_uuid,
                 profile.group.as_deref().unwrap_or_default()
             ),
             Self::LocalTerminal(profile) => format!(
@@ -489,6 +524,8 @@ impl SessionManagerDisplayItem {
             Self::SshConfig(_) => LucideIcon::FileTerminal.into(),
             Self::Serial(profile) => session_icons::session_icon_from_id(profile.icon.as_deref())
                 .unwrap_or(LucideIcon::Radio.into()),
+            Self::Ble(profile) => session_icons::session_icon_from_id(profile.icon.as_deref())
+                .unwrap_or(LucideIcon::Bluetooth.into()),
             Self::LocalTerminal(profile) => {
                 session_icons::session_icon_from_id(profile.icon.as_deref())
                     .unwrap_or(LucideIcon::Terminal.into())
@@ -516,6 +553,7 @@ impl SessionManagerDisplayItem {
             Self::Plugin(_) => None,
             Self::Connection(connection) => connection.color.as_deref(),
             Self::Serial(profile) => profile.color.as_deref(),
+            Self::Ble(profile) => profile.color.as_deref(),
             Self::LocalTerminal(profile) => profile.color.as_deref(),
             Self::Telnet(profile) => profile.color.as_deref(),
             Self::Ftp(profile) => profile.color.as_deref(),
@@ -532,6 +570,7 @@ impl SessionManagerDisplayItem {
             Self::Plugin(_) => None,
             Self::Connection(connection) => connection.icon_background_color.as_deref(),
             Self::Serial(profile) => profile.icon_background_color.as_deref(),
+            Self::Ble(profile) => profile.icon_background_color.as_deref(),
             Self::LocalTerminal(profile) => profile.icon_background_color.as_deref(),
             Self::Telnet(profile) => profile.icon_background_color.as_deref(),
             Self::Ftp(profile) => profile.icon_background_color.as_deref(),
@@ -541,6 +580,92 @@ impl SessionManagerDisplayItem {
             Self::SshConfig(_) => None,
         }
     }
+}
+
+pub(in crate::workspace) fn saved_session_manager_items(
+    store: &ConnectionStore,
+    tunnels: Vec<PersistedForward>,
+) -> Vec<SessionManagerDisplayItem> {
+    let tunnel_hosts = store.connection_infos();
+    store
+        .connection_infos()
+        .into_iter()
+        .map(SessionManagerDisplayItem::Connection)
+        .chain(tunnels.into_iter().filter_map(|forward| {
+            let profile = forward.tunnel.clone()?;
+            let host = tunnel_hosts
+                .iter()
+                .find(|host| Some(host.id.as_str()) == forward.owner_connection_id.as_deref());
+            Some(SessionManagerDisplayItem::Tunnel(TunnelDisplayItem {
+                forward,
+                profile,
+                host: host.cloned(),
+            }))
+        }))
+        .chain(
+            store
+                .plugin_profiles()
+                .iter()
+                .cloned()
+                .map(SessionManagerDisplayItem::Plugin),
+        )
+        .chain(
+            store
+                .serial_profiles()
+                .iter()
+                .cloned()
+                .map(SessionManagerDisplayItem::Serial),
+        )
+        .chain(
+            store
+                .ble_profiles()
+                .iter()
+                .cloned()
+                .map(SessionManagerDisplayItem::Ble),
+        )
+        .chain(
+            store
+                .local_terminal_profiles()
+                .iter()
+                .cloned()
+                .map(SessionManagerDisplayItem::LocalTerminal),
+        )
+        .chain(
+            store
+                .telnet_profiles()
+                .iter()
+                .cloned()
+                .map(SessionManagerDisplayItem::Telnet),
+        )
+        .chain(
+            store
+                .ftp_profiles()
+                .iter()
+                .cloned()
+                .map(SessionManagerDisplayItem::Ftp),
+        )
+        .chain(
+            store
+                .mosh_profiles()
+                .iter()
+                .cloned()
+                .map(SessionManagerDisplayItem::Mosh),
+        )
+        .chain(
+            store
+                .standalone_sftp_profiles()
+                .iter()
+                .cloned()
+                .map(SessionManagerDisplayItem::StandaloneSftp),
+        )
+        .chain(
+            store
+                .remote_desktop_profiles()
+                .iter()
+                .cloned()
+                .map(SessionManagerDisplayItem::RemoteDesktop),
+        )
+        .collect()
 }
 
 impl WorkspaceApp {
@@ -559,98 +684,28 @@ impl WorkspaceApp {
     }
 
     pub(super) fn session_manager_display_items(&self, cx: &App) -> Vec<SessionManagerDisplayItem> {
-        let tunnel_hosts = self.connection_store.connection_infos();
         let query = self
             .session_manager
             .read(cx)
             .search_query
             .trim()
             .to_lowercase();
-        let mut items = self
-            .connection_store
-            .connection_infos()
-            .into_iter()
-            .map(SessionManagerDisplayItem::Connection)
-            .chain(self.saved_ssh_tunnels().into_iter().filter_map(|forward| {
-                let profile = forward.tunnel.clone()?;
-                let host = tunnel_hosts
-                    .iter()
-                    .find(|host| Some(host.id.as_str()) == forward.owner_connection_id.as_deref());
-                Some(SessionManagerDisplayItem::Tunnel(TunnelDisplayItem {
-                    forward,
-                    profile,
-                    host: host.cloned(),
-                }))
-            }))
-            .chain(
-                self.connection_store
-                    .plugin_profiles()
-                    .iter()
-                    .cloned()
-                    .map(SessionManagerDisplayItem::Plugin),
-            )
-            .chain(
-                self.connection_store
-                    .serial_profiles()
-                    .iter()
-                    .cloned()
-                    .map(SessionManagerDisplayItem::Serial),
-            )
-            .chain(
-                self.connection_store
-                    .local_terminal_profiles()
-                    .iter()
-                    .cloned()
-                    .map(SessionManagerDisplayItem::LocalTerminal),
-            )
-            .chain(
-                self.connection_store
-                    .telnet_profiles()
-                    .iter()
-                    .cloned()
-                    .map(SessionManagerDisplayItem::Telnet),
-            )
-            .chain(
-                self.connection_store
-                    .ftp_profiles()
-                    .iter()
-                    .cloned()
-                    .map(SessionManagerDisplayItem::Ftp),
-            )
-            .chain(
-                self.connection_store
-                    .mosh_profiles()
-                    .iter()
-                    .cloned()
-                    .map(SessionManagerDisplayItem::Mosh),
-            )
-            .chain(
-                self.connection_store
-                    .standalone_sftp_profiles()
-                    .iter()
-                    .cloned()
-                    .map(SessionManagerDisplayItem::StandaloneSftp),
-            )
-            .chain(
-                self.connection_store
-                    .remote_desktop_profiles()
-                    .iter()
-                    .cloned()
-                    .map(SessionManagerDisplayItem::RemoteDesktop),
-            )
-            .chain(
-                self.session_manager
-                    .read(cx)
-                    .ssh_config_hosts
-                    .iter()
-                    .filter(|host| !host.already_imported)
-                    .map(SessionManagerSshConfigDisplayItem::from)
-                    .map(SessionManagerDisplayItem::SshConfig),
-            )
-            .filter(|item| {
-                query.is_empty() || item.search_text().to_lowercase().contains(query.as_str())
-            })
-            .collect::<Vec<_>>();
+        let mut items =
+            saved_session_manager_items(&self.connection_store, self.saved_ssh_tunnels())
+                .into_iter()
+                .chain(
+                    self.session_manager
+                        .read(cx)
+                        .ssh_config_hosts
+                        .iter()
+                        .filter(|host| !host.already_imported)
+                        .map(SessionManagerSshConfigDisplayItem::from)
+                        .map(SessionManagerDisplayItem::SshConfig),
+                )
+                .filter(|item| {
+                    query.is_empty() || item.search_text().to_lowercase().contains(query.as_str())
+                })
+                .collect::<Vec<_>>();
         self.sort_session_manager_display_items(&mut items, cx);
         items
     }
@@ -1909,7 +1964,9 @@ impl WorkspaceApp {
             | SessionManagerDisplayItem::RemoteDesktop(_) => (0x0ea5e933, 0x7dd3fc),
             SessionManagerDisplayItem::SshConfig(_) => (0x8b5cf633, 0xc4b5fd),
             SessionManagerDisplayItem::Plugin(_) => (0x8b5cf633, 0xc4b5fd),
-            SessionManagerDisplayItem::Serial(_) => (0xf59e0b33, 0xfcd34d),
+            SessionManagerDisplayItem::Serial(_) | SessionManagerDisplayItem::Ble(_) => {
+                (0xf59e0b33, 0xfcd34d)
+            }
             SessionManagerDisplayItem::LocalTerminal(_) => (0xf59e0b33, 0xfcd34d),
             SessionManagerDisplayItem::Telnet(_) => (0x22c55e33, 0x86efac),
             SessionManagerDisplayItem::Ftp(_) => (0x22c55e33, 0x86efac),
@@ -2217,6 +2274,59 @@ impl WorkspaceApp {
                         cx,
                     ))
             }
+            SessionManagerDisplayItem::Ble(profile) => {
+                let open_id = profile.id.clone();
+                let edit_id = profile.id.clone();
+                let menu_id = profile.id.clone();
+                div()
+                    .w(px(MANAGER_ROW_ACTIONS_WIDTH))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(MANAGER_ROW_ACTION_GAP))
+                    .child(self.render_row_icon_button(
+                        LucideIcon::Play,
+                        MANAGER_ROW_ACTION_BUTTON,
+                        MANAGER_ROW_ACTION_ICON_SIZE,
+                        rgb(self.tokens.ui.accent),
+                        has_background,
+                        move |this, _event, window, cx| {
+                            this.open_saved_ble_profile(&open_id, window, cx);
+                            cx.stop_propagation();
+                        },
+                        cx,
+                    ))
+                    .child(self.render_row_icon_button(
+                        LucideIcon::Pencil,
+                        MANAGER_ROW_ACTION_BUTTON,
+                        MANAGER_ROW_ACTION_ICON_SIZE,
+                        rgb(self.tokens.ui.text),
+                        has_background,
+                        move |this, _event, window, cx| {
+                            this.open_saved_ble_profile_editor(&edit_id, window, cx);
+                            cx.stop_propagation();
+                        },
+                        cx,
+                    ))
+                    .child(self.render_row_icon_button(
+                        LucideIcon::MoreVertical,
+                        MANAGER_ROW_ACTION_BUTTON,
+                        MANAGER_ROW_ACTION_ICON_SIZE,
+                        rgb(self.tokens.ui.text),
+                        has_background,
+                        move |this, event, _window, cx| {
+                            this.open_session_manager_row_action_menu(
+                                SessionManagerRowActionTarget::Ble(menu_id.clone()),
+                                f32::from(event.position.x),
+                                f32::from(event.position.y),
+                                cx,
+                            );
+                            cx.stop_propagation();
+                        },
+                        cx,
+                    ))
+            }
             SessionManagerDisplayItem::LocalTerminal(profile) => {
                 let open_id = profile.id.clone();
                 let edit_id = profile.id.clone();
@@ -2512,6 +2622,7 @@ impl WorkspaceApp {
             }
             SessionManagerRowActionTarget::Serial(_)
             | SessionManagerRowActionTarget::Tunnel(_)
+            | SessionManagerRowActionTarget::Ble(_)
             | SessionManagerRowActionTarget::Plugin(_)
             | SessionManagerRowActionTarget::LocalTerminal(_)
             | SessionManagerRowActionTarget::Telnet(_)
@@ -2739,6 +2850,29 @@ impl WorkspaceApp {
                 .child(dropdown_menu_separator(&self.tokens));
         }
 
+        if let SessionManagerRowActionTarget::Ble(id) = &menu.target {
+            let edit_id = id.clone();
+            popup = popup
+                .child(self.render_session_manager_menu_action(
+                    dropdown_menu_item(
+                        &self.tokens,
+                        self.i18n.t("sessionManager.actions.edit"),
+                        DropdownMenuItemKind::Plain,
+                        false,
+                        false,
+                    ),
+                    false,
+                    false,
+                    has_background,
+                    move |this, _event, window, cx| {
+                        this.open_saved_ble_profile_editor(&edit_id, window, cx);
+                        cx.stop_propagation();
+                    },
+                    cx,
+                ))
+                .child(dropdown_menu_separator(&self.tokens));
+        }
+
         if let SessionManagerRowActionTarget::LocalTerminal(id) = &menu.target {
             let edit_id = id.clone();
             popup = popup
@@ -2853,6 +2987,10 @@ impl WorkspaceApp {
                 id.clone(),
                 self.i18n.t("sessionManager.serial_profiles.delete"),
             )),
+            SessionManagerRowActionTarget::Ble(id) => Some((
+                id.clone(),
+                self.i18n.t("sessionManager.ble_profiles.delete"),
+            )),
             SessionManagerRowActionTarget::LocalTerminal(id) => Some((
                 id.clone(),
                 self.i18n.t("sessionManager.local_terminal_profiles.delete"),
@@ -2927,6 +3065,9 @@ impl WorkspaceApp {
                             }
                             SessionManagerRowActionTarget::Serial(_) => {
                                 this.request_delete_serial_profile(&delete_id, cx)
+                            }
+                            SessionManagerRowActionTarget::Ble(_) => {
+                                this.request_delete_ble_profile(&delete_id, cx)
                             }
                             SessionManagerRowActionTarget::LocalTerminal(_) => {
                                 this.request_delete_local_terminal_profile(&delete_id, cx)
@@ -3019,7 +3160,7 @@ impl WorkspaceApp {
         )
     }
 
-    pub(super) fn open_session_manager_target_with_sftp(
+    pub(in crate::workspace) fn open_session_manager_target_with_sftp(
         &mut self,
         target: SessionManagerOpenTarget,
         open_sftp_on_connect_override: bool,
@@ -3042,6 +3183,9 @@ impl WorkspaceApp {
             }
             SessionManagerOpenTarget::Serial(profile_id) => {
                 self.open_saved_serial_profile(&profile_id, window, cx)
+            }
+            SessionManagerOpenTarget::Ble(profile_id) => {
+                self.open_saved_ble_profile(&profile_id, window, cx)
             }
             SessionManagerOpenTarget::LocalTerminal(profile_id) => {
                 self.open_saved_local_terminal_profile(&profile_id, window, cx)

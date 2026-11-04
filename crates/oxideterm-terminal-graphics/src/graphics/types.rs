@@ -1,5 +1,10 @@
 pub const DEFAULT_PIXEL_LIMIT: u32 = 16_777_216;
-pub const DEFAULT_STORAGE_LIMIT_MB: u32 = 16;
+pub const DEFAULT_STORAGE_LIMIT_MB: u32 = 256;
+// Growing the cache must not grow protocol buffers or codec workspaces with it.
+const MAX_TRANSFER_MB: u32 = 64;
+const MAX_DECODE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_DECODE_WORKSPACE_BYTES: usize = 256 * 1024 * 1024;
+const MAX_GRAPHICS_METADATA_MB: u32 = 16;
 
 /// Per-session authority for Kitty's local-file transmission modes.
 #[derive(Clone)]
@@ -14,12 +19,7 @@ struct KittyFileTransmissionControlInner {
 enum KittyFileTransmissionState {
     AwaitingDecision { request_pending: bool },
     Denied,
-    Trusted(KittyFileTransmissionSandbox),
-}
-
-struct KittyFileTransmissionSandbox {
-    directory: TempDir,
-    session_token: Zeroizing<String>,
+    Trusted,
 }
 
 impl KittyFileTransmissionControl {
@@ -43,46 +43,14 @@ impl KittyFileTransmissionControl {
         std::mem::take(request_pending)
     }
 
-    pub fn authorize_for_session(&self) -> std::io::Result<PathBuf> {
+    pub fn authorize_for_session(&self) -> std::io::Result<()> {
         let mut state = self
             .inner
             .state
             .lock()
-            .map_err(|_| std::io::Error::other("Kitty file transmission state is unavailable"))?;
-        match &*state {
-            KittyFileTransmissionState::Trusted(sandbox) => {
-                return Ok(sandbox.directory.path().to_path_buf());
-            }
-            KittyFileTransmissionState::Denied => {
-                // A denial is final for this session so stale UI actions cannot
-                // revive a capability after the user rejected the request.
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    "Kitty file transmission was denied for this session",
-                ));
-            }
-            KittyFileTransmissionState::AwaitingDecision { .. } => {}
-        }
-
-        // The random directory name is the session capability. It is never
-        // persisted or logged, and TempDir removes the owned root on drop.
-        let session_token = Zeroizing::new(Uuid::new_v4().simple().to_string());
-        let directory_prefix =
-            Zeroizing::new(format!("oxideterm-kitty-{}-", session_token.as_str()));
-        let directory = tempfile::Builder::new()
-            .prefix(directory_prefix.as_str())
-            .tempdir()?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))?;
-        }
-        let path = directory.path().to_path_buf();
-        *state = KittyFileTransmissionState::Trusted(KittyFileTransmissionSandbox {
-            directory,
-            session_token,
-        });
-        Ok(path)
+            .map_err(|_| std::io::Error::other("Kitty file authorization is unavailable"))?;
+        *state = KittyFileTransmissionState::Trusted;
+        Ok(())
     }
 
     pub fn deny_for_session(&self) {
@@ -91,28 +59,31 @@ impl KittyFileTransmissionControl {
         }
     }
 
+    pub fn revoke(&self) {
+        if let Ok(mut state) = self.inner.state.lock() {
+            *state = KittyFileTransmissionState::AwaitingDecision {
+                request_pending: false,
+            };
+        }
+    }
+
+    pub fn request_authorization(&self) {
+        self.note_authorization_request();
+    }
+
     fn note_authorization_request(&self) {
-        let Ok(mut state) = self.inner.state.lock() else {
-            return;
-        };
-        if let KittyFileTransmissionState::AwaitingDecision { request_pending } = &mut *state {
+        if let Ok(mut state) = self.inner.state.lock()
+            && let KittyFileTransmissionState::AwaitingDecision { request_pending } = &mut *state
+        {
             *request_pending = true;
         }
     }
 
-    fn authorized_root(&self) -> Option<PathBuf> {
-        let state = self.inner.state.lock().ok()?;
-        match &*state {
-            KittyFileTransmissionState::Trusted(sandbox) => sandbox
-                .directory
-                .path()
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.contains(sandbox.session_token.as_str()))
-                .then(|| sandbox.directory.path().to_path_buf()),
-            KittyFileTransmissionState::AwaitingDecision { .. }
-            | KittyFileTransmissionState::Denied => None,
-        }
+    fn is_authorized(&self) -> bool {
+        self.inner
+            .state
+            .lock()
+            .is_ok_and(|state| matches!(*state, KittyFileTransmissionState::Trusted))
     }
 }
 
@@ -131,13 +102,12 @@ impl std::fmt::Debug for KittyFileTransmissionControl {
             .map(|state| match &*state {
                 KittyFileTransmissionState::AwaitingDecision { .. } => "awaiting-decision",
                 KittyFileTransmissionState::Denied => "denied",
-                KittyFileTransmissionState::Trusted(_) => "trusted",
+                KittyFileTransmissionState::Trusted => "trusted",
             })
             .unwrap_or("unavailable");
         formatter
             .debug_struct("KittyFileTransmissionControl")
             .field("decision", &decision)
-            .field("sandbox", &"[redacted session capability]")
             .finish()
     }
 }
@@ -202,7 +172,7 @@ pub enum TerminalImageProtocol {
     Sixel,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct TerminalImageData {
     pub id: TerminalImageId,
     pub protocol: TerminalImageProtocol,
@@ -210,28 +180,58 @@ pub struct TerminalImageData {
     pub width: u32,
     pub height: u32,
     pub rgba: Arc<[u8]>,
+    /// Shares the admission with every snapshot and renderer retaining these pixels.
+    pub memory: Option<ImageMemoryLease>,
     pub frames: Vec<TerminalImageFrame>,
     pub animation: TerminalImageAnimationState,
     pub name: Option<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+// Admission ownership does not change the pixels or protocol state of a snapshot.
+impl PartialEq for TerminalImageData {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.protocol == other.protocol
+            && self.version == other.version
+            && self.width == other.width
+            && self.height == other.height
+            && self.rgba == other.rgba
+            && self.frames == other.frames
+            && self.animation == other.animation
+            && self.name == other.name
+    }
+}
+impl Eq for TerminalImageData {}
+
+#[derive(Clone, Debug)]
 pub struct TerminalImageFrame {
     pub rgba: Arc<[u8]>,
+    pub memory: Option<ImageMemoryLease>,
     pub delay_ms_numerator: u32,
     pub delay_ms_denominator: u32,
     pub gapless: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-#[derive(Default)]
+impl PartialEq for TerminalImageFrame {
+    fn eq(&self, other: &Self) -> bool {
+        self.rgba == other.rgba
+            && self.delay_ms_numerator == other.delay_ms_numerator
+            && self.delay_ms_denominator == other.delay_ms_denominator
+            && self.gapless == other.gapless
+    }
+}
+impl Eq for TerminalImageFrame {}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct TerminalImageAnimationState {
     pub running: bool,
     pub loading: bool,
     pub current_frame: usize,
     pub loop_limit: Option<u32>,
+    pub control_serial: u64,
+    pub seek: Option<usize>,
+    pub reset_loops: bool,
 }
-
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TerminalImagePlacement {
@@ -250,6 +250,56 @@ pub struct TerminalImagePlacement {
     pub source_height: u32,
     pub z_index: i32,
     pub placeholder: bool,
+    pub kitty: Option<KittyPlacement>,
+    pub sixel: Option<SixelPlacement>,
+    pub alternate_screen: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SixelPlacement {
+    pub serial: u64,
+    pub fixed: bool,
+    pub clip_top: usize,
+    pub clip_bottom: usize,
+    pub clip_left: usize,
+    pub clip_right: usize,
+    pub column_offset: i64,
+    /// Opaque Sixel backgrounds are resolved against the terminal palette in snapshots.
+    pub background: Option<alacritty_terminal::vte::ansi::Color>,
+}
+
+impl SixelPlacement {
+    pub fn background_rgb(&self) -> Option<[u8; 3]> {
+        match self.background {
+            Some(alacritty_terminal::vte::ansi::Color::Spec(rgb)) => Some([rgb.r, rgb.g, rgb.b]),
+            _ => None,
+        }
+    }
+}
+
+/// Protocol placement identity is independent of the shared pixel resource.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct KittyPlacement {
+    pub serial: u64,
+    pub id: u32,
+    pub offset_x: u32,
+    pub offset_y: u32,
+    pub scaled: bool,
+    pub virtual_placement: bool,
+    pub parent: Option<(TerminalImageId, u32, i32, i32)>,
+    pub clip_top: usize,
+    pub clip_bottom: usize,
+    pub image_id: u32,
+    pub column_offset: i64,
+    pub hidden: bool,
+    pub unicode: Option<KittyPlaceholderRegion>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct KittyPlaceholderRegion {
+    pub row: usize,
+    pub col: usize,
+    pub cols: usize,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -259,6 +309,10 @@ pub enum TerminalGraphicsEvent {
     Place(TerminalImagePlacement),
     Delete { id: Option<TerminalImageId> },
     DeletePlacements { id: Option<TerminalImageId> },
+    DeletePlacement { serial: u64 },
+    Screen { alternate: bool },
+    MoveCursor { cols: usize, rows: usize },
+    SixelCursor { rows: usize, column: usize },
     Batch(Vec<TerminalGraphicsEvent>),
     Respond(Vec<u8>),
     Error(String),
@@ -299,6 +353,16 @@ impl GraphicsCursor {
 
 #[derive(Debug, Error)]
 pub enum GraphicsError {
+    #[error("ENOPARENT:Parent placement not found")]
+    ParentNotFound,
+    #[error("ECYCLE:Relative placement cycle")]
+    PlacementCycle,
+    #[error("ETOODEEP:Relative placement depth exceeded")]
+    PlacementDepth,
+    #[error("EINVAL:Invalid graphics command")]
+    InvalidCommand,
+    #[error("ENOENT:Image or placement not found")]
+    ImageNotFound,
     #[error("image is larger than the configured pixel limit")]
     PixelLimitExceeded,
     #[error("invalid base64 image payload")]
@@ -328,14 +392,28 @@ enum ParserState {
     DcsEsc(Vec<u8>),
     Apc(Vec<u8>),
     ApcEsc(Vec<u8>),
+    DiscardString { osc: bool, escape: bool },
 }
 
 pub struct GraphicsIngress {
     options: GraphicsOptions,
     state: ParserState,
+    utf8_remaining: u8,
     next_image_id: u64,
     kitty_chunks: HashMap<u64, KittyChunkAssembly>,
     kitty_images: HashMap<TerminalImageId, TerminalImageData>,
+    kitty_numbers: HashMap<(bool, u32), Vec<TerminalImageId>>,
+    kitty_wire_ids: HashMap<(bool, u32), TerminalImageId>,
+    kitty_placements: Vec<TerminalImagePlacement>,
+    sixel_placements: Vec<TerminalImagePlacement>,
+    sixel_state: Option<Box<SixelState>>,
+    next_placement_serial: u64,
+    grid_events: Option<alacritty_terminal::term::graphics::GraphicsGridEvents>,
+    alternate_screen: bool,
+    placeholder_rows: HashMap<(bool, i32), Vec<IndexedPlaceholder>>,
+    placeholder_rendered: HashMap<u64, TerminalImagePlacement>,
+    placeholders_changed: bool,
+    placeholder_index_incomplete: bool,
     image_order: VecDeque<(TerminalImageId, usize)>,
     storage_bytes: usize,
     sync_buffer: Option<Zeroizing<Vec<u8>>>,

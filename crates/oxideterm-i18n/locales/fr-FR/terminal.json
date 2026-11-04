@@ -1,5 +1,13 @@
 {
   "terminal": {
+    "ssh_latency": {
+      "measured": "Temps aller-retour SSH, réseau et réponse du serveur compris. Mis à jour il y a {{seconds}} s.",
+      "pending": "Mesure de la latence SSH…",
+      "timeout": "Délai",
+      "unavailable": "Connexion SSH indisponible",
+      "unsupported": "La mesure de latence est désactivée dans le mode de compatibilité de cet appareil.",
+      "stale": "La mesure de latence a expiré"
+    },
     "archive": {
       "title": "Extraire l’archive",
       "command": "Commande d’extraction",
@@ -104,14 +112,14 @@
       "paste": "Coller"
     },
     "kitty_file_transmission": {
-      "title": "Autoriser Kitty à accéder aux fichiers locaux pour cette session ?",
-      "description": "La demande a été bloquée. Si vous l’autorisez, OxideTerm crée un dossier privé pour la session et copie son chemin. Relancez le transfert avec un fichier tty-graphics-protocol placé directement dans ce dossier.",
+      "title": "Autoriser les ressources locales Kitty pour cette session ?",
+      "description": "Les programmes de ce terminal, y compris les programmes distants, pourront lire les fichiers locaux et la mémoire partagée pour afficher des images. N’autorisez que les sessions de confiance. L’autorisation expire à la fermeture ou à la reconnexion. Relancez ensuite le transfert bloqué.",
       "cancel": "Refuser",
       "allow": "Autoriser pour cette session",
       "allowed_title": "Accès de Kitty autorisé pour cette session",
-      "allowed_description": "Le dossier privé de transfert a été copié dans le presse-papiers. L’autorisation prend fin à la fermeture de cette session de terminal.",
+      "allowed_description": "Les ressources d’image locales sont autorisées jusqu’à la fermeture ou à la reconnexion de cette session. Relancez le transfert.",
       "failed_title": "Impossible d’activer l’accès de Kitty",
-      "failed_description": "OxideTerm n’a pas pu créer le dossier privé de transfert."
+      "failed_description": "OxideTerm n’a pas pu autoriser les ressources locales pour cette session."
     },
     "command_selection": {
       "actions": "Actions de sélection de commande",
@@ -165,10 +173,10 @@
       "flow_none": "Sans contrôle de flux",
       "flow_software": "XON/XOFF",
       "flow_hardware": "RTS/CTS",
-      "send_mode": "Envoi",
-      "display_mode": "Affichage",
-      "line_ending": "Fin de ligne TX",
-      "output_line_ending": "Fin de ligne RX",
+      "send_mode": "Mode d'envoi",
+      "display_mode": "Mode d'affichage",
+      "line_ending": "Caractère de fin de ligne TX",
+      "output_line_ending": "Caractère de fin de ligne RX",
       "local_echo": "Écho",
       "text_mode": "Texte",
       "hex_mode": "Hex",
@@ -582,6 +590,9 @@
       "error_busy": "Une cible est utilisée par un autre émetteur"
     },
     "broadcast": {
+      "tile_selected": "Disposer les terminaux sélectionnés",
+      "tile_selection_hint": "Sélectionnez 2 à {{max}} terminaux dans la fenêtre principale.",
+      "tiled_title": "Terminaux en mosaïque",
       "members_hint": "Sélectionnez les terminaux, puis activez la synchronisation. Les nouveaux terminaux ne sont pas ajoutés automatiquement. Retirez un terminal de son groupe actuel avant de le déplacer.",
       "isolate_member": "Isoler",
       "resume_member": "Reprendre",
@@ -642,7 +653,14 @@
       "ssh_shell": "SSH (canal Shell)",
       "agent_installing": "Installation de l’agent : {{percent}}% ({{transferred}} / {{total}} KiB)",
       "agent_starting": "Démarrage de l’agent…"
-    }
+    },
+      "ble": {
+        "connection_failed": "Échec de la connexion BLE : {error}",
+        "runtime_init_failed": "Échec de l'initialisation du runtime BLE",
+        "adapter_index_out_of_range": "L'index de l'adaptateur Bluetooth {n} est hors limites",
+        "service_not_found": "Service {uuid} introuvable",
+        "no_notify_write_pair": "Le service sélectionné n'a pas de paire de caractéristiques notify+write"
+      }
   },
   "search": {
     "placeholder": "Rechercher",

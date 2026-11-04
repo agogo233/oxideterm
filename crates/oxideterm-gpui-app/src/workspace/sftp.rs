@@ -8,9 +8,7 @@ use gpui::{
 use oxideterm_connections::SshChannelStrategy;
 use oxideterm_editor_syntax::LanguageId;
 use oxideterm_gpui_editor::{EditorContextMenuLabels, TextEditorView};
-use oxideterm_gpui_markdown::{
-    MarkdownVirtualListScrollHandle, markdown_virtual_with_code_actions,
-};
+use oxideterm_gpui_markdown::MarkdownVirtualListScrollHandle;
 use oxideterm_gpui_ui::{
     button::{
         ButtonOptions, ButtonRadius, ButtonSize, ButtonVariant, IconButtonOptions,
@@ -87,7 +85,6 @@ const SFTP_INCOMPLETE_TRANSFER_LIST_INITIAL_ITEM_COUNT: usize = 0;
 const SFTP_INCOMPLETE_TRANSFER_LIST_ESTIMATED_HEIGHT: f32 = 52.0;
 const SFTP_INCOMPLETE_TRANSFER_LIST_OVERSCAN: usize = 4;
 const SFTP_TEXT_XS: f32 = 12.0; // Tauri text-xs
-const SFTP_TEXT_SM: f32 = 14.0; // Tauri text-sm
 const SFTP_TEXT_10: f32 = 10.0; // Tauri text-[10px]
 const SFTP_ICON_SM: f32 = 12.0; // Tauri h-3 w-3
 const SFTP_ICON_MD: f32 = 14.0; // Tauri h-3.5 w-3.5
@@ -168,11 +165,11 @@ fn configured_transfer_protocol(
     }
 }
 
-fn sftp_file_list_virtual_spec() -> TauriVirtualListSpec {
+fn sftp_file_list_virtual_spec(row_height: f32) -> TauriVirtualListSpec {
     // Tauri SFTP FileList uses the same row estimate and overscan for rendering
     // and keyboard reveal. Keep them as one named native spec so scrollIntoView
     // parity does not split from virtualized row rendering.
-    TauriVirtualListSpec::new(px(SFTP_ROW_HEIGHT), SFTP_VIRTUAL_OVERSCAN)
+    TauriVirtualListSpec::new(px(row_height), SFTP_VIRTUAL_OVERSCAN)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -1069,6 +1066,7 @@ pub(super) struct SftpWorkspaceEntity {
     local_selected: HashSet<String>,
     remote_selected: HashSet<String>,
     local_file_scroll: UniformListScrollHandle,
+    file_row_height: f32,
     remote_file_scroll: UniformListScrollHandle,
     local_path_scroll: ScrollHandle,
     remote_path_scroll: ScrollHandle,
@@ -1079,6 +1077,7 @@ pub(super) struct SftpWorkspaceEntity {
     queue_resize_drag: Option<SftpQueueResizeDrag>,
     diff_scroll: UniformListScrollHandle,
     preview_markdown_scroll: MarkdownVirtualListScrollHandle,
+    preview_markdown_cache: MarkdownPreviewCache<PreviewContent>,
     pub(in crate::workspace) diff_document_scroll: ScrollHandle,
     pub(in crate::workspace) preview_document_scroll: ScrollHandle,
     pub(in crate::workspace) font_preview_scroll: ScrollHandle,
@@ -1207,6 +1206,7 @@ impl Default for SftpWorkspaceEntity {
             local_selected: HashSet::new(),
             remote_selected: HashSet::new(),
             local_file_scroll: UniformListScrollHandle::new(),
+            file_row_height: SFTP_ROW_HEIGHT,
             remote_file_scroll: UniformListScrollHandle::new(),
             local_path_scroll: ScrollHandle::new(),
             remote_path_scroll: ScrollHandle::new(),
@@ -1217,6 +1217,7 @@ impl Default for SftpWorkspaceEntity {
             queue_resize_drag: None,
             diff_scroll: UniformListScrollHandle::new(),
             preview_markdown_scroll: MarkdownVirtualListScrollHandle::new(),
+            preview_markdown_cache: MarkdownPreviewCache::default(),
             diff_document_scroll: ScrollHandle::new(),
             preview_document_scroll: ScrollHandle::new(),
             font_preview_scroll: ScrollHandle::new(),
@@ -1554,6 +1555,7 @@ impl SftpWorkspaceEntity {
         self.preview_hex_loading_more = false;
         self.preview_markdown_source_mode = false;
         self.preview_markdown_scroll = MarkdownVirtualListScrollHandle::new();
+        self.preview_markdown_cache = MarkdownPreviewCache::default();
         self.preview_font_family = None;
         self.preview_font_error = None;
         self.preview_font_size = SFTP_PREVIEW_FONT_DEFAULT_SIZE;

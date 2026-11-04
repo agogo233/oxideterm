@@ -1,10 +1,8 @@
-use std::time::Duration;
-
 use gpui::{
-    App, Bounds, Corners, DecorationRun, Hsla, PathBuilder, Pixels, Point, RenderImage, Rgba,
-    SharedString, TextAlign, TextRun, Window, fill, point, px, rgb, rgba, size,
+    App, Bounds, Corners, DecorationRun, Hsla, PathBuilder, Pixels, Point, Rgba, SharedString,
+    TextAlign, TextRun, Window, fill, point, px, rgb, rgba, size,
 };
-use oxideterm_terminal::{TerminalCursorShape, TerminalImageData};
+use oxideterm_terminal::TerminalCursorShape;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -56,7 +54,14 @@ pub(crate) fn paint_terminal_rect(
     window: &mut Window,
 ) {
     paint_terminal_rect_at(
-        rect.row, rect.col, rect.cells, rect.color, origin, metrics, window,
+        rect.row,
+        rect.col,
+        rect.cells,
+        rect.color,
+        rect.powerline_cutout,
+        origin,
+        metrics,
+        window,
     );
 }
 
@@ -68,7 +73,14 @@ pub(crate) fn paint_terminal_row_rect(
     window: &mut Window,
 ) {
     paint_terminal_rect_at(
-        row, rect.col, rect.cells, rect.color, origin, metrics, window,
+        row,
+        rect.col,
+        rect.cells,
+        rect.color,
+        rect.powerline_cutout,
+        origin,
+        metrics,
+        window,
     );
 }
 
@@ -77,6 +89,7 @@ fn paint_terminal_rect_at(
     col: usize,
     cells: usize,
     color: Hsla,
+    powerline_cutout: Option<char>,
     origin: gpui::Point<Pixels>,
     metrics: &TerminalMetrics,
     window: &mut Window,
@@ -92,7 +105,17 @@ fn paint_terminal_rect_at(
             metrics.line_height,
         ),
     );
-    window.paint_quad(fill(bounds, color));
+    if let Some(ch) = powerline_cutout {
+        let bounds = Bounds::from_corners(
+            window.pixel_snap_point(bounds.origin),
+            window.pixel_snap_point(point(bounds.right(), bounds.bottom())),
+        );
+        if let Some(path) = powerline_background_path(ch, bounds) {
+            window.paint_path(path, color);
+        }
+    } else {
+        window.paint_quad(fill(bounds, color));
+    }
 }
 
 pub(crate) fn paint_terminal_underline(
@@ -311,11 +334,14 @@ pub(crate) fn paint_terminal_image(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let bounds = Bounds::new(
+    let mut bounds = Bounds::new(
         origin
             + point(
                 px(image.image.snapshot.col as f32 * metrics.cell_width_f32()),
-                px(image.image.snapshot.row as f32 * metrics.line_height_f32()),
+                px(
+                    (image.image.snapshot.row as f32 - image.image.snapshot.clipped_rows as f32)
+                        * metrics.line_height_f32(),
+                ),
             ),
         size(
             px(image.image.snapshot.cols as f32 * metrics.cell_width_f32()),
@@ -323,168 +349,219 @@ pub(crate) fn paint_terminal_image(
         ),
     );
 
+    let mut clip = bounds;
+    let scale_factor = window.scale_factor();
+    if let Some(sixel) = &image.image.snapshot.sixel {
+        bounds.origin.x += px(sixel.column_offset as f32 * metrics.cell_width_f32());
+        bounds.size = native_image_size(
+            size(
+                image.image.snapshot.pixel_width,
+                image.image.snapshot.pixel_height,
+            ),
+            scale_factor,
+        );
+        clip = sixel_clip_bounds(
+            bounds,
+            size(image.image.snapshot.cols, image.image.snapshot.rows),
+            point(sixel.clip_left, sixel.clip_top),
+            point(sixel.clip_right, sixel.clip_bottom),
+            size(px(metrics.cell_width_f32()), px(metrics.line_height_f32())),
+        );
+    }
+    if let Some(kitty) = &image.image.snapshot.kitty {
+        if let Some(region) = &kitty.unicode {
+            clip.size = size(
+                px(region.cols as f32 * metrics.cell_width_f32()),
+                px(metrics.line_height_f32()),
+            );
+            bounds.origin.x -= px(region.col as f32 * metrics.cell_width_f32());
+            bounds.origin.y -= px(region.row as f32 * metrics.line_height_f32());
+        }
+        bounds.origin.x += px(kitty.column_offset as f32 * metrics.cell_width_f32());
+        bounds = kitty_image_bounds(
+            bounds,
+            size(
+                image.image.snapshot.source_width,
+                image.image.snapshot.source_height,
+            ),
+            point(kitty.offset_x, kitty.offset_y),
+            kitty.scaled,
+            scale_factor,
+        );
+        if kitty.unicode.is_none() {
+            clip.origin.y += px(kitty.clip_top as f32 * metrics.line_height_f32());
+            clip.size.height = px((image
+                .image
+                .snapshot
+                .rows
+                .saturating_sub(kitty.clip_top + kitty.clip_bottom))
+                as f32
+                * metrics.line_height_f32());
+        }
+    }
     let Some(render_image) = &image.image.render_image else {
         window.paint_quad(fill(bounds, rgba(0x528bff29)));
         return;
     };
-    let data = image.image.snapshot.data.as_deref();
-    let (frame_index, next_frame) = terminal_image_playback(
-        render_image,
-        data,
-        image
-            .image
-            .animation_started_at
-            .map(|start| start.elapsed()),
-    );
+    let frame_index = image.image.playback.frame;
+    let next_frame = image.image.playback.next;
     if let Some(delay) = next_frame.filter(|_| window.is_window_active()) {
         window.request_animation_frame_after(delay, cx);
     }
-    let _ = window.paint_image(
-        bounds,
-        bounds,
-        Corners::all(px(0.0)),
-        render_image.clone(),
-        frame_index,
-        false,
-    );
+    window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
+        if let Some(sixel) = &image.image.snapshot.sixel
+            && let Some([r, g, b]) = sixel.background_rgb()
+        {
+            window.paint_quad(fill(
+                bounds,
+                rgba((u32::from(r) << 24) | (u32::from(g) << 16) | (u32::from(b) << 8) | 255),
+            ));
+        }
+        let _ = window.paint_image(
+            bounds,
+            bounds,
+            Corners::all(px(0.0)),
+            render_image.clone(),
+            frame_index,
+            false,
+        );
+    });
 }
 
-fn terminal_image_playback(
-    render_image: &RenderImage,
-    data: Option<&TerminalImageData>,
-    elapsed: Option<Duration>,
-) -> (usize, Option<Duration>) {
-    let frame_count = render_image.frame_count();
-    if frame_count <= 1 {
-        return (0, None);
+fn sixel_clip_bounds(
+    mut pixels: Bounds<Pixels>,
+    cells: gpui::Size<usize>,
+    start: Point<usize>,
+    end: Point<usize>,
+    cell: gpui::Size<Pixels>,
+) -> Bounds<Pixels> {
+    let left = cell.width * start.x as f32;
+    let top = cell.height * start.y as f32;
+    let right = pixels
+        .size
+        .width
+        .min(cell.width * cells.width.saturating_sub(end.x) as f32);
+    let bottom = pixels
+        .size
+        .height
+        .min(cell.height * cells.height.saturating_sub(end.y) as f32);
+    pixels.origin += point(left, top);
+    pixels.size = size((right - left).max(px(0.0)), (bottom - top).max(px(0.0)));
+    pixels
+}
+
+fn native_image_size(source: gpui::Size<u32>, scale_factor: f32) -> gpui::Size<Pixels> {
+    size(
+        px(source.width as f32 / scale_factor),
+        px(source.height as f32 / scale_factor),
+    )
+}
+
+fn kitty_image_bounds(
+    mut cells: Bounds<Pixels>,
+    source: gpui::Size<u32>,
+    offset: Point<u32>,
+    scaled: bool,
+    scale_factor: f32,
+) -> Bounds<Pixels> {
+    // Protocol geometry uses device pixels; GPUI painting uses logical pixels.
+    cells.origin.x += px(offset.x as f32 / scale_factor);
+    cells.origin.y += px(offset.y as f32 / scale_factor);
+    if scaled {
+        cells.size.width = (cells.size.width - px(offset.x as f32 / scale_factor)).max(px(0.0));
+        cells.size.height = (cells.size.height - px(offset.y as f32 / scale_factor)).max(px(0.0));
+        let ratio = (f32::from(cells.size.width) / source.width.max(1) as f32)
+            .min(f32::from(cells.size.height) / source.height.max(1) as f32);
+        let fitted = size(
+            px(source.width as f32 * ratio),
+            px(source.height as f32 * ratio),
+        );
+        cells.origin.x += (cells.size.width - fitted.width) / 2.0;
+        cells.origin.y += (cells.size.height - fitted.height) / 2.0;
+        cells.size = fitted;
+    } else {
+        cells.size = native_image_size(source, scale_factor);
     }
-    let Some(data) = data else { return (0, None) };
-    let current = data.animation.current_frame.min(frame_count - 1);
-    let Some(elapsed) = elapsed.filter(|_| data.animation.running) else {
-        return (current, None);
-    };
-    let delay = |index: usize| {
-        if data.frames.get(index).is_some_and(|frame| frame.gapless) {
-            Duration::ZERO
-        } else {
-            Duration::from(render_image.delay(index))
-        }
-    };
-    let cycle: Duration = (0..frame_count).map(delay).sum();
-    if cycle.is_zero() {
-        return (current, None);
-    }
-    let last = || {
-        (0..frame_count)
-            .rev()
-            .find(|index| !delay(*index).is_zero())
-            .unwrap_or(frame_count - 1)
-    };
-    if (0..frame_count)
-        .filter(|index| !delay(*index).is_zero())
-        .take(2)
-        .count()
-        == 1
-    {
-        return (last(), None);
-    }
-    if (data.animation.loading && elapsed >= cycle)
-        || data
-            .animation
-            .loop_limit
-            .is_some_and(|limit| elapsed.as_nanos() >= cycle.as_nanos() * u128::from(limit))
-    {
-        return (last(), None);
-    }
-    let position = elapsed.as_nanos() % cycle.as_nanos();
-    let mut end = 0;
-    for index in 0..frame_count {
-        end += delay(index).as_nanos();
-        if position < end {
-            // One frame's delay is bounded by the protocol's u32 millisecond value.
-            return (index, Some(Duration::from_nanos((end - position) as u64)));
-        }
-    }
-    (last(), None)
+    cells
 }
 
 #[cfg(test)]
-mod animation_tests {
+mod image_geometry_tests {
     use super::*;
-    use oxideterm_terminal::{TerminalImageAnimationState, TerminalImageId, TerminalImageProtocol};
 
     #[test]
-    fn frame_deadlines_preserve_pause_loading_and_finite_loops() {
-        let image = RenderImage::new(vec![
-            image::Frame::from_parts(
-                image::RgbaImage::new(1, 1),
-                0,
-                0,
-                image::Delay::from_numer_denom_ms(100, 1),
+    fn sixel_clips_partial_cell_rows_without_stretching() {
+        let bounds = Bounds::new(point(px(4.0), px(8.0)), size(px(20.0), px(7.0)));
+        assert_eq!(
+            sixel_clip_bounds(
+                bounds,
+                size(2, 2),
+                point(0, 0),
+                point(0, 1),
+                size(px(10.0), px(6.0))
             ),
-            image::Frame::from_parts(
-                image::RgbaImage::new(1, 1),
-                0,
-                0,
-                image::Delay::from_numer_denom_ms(200, 1),
+            Bounds::new(point(px(4.0), px(8.0)), size(px(20.0), px(6.0)))
+        );
+        let narrow = Bounds::new(point(px(-4.0), px(8.0)), size(px(7.0), px(6.0)));
+        assert_eq!(
+            sixel_clip_bounds(
+                narrow,
+                size(2, 1),
+                point(1, 0),
+                point(0, 0),
+                size(px(4.0), px(6.0))
             ),
-        ]);
-        let mut data = TerminalImageData {
-            id: TerminalImageId(1),
-            protocol: TerminalImageProtocol::Kitty,
-            version: 1,
-            width: 1,
-            height: 1,
-            rgba: vec![0; 4].into(),
-            frames: Vec::new(),
-            name: None,
-            animation: TerminalImageAnimationState {
-                running: true,
-                ..Default::default()
-            },
-        };
-        for (elapsed, frame, remaining) in [
-            (0, 0, 100),
-            (99, 0, 1),
-            (100, 1, 200),
-            (299, 1, 1),
-            (300, 0, 100),
-        ] {
-            assert_eq!(
-                terminal_image_playback(&image, Some(&data), Some(Duration::from_millis(elapsed))),
-                (frame, Some(Duration::from_millis(remaining)))
-            );
-        }
-        data.animation.loop_limit = Some(2);
-        assert_eq!(
-            terminal_image_playback(&image, Some(&data), Some(Duration::from_millis(600))),
-            (1, None)
+            Bounds::new(point(px(0.0), px(8.0)), size(px(3.0), px(6.0)))
         );
-        data.animation.loading = true;
         assert_eq!(
-            terminal_image_playback(&image, Some(&data), Some(Duration::from_millis(300))),
-            (1, None)
+            sixel_clip_bounds(
+                bounds,
+                size(2, 2),
+                point(0, 1),
+                point(0, 0),
+                size(px(10.0), px(6.0))
+            ),
+            Bounds::new(point(px(4.0), px(14.0)), size(px(20.0), px(1.0)))
         );
-        data.animation.running = false;
-        data.animation.current_frame = 1;
+    }
+
+    #[test]
+    fn native_pixels_and_explicit_cell_boxes_have_distinct_sizes() {
+        let cells = Bounds::new(point(px(20.0), px(40.0)), size(px(20.0), px(40.0)));
         assert_eq!(
-            terminal_image_playback(&image, Some(&data), Some(Duration::ZERO)),
-            (1, None)
+            kitty_image_bounds(cells, size(8, 4), point(2, 4), false, 1.0),
+            Bounds::new(point(px(22.0), px(44.0)), size(px(8.0), px(4.0)))
         );
-        data.animation.running = true;
-        data.animation.loading = false;
-        data.animation.loop_limit = None;
-        data.frames = (0..2)
-            .map(|index| oxideterm_terminal::TerminalImageFrame {
-                rgba: vec![0; 4].into(),
-                delay_ms_numerator: 100,
-                delay_ms_denominator: 1,
-                gapless: index == 0,
-            })
-            .collect();
         assert_eq!(
-            terminal_image_playback(&image, Some(&data), Some(Duration::ZERO)),
-            (1, None)
+            kitty_image_bounds(cells, size(8, 4), point(2, 4), true, 1.0),
+            Bounds::new(point(px(22.0), px(57.5)), size(px(18.0), px(9.0)))
+        );
+    }
+
+    #[test]
+    fn retina_native_images_fit_their_physical_cell_box() {
+        let cells = Bounds::new(point(px(10.0), px(20.0)), size(px(20.0), px(20.0)));
+        let image = kitty_image_bounds(cells, size(40, 40), point(0, 0), false, 2.0);
+        assert_eq!(image.size, size(px(20.0), px(20.0)));
+        let sixel = Bounds::new(cells.origin, native_image_size(size(40, 40), 2.0));
+        assert_eq!(
+            sixel_clip_bounds(
+                sixel,
+                size(2, 2),
+                point(0, 0),
+                point(0, 0),
+                size(px(10.0), px(10.0))
+            ),
+            sixel
+        );
+        let offset = kitty_image_bounds(cells, size(40, 20), point(2, 4), false, 2.0);
+        assert_eq!(
+            offset,
+            Bounds::new(point(px(11.0), px(22.0)), size(px(20.0), px(10.0)))
+        );
+        assert_eq!(
+            kitty_image_bounds(cells, size(40, 20), point(2, 4), true, 2.0),
+            Bounds::new(point(px(11.0), px(26.25)), size(px(19.0), px(9.5)))
         );
     }
 }
@@ -792,7 +869,9 @@ pub(crate) fn paint_grid_text_run(
 ) {
     if let Some(color) = run.style.background_color {
         // Preedit owns an opaque grid surface so application colors and glyphs cannot bleed through.
-        paint_terminal_rect_at(run.row, run.col, run.cells, color, origin, metrics, window);
+        paint_terminal_rect_at(
+            run.row, run.col, run.cells, color, None, origin, metrics, window,
+        );
     }
     for segment in ghost_text_grid_segments(&run.text) {
         let position = origin
@@ -969,6 +1048,81 @@ fn paint_powerline_separators(
     }
 
     true
+}
+
+fn powerline_background_path(ch: char, bounds: Bounds<Pixels>) -> Option<gpui::Path<Pixels>> {
+    let separator = powerline_separator(ch)?;
+    if separator.weight != PowerlineWeight::Filled {
+        return None;
+    }
+    // The opaque complement stays inside this cell; the transparent glyph needs no seam overlap.
+    let metrics = PowerlinePaintMetrics {
+        seam_overlap: px(0.0),
+        thin_stroke_width: px(0.0),
+    };
+    let outer_x = match separator.direction {
+        PowerlineDirection::Right => bounds.right(),
+        PowerlineDirection::Left => bounds.left(),
+    };
+    let mut builder = PathBuilder::fill();
+    match separator.shape {
+        PowerlineShape::Triangle => {
+            let [top, bottom, tip] = powerline_separator_points(ch, bounds, metrics)?;
+            builder.add_polygon(&[top, point(outer_x, top.y), tip], true);
+            builder.add_polygon(&[tip, point(outer_x, bottom.y), bottom], true);
+        }
+        PowerlineShape::HalfCircle => {
+            let curve = powerline_half_circle_curve(ch, bounds, metrics)?;
+            builder.move_to(curve.start);
+            builder.line_to(point(outer_x, curve.start.y));
+            builder.line_to(point(outer_x, curve.end.y));
+            builder.line_to(curve.end);
+            builder.cubic_bezier_to(curve.start, curve.end_control, curve.start_control);
+            builder.close();
+        }
+    }
+    builder.build().ok()
+}
+
+#[cfg(test)]
+mod powerline_background_tests {
+    use super::*;
+
+    #[test]
+    fn powerline_cutouts_leave_the_glyph_interior_unpainted() {
+        let bounds = Bounds::new(point(px(10.0), px(20.0)), size(px(8.0), px(16.0)));
+        for (ch, left) in [
+            ('\u{e0b0}', false),
+            ('\u{e0b2}', true),
+            ('\u{e0b4}', false),
+            ('\u{e0b6}', true),
+        ] {
+            let path = powerline_background_path(ch, bounds).expect("filled separator path");
+            // Sample the tessellated paint geometry, not a second implementation of the curve.
+            for (x, y, painted) in [
+                (0.1, 0.5, false),
+                (0.7, 0.5, false),
+                (0.9, 0.1, true),
+                (0.9, 0.9, true),
+            ] {
+                let x = if left { 1.0 - x } else { x };
+                let sample = point(px(10.0 + x * 8.0), px(20.0 + y * 16.0));
+                let covered = path.vertices.chunks_exact(3).any(|triangle| {
+                    let cross = |a: Point<Pixels>, b: Point<Pixels>| {
+                        f32::from(b.x - a.x) * f32::from(sample.y - a.y)
+                            - f32::from(b.y - a.y) * f32::from(sample.x - a.x)
+                    };
+                    let signs = [
+                        cross(triangle[0].xy_position, triangle[1].xy_position),
+                        cross(triangle[1].xy_position, triangle[2].xy_position),
+                        cross(triangle[2].xy_position, triangle[0].xy_position),
+                    ];
+                    signs.iter().all(|s| *s >= 0.0) || signs.iter().all(|s| *s <= 0.0)
+                });
+                assert_eq!(covered, painted, "{ch}: sample ({x}, {y})");
+            }
+        }
+    }
 }
 
 pub(crate) fn powerline_separator_points(

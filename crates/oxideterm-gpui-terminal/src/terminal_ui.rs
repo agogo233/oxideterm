@@ -392,6 +392,7 @@ pub struct TerminalNotice {
 
 #[derive(Clone, Debug)]
 pub struct TerminalAutosuggestLabels {
+    pub selection_shortcut: Option<String>,
     pub history_source: String,
     pub matches: String,
     pub navigation_hint: String,
@@ -401,6 +402,7 @@ pub struct TerminalAutosuggestLabels {
 impl Default for TerminalAutosuggestLabels {
     fn default() -> Self {
         Self {
+            selection_shortcut: None,
             history_source: "history".to_string(),
             matches: "{{count}} matches".into(),
             navigation_hint: "{{select}} select · {{run}} run · Click fill".into(),
@@ -506,7 +508,9 @@ impl Default for TerminalModemLabels {
 #[derive(Clone, Debug)]
 pub struct TerminalSerialControlLabels {
     pub serial: String,
+    pub ble: String,
     pub connected: String,
+    pub connecting: String,
     pub disconnected: String,
     pub closed: String,
     pub port_available: String,
@@ -602,7 +606,9 @@ impl Default for TerminalSerialControlLabels {
     fn default() -> Self {
         Self {
             serial: "Serial".to_string(),
+            ble: "BLE".to_string(),
             connected: "Connected".to_string(),
+            connecting: "Connecting".to_string(),
             disconnected: "Disconnected".to_string(),
             closed: "Closed".to_string(),
             port_available: "Port available".to_string(),
@@ -751,14 +757,14 @@ pub struct TerminalKittyFileTransmissionLabels {
 impl Default for TerminalKittyFileTransmissionLabels {
     fn default() -> Self {
         Self {
-            title: "Allow Kitty local-file access for this session?".to_string(),
-            description: "The request was blocked. If you allow it, OxideTerm creates a private session directory and copies its path. Retry the transfer using a tty-graphics-protocol file directly inside that directory.".to_string(),
+            title: "Allow Kitty local resources for this session?".to_string(),
+            description: "Programs in this terminal, including remote programs, will be able to read local files and shared memory for images. Only allow sessions you trust. Permission ends on close or reconnect; retry blocked transfers after allowing.".to_string(),
             cancel: "Deny".to_string(),
             allow: "Allow for this session".to_string(),
             allowed_title: "Kitty file access allowed for this session".to_string(),
-            allowed_description: "The private transfer directory was copied to the clipboard. The permission ends when this terminal session closes.".to_string(),
+            allowed_description: "Local image resources are allowed until this session closes or reconnects. Retry the transfer.".to_string(),
             failed_title: "Could not enable Kitty file access".to_string(),
-            failed_description: "OxideTerm could not create the private transfer directory.".to_string(),
+            failed_description: "OxideTerm could not authorize local resources for this session.".to_string(),
         }
     }
 }
