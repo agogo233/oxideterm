@@ -1,5 +1,23 @@
 {
   "settings_view": {
+    "known_hosts": {
+      "title": "Hosts de confianza",
+      "description": "Administra las claves SSH de host guardadas.",
+      "search": "Buscar hosts, puertos o huellas",
+      "refresh": "Actualizar",
+      "open_file": "Abrir archivo",
+      "source": "Archivo de confianza: {{path}}",
+      "error": "No se pudieron actualizar las claves de host: {{error}}",
+      "loading": "Procesando…",
+      "empty": "No hay claves de host guardadas.",
+      "no_matches": "No hay hosts coincidentes.",
+      "copy": "Copiar huella",
+      "confirm_delete": "Al eliminar esta clave, tendrás que confirmar el host en la próxima conexión.",
+      "cancel": "Cancelar",
+      "confirm": "Eliminar clave",
+      "delete": "Eliminar",
+      "read_only": "Entrada de solo lectura. Adminístrala en el archivo de origen."
+    },
     "credentials": {
       "title": "Credenciales",
       "description": "Gestiona las contraseñas de elevación y los códigos de verificación SSH."
@@ -660,6 +678,10 @@
       "autosuggest_local_history_hint": "Usa el historial local de zsh/bash/fish como fuente del panel de historial de la barra de comandos. No activa ghost text dentro del terminal.",
       "command_bar": "Command Bar",
       "command_bar_hint": "Show a bottom command bar for OxideTerm suggestions, AI Ask mode, broadcast, recording, cast playback, and split actions.",
+      "command_bar_ssh_latency": "Mostrar latencia SSH",
+      "command_bar_ssh_latency_hint": "Muestra la latencia en la barra de herramientas. Al desactivarlo se detienen las nuevas mediciones, sin afectar al mantenimiento de la conexión SSH.",
+      "ssh_latency_interval": "Intervalo de medición de latencia SSH (segundos)",
+      "ssh_latency_interval_hint": "En segundo plano, el intervalo se triplica.",
       "command_bar_git_status": "Mostrar estado de Git",
       "command_bar_git_status_hint": "Muestra la rama del repositorio activo en la barra de comandos para terminales locales y SSH.",
       "command_bar_project_tasks": "Mostrar tareas del proyecto",
@@ -899,6 +921,10 @@
       "density_comfortable_desc": "Espaciado equilibrado (predeterminado)",
       "density_spacious": "Espacioso",
       "density_spacious_desc": "Mayor espaciado, más espacio",
+      "corner_style": "Forma de las esquinas",
+      "corner_style_hint": "Elige la forma; el radio de abajo determina el tamaño.",
+      "corner_circular": "Circular",
+      "corner_continuous": "Continua",
       "border_radius": "Radio de esquinas",
       "border_radius_hint": "Redondeo global de las esquinas de los elementos UI",
       "border_radius_unit": "px",

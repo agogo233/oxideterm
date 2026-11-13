@@ -3,6 +3,168 @@
 Stable releases are listed newest first. The release workflow uses each versioned
 section as the detailed changelog attached to the corresponding GitHub Release.
 
+## 2.3.2
+
+### 中文
+
+OxideTerm 2.3.2 扩展了 macOS 主机工具和 Herdr 会话管理，支持从命令行在指定目录打开终端，并改进已保存 BLE 设备的重连。这一版还修复了窗口缩放丢失终端历史、清屏丢失当前输入、连接导入冲突和远程文件保存问题。
+
+#### 🧰 主机工具与 macOS 监控
+
+- Herdr 按会话加载工作区、标签和窗格，显示代理状态与恢复错误。可新建会话和工作区、重命名对象、拆分窗格、运行命令、读取最近输出，以及附加到会话或未关联的代理。（PR [#753](https://github.com/AnalyseDeCircuit/oxideterm/pull/753)）
+- 停止 Herdr 会话、删除已停止的会话，以及关闭工作区、标签或窗格前会要求确认。面板分别提示未安装、服务器未运行和查询失败，不再把这些情况都显示为空列表。（PR [#753](https://github.com/AnalyseDeCircuit/oxideterm/pull/753)）
+- macOS 主机支持查看 Apple GPU 利用率和已用统一内存；统一内存按实际已用量显示，当前不提供 GPU 进程占用数据。
+- macOS 本机监控加入逐核心 CPU 数据，macOS 主机监控加入磁盘读写速率。
+- 修复部分 Linux 主机的磁盘容量被错误显示为约 2 GB、使用率显示为 100% 的问题；旧版 mawk 的整数格式上限不再截断磁盘采样数值。
+- Homebrew 软件包列表区分 formula 与 cask，显示已安装版本和可用更新，并支持查看详情、升级和卸载。
+- macOS 服务与计划任务显示所属系统域或用户域、运行状态和启用状态。服务支持启动、停止和重启；计划任务支持启用、禁用，以及立即运行已加载的任务。系统日志保留时间和级别，查询失败时显示错误。
+- Docker 服务未启动或无法连接时会明确提示原因。仅在权限不足时尝试免密码提权，提权失败后保留原始错误。
+
+#### ⚡ 终端与工作区
+
+- 缩窄终端时，自动折行不再丢弃已有历史；随后调整高度也会保留这部分内容。继续输出时仍会回收超出配置上限的历史，避免反复缩放后无限增长。（PR [#766](https://github.com/AnalyseDeCircuit/oxideterm/pull/766)）
+- 清屏保留当前提示符、输入和光标位置，包括折行后延伸到屏幕外的输入，后续键入可以继续原来的命令。（PR [#759](https://github.com/AnalyseDeCircuit/oxideterm/pull/759)）
+- 拖动标签并停在标签栏边缘时，标签栏会持续滚动，便于把标签移到当前可见范围之外；放置标记随滚动更新。
+- 侧边栏内容刷新时不再反复播放入场动画。
+- 安装命令行伴侣后，可用 `oxideterm terminal --cwd ~/project` 打开指定目录，也可在 `--` 后指定程序及参数。应用未运行时会启动，已运行时新增标签。参数按原样传递，Shell 表达式需显式调用 Shell；此命令使用应用当前数据目录，不接受 `--config-dir` 或 `--profile`。
+
+#### 🔗 连接与文件传输
+
+- 已保存的 BLE 连接优先使用设备身份直接重连，只有无法直接定位时才扫描；系统重启或适配器重启后，会通过扫描重新找到对应设备。（PR [#757](https://github.com/AnalyseDeCircuit/oxideterm/pull/757)）
+- BLE 连接复用已经验证的设备链路，并处理 Linux 上通知订阅失败后的有限重试和残留连接清理。取消连接或关闭会话后，迟到的连接结果不会重新打开终端。（PR [#757](https://github.com/AnalyseDeCircuit/oxideterm/pull/757)）
+- 兼容部分旧设备在 ECDSA 主机签名中添加的冗余零字节。显式启用旧版 SSH 兼容或选择 SHA-1 分组交换时，允许设备使用 2048 位分组；普通连接维持原有算法与分组限制。
+- 导入连接时按名称和分组判断冲突，保留连接 ID 匹配。移动或替换连接也会检查目标位置，避免同批导入产生重复名称；“未分组”名称按实际存储规则统一处理。（PR [#769](https://github.com/AnalyseDeCircuit/oxideterm/pull/769)）
+- SFTP 编辑保存前检查远程文件是否已被修改，发生冲突时提示，而不是直接覆盖。保存使用临时文件替换；服务器不支持原子重命名时，先保留原文件备份再替换，不再退回直接截断原文件的写入方式。
+- SFTP 文件操作保留非 UTF-8 文件名的原始身份，避免显示名称相同的不同文件被混淆；路径处理与 IDE 文件映射同步使用这一身份。
+- XMODEM 和 YMODEM 上传允许设备在协商前输出启动文字，并在数据块或结束确认超时后进行有限重试。
+- 只有收到完整的 tmux 控制模式确认后才接管终端；普通输出中出现相似控制序列不会直接触发 tmux 命令。
+
+#### 🖥️ 平台兼容与文档
+
+- Linux 图形初始化现在读取 wgpu 环境配置，支持通过 `WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER=1` 显式允许未通过一致性认证的适配器，适用于部分 PanVK 环境。未设置时保持原有行为。（PR [#765](https://github.com/AnalyseDeCircuit/oxideterm/pull/765)）
+- 更新各语言 README 的功能说明和截图，加入混合工作区展示、微信群入口，并补充命令行打开终端与复用器操作说明。
+
+#### 👥 贡献者
+
+- @idxdy：扩展 Herdr 会话、工作区和窗格管理。（PR [#753](https://github.com/AnalyseDeCircuit/oxideterm/pull/753)）
+- @allegrox：改进已保存 BLE 设备的直接重连与链路恢复。（PR [#757](https://github.com/AnalyseDeCircuit/oxideterm/pull/757)）
+- @HarpeLm：修复清屏时丢失输入、缩放时丢失历史以及导入冲突识别问题。（PR [#759](https://github.com/AnalyseDeCircuit/oxideterm/pull/759)、[#766](https://github.com/AnalyseDeCircuit/oxideterm/pull/766)、[#769](https://github.com/AnalyseDeCircuit/oxideterm/pull/769)）
+- @alkaid-ops：修复 Linux 图形初始化忽略 wgpu 适配器环境配置的问题。（PR [#765](https://github.com/AnalyseDeCircuit/oxideterm/pull/765)）
+
+### English
+
+OxideTerm 2.3.2 expanded macOS Host Tools and Herdr session management, added command-line launches into a chosen directory, and improved reconnection to saved BLE devices. It also fixed terminal history loss during resizing, input loss when clearing the screen, connection import conflicts, and remote file saves.
+
+#### 🧰 Host Tools and macOS monitoring
+
+- Herdr loads workspaces, tabs and panes per session, with agent status and restore errors. You can create sessions and workspaces, rename objects, split panes, run commands, read recent output, and attach to a session or an unlinked agent. (PR [#753](https://github.com/AnalyseDeCircuit/oxideterm/pull/753))
+- Stopping a Herdr session, deleting a stopped session, and closing a workspace, tab or pane require confirmation. The panel distinguishes a missing installation, a stopped server and a failed query instead of showing them all as empty lists. (PR [#753](https://github.com/AnalyseDeCircuit/oxideterm/pull/753))
+- macOS hosts gained Apple GPU utilization and used unified-memory readings. The memory reading shows actual usage rather than a dedicated VRAM capacity; per-process GPU usage is currently unavailable.
+- Local macOS monitoring gained per-core CPU readings, and macOS host monitoring gained disk read and write rates.
+- Fixed disk capacity appearing as roughly 2 GB with 100% usage on some Linux hosts. Disk samples no longer hit the integer-format limit in older mawk versions.
+- Homebrew inventory distinguishes formulae and casks, shows installed versions and available updates, and supports inspection, upgrades and uninstallation.
+- macOS services and scheduled tasks show their system or user domain, running state and enabled state. Services support start, stop and restart. Scheduled tasks can be enabled or disabled, and loaded tasks can run immediately. System logs retain timestamps and levels, with errors reported when a query fails.
+- Docker reports when its daemon is stopped or unreachable. Passwordless elevation is attempted only for permission errors, and the original error is retained if that retry fails.
+
+#### ⚡ Terminal and workspace
+
+- Narrowing a terminal no longer discards existing history during reflow, and subsequent height changes preserve that content. New output still reclaims history beyond the configured limit, preventing unbounded growth after repeated resizing. (PR [#766](https://github.com/AnalyseDeCircuit/oxideterm/pull/766))
+- Clearing the screen preserves the current prompt, input and cursor position, including wrapped input extending offscreen, so typing can continue the same command. (PR [#759](https://github.com/AnalyseDeCircuit/oxideterm/pull/759))
+- Holding a dragged tab at either edge keeps the tab strip scrolling, letting you reorder beyond the visible area. The insertion marker follows the scroll position.
+- Sidebar content refreshes no longer replay the entrance animation.
+- After installing the CLI companion, use `oxideterm terminal --cwd ~/project` to open a chosen directory, optionally adding a program and its arguments after `--`. OxideTerm starts if needed or opens a tab in the existing instance. Arguments are passed literally; shell expressions require an explicit shell. This command uses the application's active data directory and does not accept `--config-dir` or `--profile`.
+
+#### 🔗 Connections and file transfers
+
+- Saved BLE connections try a direct reconnect using the device identity before scanning. If a system or adapter restart clears the OS cache, discovery finds the matching device again. (PR [#757](https://github.com/AnalyseDeCircuit/oxideterm/pull/757))
+- BLE sessions reuse the verified device link, with bounded retries after notification subscription failures and stale-link cleanup on Linux. Late connection results cannot reopen a terminal after cancellation or session closure. (PR [#757](https://github.com/AnalyseDeCircuit/oxideterm/pull/757))
+- Accepted redundant zero padding in ECDSA host signatures from some older SSH devices. Connections explicitly using legacy SSH compatibility or SHA-1 group exchange can use 2048-bit groups; ordinary connections retain their existing algorithm and group limits.
+- Connection imports match conflicts by name and group while retaining connection-ID matching. Moves and replacements also reserve their destinations, preventing duplicate names within a group during a batch import. Ungrouped aliases follow the same normalization as stored connections. (PR [#769](https://github.com/AnalyseDeCircuit/oxideterm/pull/769))
+- SFTP editor saves check whether the remote file changed and report a conflict instead of overwriting it. Saves replace the target through a temporary file. When atomic rename is unavailable, the original is backed up before replacement rather than truncated for a direct write.
+- SFTP operations preserve the original identity of non-UTF-8 filenames, preventing distinct files with identical display labels from being confused. Path handling and IDE file mapping use the same identity.
+- XMODEM and YMODEM uploads tolerate boot text before negotiation and retry data blocks or transfer completion within a fixed retry limit when acknowledgements time out.
+- Terminal takeover waits for a complete tmux control-mode confirmation. Similar control sequences in ordinary output no longer trigger tmux commands directly.
+
+#### 🖥️ Platform compatibility and documentation
+
+- Linux graphics initialization now reads wgpu environment settings. Set `WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER=1` to explicitly allow an adapter without conformance certification, as needed in some PanVK environments. Default behavior is unchanged when the variable is unset. (PR [#765](https://github.com/AnalyseDeCircuit/oxideterm/pull/765))
+- Updated the feature overview and screenshots across README translations, added a mixed-workspace example and WeChat community links, and documented CLI terminal launches and multiplexer controls.
+
+#### 👥 Contributors
+
+- @idxdy expanded Herdr session, workspace and pane management. (PR [#753](https://github.com/AnalyseDeCircuit/oxideterm/pull/753))
+- @allegrox improved direct reconnection and link recovery for saved BLE devices. (PR [#757](https://github.com/AnalyseDeCircuit/oxideterm/pull/757))
+- @HarpeLm fixed input preservation on clear, history preservation during resizing, and group-aware import conflicts. (PR [#759](https://github.com/AnalyseDeCircuit/oxideterm/pull/759), [#766](https://github.com/AnalyseDeCircuit/oxideterm/pull/766), [#769](https://github.com/AnalyseDeCircuit/oxideterm/pull/769))
+- @alkaid-ops fixed Linux graphics initialization ignoring wgpu adapter environment settings. (PR [#765](https://github.com/AnalyseDeCircuit/oxideterm/pull/765))
+
+## 2.3.1
+
+### 中文
+
+OxideTerm 2.3.1 把主机工具带到了本机：查端口、看进程或管理容器，不必先建立 SSH 连接。已有终端可以直接平铺在一起；经常同时使用多条隧道的用户，也可以留在会话管理器里一次启动所选隧道。
+
+#### 🖥️ 本机与远程主机工具
+
+- 在主机选择器中选择本机或 SSH 连接，查看进程、端口、服务、日志、文件系统、容器和软件包，并执行当前平台支持的管理操作。Windows 支持按 winget 包 ID 查看、升级和卸载；即使默认终端是 WSL，Windows 本机操作也留在宿主系统。取消或超时的本机采集会清理其子进程。（PR [#750](https://github.com/AnalyseDeCircuit/oxideterm/pull/750)）
+- 终端复用器面板现在可以切换 tmux、Zellij 和 Herdr。展开会话即可查看标签和窗格；Herdr 还显示工作区。可以在所选主机上附加到会话，并按工具支持的范围聚焦、新建、拆分或关闭窗格。（PR [#750](https://github.com/AnalyseDeCircuit/oxideterm/pull/750)）
+- 主机监控减少了 Docker、系统、日志及部分 AMD、Intel GPU 采样中的无用字段。过大的 Docker 输出会报告采样不完整，不再显示为空列表；旧于 20.10 的 Docker CLI 也能读取容器状态。
+
+#### ⚡ 终端绘制与会话布局
+
+- 持续输出和滚动时，终端会复用未改变的字形与排版结果。在 Windows x64 的绘制基准复测中，纯文本持续输出耗时从 1,108 降至 773 微秒，混合 Unicode 从 1,133 降至 824 微秒。这里测的是绘制工作负载，不含 SSH 网络传输。[基准条件与完整结果](https://github.com/AnalyseDeCircuit/oxideterm/blob/v2.3.1/docs/development/performance-and-benchmarking.md#incremental-terminal-drawing-2026-11-03)
+- 标题和超链接等 OSC 序列的载荷改为批量扫描。修复了 UTF-8 编码的 C1 控制字符跨输入块时可能被当作文字显示的问题，以及自定义背景上的透明 Powerline 分隔符。
+- 可将 2 到 16 个已打开的终端平铺到一个标签页，无需重新连接。双击窗格标题可单独放大，再还原原布局；也可以将窗格移出为独立标签页。
+- 浏览 Shell 历史后可恢复命令建议。替换或执行前会重新核对当前输入，迟到的终端回显不会覆盖新输入；上一个和下一个候选的快捷键可在设置中修改，默认按键不变。
+
+#### 🔗 SSH、隧道与文件传输
+
+- SSH 终端工具栏可显示当前连接的请求往返延迟。同一连接共享采样，默认每 10 秒探测一次；可调整间隔或关闭显示，超时状态与有效读数分开呈现。
+- 在会话管理器里启动隧道不再切换标签页。多选启动时，同一已保存主机共用一次认证并逐条启动；失败提示给出隧道名，转发表也显示自定义名称。
+- 命令面板可以搜索并打开各类已保存连接。SFTP 列表和按钮随界面字号缩放；悬停在修改日期上可查看精确到秒的本地时间。
+- Linux 重新连接已保存的 BLE 设备时，不再把 BlueZ 缓存中的离线设备误判为当前可连接设备。（PR [#749](https://github.com/AnalyseDeCircuit/oxideterm/pull/749)）
+
+#### 🎛️ 外观与快捷键
+
+- 外观设置可在普通圆角与连续曲线之间切换。macOS 的隐藏应用和最小化窗口快捷键也可在快捷键设置中修改。
+
+#### 👥 贡献者
+
+- @idxdy：将主机工具扩展到本机，加入 winget 操作并改进 Windows 采样。（PR [#750](https://github.com/AnalyseDeCircuit/oxideterm/pull/750)）
+- @allegrox：修复 Linux BLE 重连时对离线设备的误匹配。（PR [#749](https://github.com/AnalyseDeCircuit/oxideterm/pull/749)）
+
+### English
+
+OxideTerm 2.3.1 brought Host Tools to the local machine: inspect ports, processes and containers without opening an SSH connection. You can also tile terminals that are already running and start several saved tunnels without leaving Session Manager.
+
+#### 🖥️ Local and remote Host Tools
+
+- Select the local machine or an SSH connection to inspect processes, ports, services, logs, filesystems, containers and packages, and run the actions available on that platform. Windows gained winget inspection, upgrade and uninstall by package ID. Windows host actions stay on Windows even when the preferred terminal is WSL. Cancelled or timed-out local captures clean up their process trees. (PR [#750](https://github.com/AnalyseDeCircuit/oxideterm/pull/750))
+- The terminal multiplexer panel now supports tmux, Zellij and Herdr. Expand a session to inspect tabs and panes, plus workspaces in Herdr. Attach on the selected host, or focus, create, split and close panes where the multiplexer supports it. (PR [#750](https://github.com/AnalyseDeCircuit/oxideterm/pull/750))
+- Monitoring requests fewer unused Docker, system, log and AMD/Intel GPU fields. Oversized Docker samples are reported as incomplete rather than shown as empty lists. Container state is also available with Docker CLI versions before 20.10.
+
+#### ⚡ Terminal rendering and layout
+
+- Streaming output and scrolling reuse unchanged glyphs and text layouts. In a Windows x64 drawing benchmark rerun, plain streaming text fell from 1,108 to 773 microseconds and mixed Unicode from 1,133 to 824 microseconds. These timings cover the drawing workload, excluding SSH transport. [Benchmark setup and results](https://github.com/AnalyseDeCircuit/oxideterm/blob/v2.3.1/docs/development/performance-and-benchmarking.md#incremental-terminal-drawing-2026-11-03)
+- OSC payloads such as titles and hyperlinks are scanned in batches. UTF-8-encoded C1 controls now work across input chunk boundaries, and transparent Powerline separators render correctly over custom backgrounds.
+- Tile 2 to 16 open terminals in one tab without reconnecting. Double-click a pane header to enlarge it and restore the original layout, or extract a pane into its own tab.
+- Command suggestions recover after shell history navigation. Replacement and execution recheck the current input, so delayed echo cannot overwrite a newer command. Previous and next suggestion shortcuts are configurable and retain their existing defaults.
+
+#### 🔗 SSH, tunnels and file transfers
+
+- The SSH terminal toolbar can show request round-trip time for the active connection. Tabs sharing a connection share its probe. The default interval is 10 seconds; you can change it or disable the display. Timeouts are shown separately from valid readings.
+- Starting a tunnel no longer takes you out of Session Manager. Batch starts authenticate once per saved host and start its rules in sequence. Errors identify affected tunnels by name, and the forwarding table shows their saved names.
+- The command palette can find and open all saved connection types. SFTP rows and buttons follow the UI font size; hover over a modification date to see local time down to the second.
+- Reconnecting a saved BLE device on Linux no longer matches offline devices from the BlueZ cache. (PR [#749](https://github.com/AnalyseDeCircuit/oxideterm/pull/749))
+
+#### 🎛️ Appearance and shortcuts
+
+- Choose standard rounded corners or continuous curves in Appearance. On macOS, you can also rebind the shortcuts for hiding the app and minimizing the window.
+
+#### 👥 Contributors
+
+- @idxdy brought Host Tools to the local machine, added winget actions and improved Windows sampling. (PR [#750](https://github.com/AnalyseDeCircuit/oxideterm/pull/750))
+- @allegrox fixed offline device matching during Linux BLE reconnects. (PR [#749](https://github.com/AnalyseDeCircuit/oxideterm/pull/749))
+
 ## 2.3.0
 
 ### 中文

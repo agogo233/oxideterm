@@ -1,5 +1,23 @@
 {
   "settings_view": {
+    "known_hosts": {
+      "title": "Máy chủ tin cậy",
+      "description": "Quản lý khóa SSH của máy chủ đã lưu.",
+      "search": "Tìm máy chủ, cổng hoặc dấu vân tay",
+      "refresh": "Làm mới",
+      "open_file": "Mở tệp",
+      "source": "Tệp tin cậy: {{path}}",
+      "error": "Không thể cập nhật khóa máy chủ: {{error}}",
+      "loading": "Đang xử lý…",
+      "empty": "Chưa có khóa máy chủ nào được lưu.",
+      "no_matches": "Không có máy chủ phù hợp.",
+      "copy": "Sao chép dấu vân tay",
+      "confirm_delete": "Sau khi xóa khóa này, bạn cần xác nhận lại máy chủ ở lần kết nối tiếp theo.",
+      "cancel": "Hủy",
+      "confirm": "Xóa khóa",
+      "delete": "Xóa",
+      "read_only": "Mục chỉ đọc. Hãy quản lý trong tệp nguồn."
+    },
     "credentials": {
       "title": "Thông tin xác thực",
       "description": "Quản lý mật khẩu nâng quyền và mã xác minh SSH."
@@ -660,6 +678,10 @@
       "autosuggest_local_history_hint": "Dùng lịch sử zsh/bash/fish cục bộ làm nguồn cho bảng lịch sử của thanh lệnh. Không bật ghost text trong terminal.",
       "command_bar": "Command Bar",
       "command_bar_hint": "Show a bottom command bar for OxideTerm suggestions, AI Ask mode, broadcast, recording, cast playback, and split actions.",
+      "command_bar_ssh_latency": "Hiển thị độ trễ SSH",
+      "command_bar_ssh_latency_hint": "Hiển thị độ trễ trên thanh công cụ. Tắt tùy chọn sẽ dừng các phép đo mới, không ảnh hưởng đến việc duy trì kết nối SSH.",
+      "ssh_latency_interval": "Khoảng cách giữa các lần đo độ trễ SSH (giây)",
+      "ssh_latency_interval_hint": "Kết nối chạy nền được đo với khoảng thời gian dài gấp ba lần.",
       "command_bar_git_status": "Hiển thị trạng thái Git",
       "command_bar_git_status_hint": "Hiển thị nhánh kho hiện tại trên thanh lệnh cho terminal cục bộ và SSH.",
       "command_bar_project_tasks": "Hiển thị tác vụ dự án",
@@ -899,6 +921,10 @@
       "density_comfortable_desc": "Khoảng cách cân bằng (mặc định)",
       "density_spacious": "Rộng rãi",
       "density_spacious_desc": "Khoảng cách lớn hơn, nhiều không gian hơn",
+      "corner_style": "Kiểu góc bo",
+      "corner_style_hint": "Chọn hình dạng góc; bán kính bên dưới quyết định kích thước.",
+      "corner_circular": "Cung tròn",
+      "corner_continuous": "Đường cong liên tục",
       "border_radius": "Bo góc",
       "border_radius_hint": "Bo góc toàn cục cho các phần tử UI",
       "border_radius_unit": "px",

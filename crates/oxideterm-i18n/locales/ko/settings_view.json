@@ -1,5 +1,23 @@
 {
   "settings_view": {
+    "known_hosts": {
+      "title": "신뢰하는 호스트",
+      "description": "저장된 SSH 호스트 키를 관리합니다.",
+      "search": "호스트, 포트 또는 지문 검색",
+      "refresh": "새로 고침",
+      "open_file": "파일 열기",
+      "source": "신뢰 파일: {{path}}",
+      "error": "호스트 키를 업데이트할 수 없습니다: {{error}}",
+      "loading": "처리 중…",
+      "empty": "저장된 호스트 키가 없습니다.",
+      "no_matches": "일치하는 호스트가 없습니다.",
+      "copy": "지문 복사",
+      "confirm_delete": "키를 삭제하면 다음 연결 시 호스트를 다시 확인해야 합니다.",
+      "cancel": "취소",
+      "confirm": "키 삭제",
+      "delete": "삭제",
+      "read_only": "읽기 전용 항목입니다. 원본 파일에서 관리하세요."
+    },
     "credentials": {
       "title": "인증 정보",
       "description": "권한 상승 암호와 SSH 인증 코드를 관리합니다."
@@ -660,6 +678,10 @@
       "autosuggest_local_history_hint": "로컬 zsh/bash/fish 기록을 Command Bar 기록 패널의 소스로 사용합니다. 터미널 내부 ghost text를 켜지는 않습니다.",
       "command_bar": "Command Bar",
       "command_bar_hint": "Show a bottom command bar for OxideTerm suggestions, AI Ask mode, broadcast, recording, cast playback, and split actions.",
+      "command_bar_ssh_latency": "SSH 지연 시간 표시",
+      "command_bar_ssh_latency_hint": "도구 모음에 연결 지연 시간을 표시합니다. 끄면 새 지연 측정을 중지하며 SSH 연결 유지에는 영향을 주지 않습니다.",
+      "ssh_latency_interval": "SSH 지연 시간 측정 간격(초)",
+      "ssh_latency_interval_hint": "백그라운드 연결은 이 간격의 3배마다 측정합니다.",
       "command_bar_git_status": "Git 상태 표시",
       "command_bar_git_status_hint": "로컬 및 SSH 터미널의 활성 저장소 브랜치를 명령 표시줄에 표시합니다.",
       "command_bar_project_tasks": "프로젝트 작업 표시",
@@ -899,6 +921,10 @@
       "density_comfortable_desc": "균형 잡힌 간격 (기본값)",
       "density_spacious": "널찍함",
       "density_spacious_desc": "큰 간격, 더 많은 여유 공간",
+      "corner_style": "모서리 모양",
+      "corner_style_hint": "원호 또는 부드러운 곡선을 선택하고 아래 반경으로 크기를 조절하세요.",
+      "corner_circular": "원형",
+      "corner_continuous": "연속 곡선",
       "border_radius": "모서리 둥글기",
       "border_radius_hint": "UI 요소의 전체 모서리 둥글기",
       "border_radius_unit": "px",

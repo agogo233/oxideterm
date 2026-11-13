@@ -1,5 +1,23 @@
 {
   "settings_view": {
+    "known_hosts": {
+      "title": "Host attendibili",
+      "description": "Gestisci le chiavi host SSH salvate.",
+      "search": "Cerca host, porte o impronte",
+      "refresh": "Aggiorna",
+      "open_file": "Apri file",
+      "source": "File di attendibilità: {{path}}",
+      "error": "Impossibile aggiornare le chiavi host: {{error}}",
+      "loading": "Elaborazione…",
+      "empty": "Nessuna chiave host salvata.",
+      "no_matches": "Nessun host corrispondente.",
+      "copy": "Copia impronta",
+      "confirm_delete": "Dopo l’eliminazione dovrai confermare questo host alla prossima connessione.",
+      "cancel": "Annulla",
+      "confirm": "Elimina chiave",
+      "delete": "Elimina",
+      "read_only": "Voce di sola lettura. Gestiscila nel file di origine."
+    },
     "credentials": {
       "title": "Credenziali",
       "description": "Gestisci le password di elevazione e i codici di verifica SSH."
@@ -660,6 +678,10 @@
       "autosuggest_local_history_hint": "Usa la cronologia locale zsh/bash/fish come sorgente del pannello cronologia della barra comandi. Non abilita ghost text nel terminale.",
       "command_bar": "Command Bar",
       "command_bar_hint": "Show a bottom command bar for OxideTerm suggestions, AI Ask mode, broadcast, recording, cast playback, and split actions.",
+      "command_bar_ssh_latency": "Mostra latenza SSH",
+      "command_bar_ssh_latency_hint": "Mostra la latenza nella barra degli strumenti. Disattivando l’opzione si interrompono le nuove misurazioni, senza modificare il keepalive SSH.",
+      "ssh_latency_interval": "Intervallo di misura della latenza SSH (secondi)",
+      "ssh_latency_interval_hint": "Per le connessioni in background l’intervallo è triplicato.",
       "command_bar_git_status": "Mostra stato Git",
       "command_bar_git_status_hint": "Mostra il ramo del repository attivo nella barra comandi per terminali locali e SSH.",
       "command_bar_project_tasks": "Mostra attività progetto",
@@ -899,6 +921,10 @@
       "density_comfortable_desc": "Spaziatura bilanciata (predefinito)",
       "density_spacious": "Spazioso",
       "density_spacious_desc": "Spaziatura maggiore, più respiro",
+      "corner_style": "Forma degli angoli",
+      "corner_style_hint": "Scegli la forma; il raggio qui sotto ne regola la dimensione.",
+      "corner_circular": "Circolare",
+      "corner_continuous": "Continua",
       "border_radius": "Raggio degli angoli",
       "border_radius_hint": "Arrotondamento globale degli angoli degli elementi UI",
       "border_radius_unit": "px",

@@ -12,7 +12,11 @@ pub(in crate::workspace::sftp) fn sftp_sorted_filtered_indices(
         .iter()
         .enumerate()
         .filter_map(|(index, file)| {
-            (filter.is_empty() || file.name.to_lowercase().contains(&filter)).then_some(index)
+            (filter.is_empty()
+                || oxideterm_sftp::display_remote_path(&file.name)
+                    .to_lowercase()
+                    .contains(&filter))
+            .then_some(index)
         })
         .collect::<Vec<_>>();
     // Sort lightweight indices so the virtual list never owns a duplicate
@@ -621,9 +625,13 @@ impl WorkspaceApp {
                         let row_file = file.clone();
                         let context_file = file.clone();
                         let display_name = if let Some(target) = file.symlink_target.as_ref() {
-                            format!("{} -> {target}", file.name)
+                            format!(
+                                "{} -> {}",
+                                oxideterm_sftp::display_remote_path(&file.name),
+                                oxideterm_sftp::display_remote_path(target)
+                            )
                         } else {
-                            file.name.clone()
+                            oxideterm_sftp::display_remote_path(&file.name).into_owned()
                         };
                         let _metadata_fields_consumed =
                             (&file.permissions, &file.owner, &file.group);
@@ -633,7 +641,6 @@ impl WorkspaceApp {
                             } else {
                                 format_file_size(file.size)
                             };
-                        let modified_text = format_modified(file.modified);
                         div()
                             .w_full()
                             .h(px(ui.size(SFTP_ROW_HEIGHT)))
@@ -692,13 +699,29 @@ impl WorkspaceApp {
                                 )
                             })
                             .when(!compact, |row| {
+                                let modified = local_modified_time(file.modified);
+                                let date = modified.map_or_else(
+                                    || "-".to_owned(),
+                                    |time| time.format("%Y/%-m/%-d").to_string(),
+                                );
                                 row.child(
                                     div()
                                         .w(px(ui.size(SFTP_MODIFIED_COL)))
                                         .flex_none()
                                         .text_align(gpui::TextAlign::Right)
                                         .text_color(rgb(theme.text_muted))
-                                        .child(modified_text),
+                                        .child(date)
+                                        .id(format!("sftp-mtime-{}:{}", pane as u64, file.path))
+                                        .when_some(modified, |cell, time| {
+                                            cell.tooltip(move |_, cx| {
+                                                oxideterm_gpui_ui::tooltip::tooltip_view(
+                                                    tokens,
+                                                    time.format("%Y/%-m/%-d %H:%M:%S").to_string(),
+                                                    None,
+                                                    cx,
+                                                )
+                                            })
+                                        }),
                                 )
                             })
                             .on_mouse_down(MouseButton::Left, {
@@ -833,9 +856,13 @@ impl WorkspaceApp {
                             sftp.tree_selected.as_deref() == Some(file.path.as_str())
                         };
                         let display_name = if let Some(target) = file.symlink_target.as_ref() {
-                            format!("{} -> {target}", file.name)
+                            format!(
+                                "{} -> {}",
+                                oxideterm_sftp::display_remote_path(&file.name),
+                                oxideterm_sftp::display_remote_path(target)
+                            )
                         } else {
-                            file.name.clone()
+                            oxideterm_sftp::display_remote_path(&file.name).into_owned()
                         };
                         let chevron = if is_directory {
                             let path = file.path.clone();

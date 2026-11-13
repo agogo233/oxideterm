@@ -2515,6 +2515,15 @@ impl WorkspaceRuntimeEntity {
         .detach();
     }
 
+    pub(in crate::workspace) fn configure_ssh_latency(
+        &mut self,
+        enabled: bool,
+        interval_secs: u16,
+    ) {
+        self.latency_monitor.set_interval_secs(interval_secs);
+        self.latency_monitor.set_enabled(enabled);
+    }
+
     pub(in crate::workspace) fn ssh_latency(
         &mut self,
         node: &NodeId,
@@ -3083,6 +3092,7 @@ fn connection_trace_progress(stage: ConnectionTraceStage) -> f32 {
         // BLE resolution reports its own milestones; SSH progress never reads
         // these, but the shared enum keeps the match exhaustive.
         ConnectionTraceStage::BleOpeningAdapter => 10.0,
+        ConnectionTraceStage::BleDirectConnect => 45.0,
         ConnectionTraceStage::BleScanning => 35.0,
         ConnectionTraceStage::BleMatching => 55.0,
         ConnectionTraceStage::BleVerifyingService => 80.0,

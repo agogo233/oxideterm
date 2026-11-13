@@ -96,6 +96,7 @@ fn normalize_command_output_format(command: &mut Command) {
                 normalize_json_args(args)
             }
             ConnectionsAction::Create(args) => normalize_write_args(&mut args.write),
+            ConnectionsAction::BatchCreate(args) => normalize_write_args(&mut args.write),
             ConnectionsAction::Edit(args) => normalize_write_args(&mut args.write),
             ConnectionsAction::Delete(args) => normalize_write_args(&mut args.write),
             ConnectionsAction::Rename(args) => normalize_write_args(&mut args.write),
@@ -234,6 +235,8 @@ pub enum Command {
     Connections(ConnectionsCommand),
     #[command(about = "Open a temporary SSH terminal in the native GUI")]
     Ssh(SshLaunchArgs),
+    #[command(about = "Open a new local terminal tab in the native GUI")]
+    Terminal(crate::terminal::TerminalArgs),
     #[command(
         about = "Open an ssh://, telnet://, mosh://, rdp://, or vnc:// URI in the native GUI"
     )]

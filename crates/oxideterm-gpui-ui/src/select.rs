@@ -60,6 +60,9 @@ pub enum SelectAnchorId {
     AuditTime,
     AuditSearchField,
     SettingsLanguage,
+    SessionManagerBatchTemplate,
+    SessionManagerBatchKeyAuth,
+    SettingsUpdateChannel,
     SettingsAppearanceTheme,
     SettingsAppearanceTerminalTheme,
     SettingsAppearanceThemeLight,
@@ -90,12 +93,15 @@ pub enum SelectAnchorId {
     SettingsBackgroundCameraAmount,
     SettingsBackgroundCameraSpeed,
     SettingsCustomThemeDuplicate,
+    SettingsUpdateProxyMode,
+    SettingsUpdateProxyProtocol,
     SettingsIdeFontFamily,
     SettingsIdeCjkFontFamily,
     SettingsTerminalFontFamily,
     SettingsTerminalCjkFontFamily,
     SettingsTerminalFontSizeSlider,
     SettingsTerminalEncoding,
+    SettingsSshLatencyInterval,
     SettingsTerminalBackspaceSequence,
     SettingsTerminalDeleteSequence,
     SettingsTerminalSessionLogFileMode,
@@ -217,6 +223,9 @@ impl SelectAnchorId {
         matches!(
             self,
             Self::SettingsLanguage
+                | Self::SettingsUpdateChannel
+                | Self::SettingsUpdateProxyMode
+                | Self::SettingsUpdateProxyProtocol
                 | Self::SettingsAppearanceTheme
                 | Self::SettingsAppearanceTerminalTheme
                 | Self::SettingsAppearanceThemeLight
@@ -234,6 +243,7 @@ impl SelectAnchorId {
                 | Self::SettingsIdeCjkFontFamily
                 | Self::SettingsTerminalCjkFontFamily
                 | Self::SettingsTerminalEncoding
+                | Self::SettingsSshLatencyInterval
                 | Self::SettingsTerminalBackspaceSequence
                 | Self::SettingsTerminalDeleteSequence
                 | Self::SettingsTerminalCursorStyle

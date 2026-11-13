@@ -1,5 +1,23 @@
 {
   "settings_view": {
+    "known_hosts": {
+      "title": "Trusted hosts",
+      "description": "Manage saved SSH host keys.",
+      "search": "Search hosts, ports or fingerprints",
+      "refresh": "Refresh",
+      "open_file": "Open file",
+      "source": "Trust file: {{path}}",
+      "error": "Could not update host keys: {{error}}",
+      "loading": "Working…",
+      "empty": "No saved host keys.",
+      "no_matches": "No matching hosts.",
+      "copy": "Copy fingerprint",
+      "confirm_delete": "Removing this key requires confirmation on the next connection.",
+      "cancel": "Cancel",
+      "confirm": "Delete key",
+      "delete": "Delete",
+      "read_only": "Read-only entry. Manage it in the source file."
+    },
     "credentials": {
       "title": "Credentials",
       "description": "Manage privilege passwords and SSH verification codes."
@@ -660,6 +678,10 @@
       "autosuggest_local_history_hint": "Use local zsh/bash/fish history as a source for the Command Bar history panel. It does not enable terminal ghost text.",
       "command_bar": "Command Bar",
       "command_bar_hint": "Show a bottom command bar for OxideTerm suggestions, AI Ask mode, broadcast, recording, cast playback, and split actions.",
+      "command_bar_ssh_latency": "Show SSH latency",
+      "command_bar_ssh_latency_hint": "Show connection latency in the toolbar. Turning this off stops new latency probes; SSH keepalive is unchanged.",
+      "ssh_latency_interval": "SSH latency probe interval (seconds)",
+      "ssh_latency_interval_hint": "Background connections are probed three times less often.",
       "command_bar_git_status": "Show Git Status",
       "command_bar_git_status_hint": "Show the active repository branch in the Command Bar for local and SSH terminals.",
       "command_bar_project_tasks": "Show Project Tasks",
@@ -899,6 +921,10 @@
       "density_comfortable_desc": "Balanced spacing (default)",
       "density_spacious": "Spacious",
       "density_spacious_desc": "Larger spacing, more breathing room",
+      "corner_style": "Corner style",
+      "corner_style_hint": "Choose the corner shape; the radius below controls its size.",
+      "corner_circular": "Circular",
+      "corner_continuous": "Continuous",
       "border_radius": "Border Radius",
       "border_radius_hint": "Global corner roundness for UI elements",
       "border_radius_unit": "px",

@@ -105,9 +105,10 @@ impl LocalPtySession {
         };
 
         let shell = local_config.shell.clone().unwrap_or_else(default_shell);
+        let direct_command = local_config.command.is_some();
         // Some PTY backends report a successful fork even when chdir or exec fails in the child.
         // Reject known-invalid launch targets before a session can be registered by the caller.
-        if !shell.id.starts_with("wsl")
+        if (direct_command || !shell.id.starts_with("wsl"))
             && local_config
                 .cwd
                 .as_ref()
@@ -115,19 +116,37 @@ impl LocalPtySession {
         {
             anyhow::bail!("local terminal startup directory is unavailable");
         }
-        if shell.path.is_absolute() && !crate::is_shell_executable(&shell.path) {
+        if !direct_command
+            && shell.path.is_absolute()
+            && !crate::is_shell_executable(&shell.path)
+        {
             anyhow::bail!("local terminal shell executable is unavailable");
         }
 
-        let shell_program = shell.path.display().to_string();
         let terminal_env = oxideterm_terminal_env(&local_config, &shell);
-        #[cfg(target_os = "windows")]
-        let base_shell_args = powershell_init_args(&local_config, &shell)
-            .unwrap_or_else(|| shell_args_for_profile(&shell, local_config.load_profile));
-        #[cfg(not(target_os = "windows"))]
-        let base_shell_args = shell_args_for_profile(&shell, local_config.load_profile);
-        let launch =
-            prepare_local_shell_launch(&local_config, &shell, terminal_env, base_shell_args);
+        let (shell_program, launch) = if let Some(command) = local_config.command.as_ref() {
+            if !command.program.is_absolute() || !crate::is_shell_executable(&command.program) {
+                anyhow::bail!("local terminal program is unavailable");
+            }
+            (
+                command.program.to_string_lossy().into_owned(),
+                crate::local_shell_integration::LocalShellLaunch {
+                    args: command.args.to_vec(),
+                    env: terminal_env,
+                    integration: None,
+                    integration_state: crate::TerminalCwdIntegrationLaunchState::NotRequested,
+                },
+            )
+        } else {
+            #[cfg(target_os = "windows")]
+            let base_shell_args = powershell_init_args(&local_config, &shell)
+                .unwrap_or_else(|| shell_args_for_profile(&shell, local_config.load_profile));
+            #[cfg(not(target_os = "windows"))]
+            let base_shell_args = shell_args_for_profile(&shell, local_config.load_profile);
+            let launch =
+                prepare_local_shell_launch(&local_config, &shell, terminal_env, base_shell_args);
+            (shell.path.display().to_string(), launch)
+        };
         let shell_args = launch.args;
 
         let (mut listener, event_rx) = local_event_channel();
@@ -156,7 +175,9 @@ impl LocalPtySession {
             .or_else(|| env::current_dir().ok());
         #[cfg(target_os = "windows")]
         let working_directory =
-            if shell.id.starts_with("wsl") || matches!(shell.id.as_str(), "powershell" | "pwsh") {
+            if !direct_command
+                && (shell.id.starts_with("wsl") || matches!(shell.id.as_str(), "powershell" | "pwsh"))
+            {
                 None
             } else {
                 cwd.clone()
@@ -169,13 +190,20 @@ impl LocalPtySession {
                 working_directory,
                 drain_on_exit: true,
                 env: launch.env,
+                env_remove: local_config.remove_env.clone(),
                 #[cfg(target_os = "windows")]
-                escape_args: shell.id.starts_with("wsl"),
+                escape_args: direct_command || shell.id.starts_with("wsl"),
             },
             window_size(size),
             0,
         )
-        .context("failed to spawn local shell PTY")?;
+        .map_err(|error| {
+            if direct_command {
+                anyhow::anyhow!("failed to spawn local terminal program: {}", error.kind())
+            } else {
+                anyhow::Error::new(error).context("failed to spawn local shell PTY")
+            }
+        })?;
         #[cfg(target_os = "windows")]
         let shell_pid = windows_shell_pid(&pty);
         #[cfg(not(target_os = "windows"))]
@@ -927,6 +955,22 @@ impl LocalPtySession {
         snapshot_from_term(&term, self.size, &self.graphics, &self.palette)
     }
 
+    /// Full snapshot that also clears grid damage under the same term lock, so
+    /// the result can be installed as a pane baseline without leaving stale
+    /// scroll damage that would re-shift an already scrolled previous snapshot.
+    pub fn snapshot_consuming_damage(&self) -> TerminalSnapshot {
+        if let Some(snapshot) = self.tmux_display.snapshot(self.size, None) {
+            return snapshot;
+        }
+        let term = self.display_term();
+        let mut term = term.lock();
+        let snapshot = snapshot_from_term(&term, self.size, &self.graphics, &self.palette);
+        // The reset must happen while the term lock is still held: releasing it
+        // first would let async output race in between and lose its damage.
+        term.reset_damage();
+        snapshot
+    }
+
     pub fn snapshot_incremental(&self, previous: &TerminalSnapshot) -> TerminalSnapshot {
         if let Some(snapshot) = self.tmux_display.snapshot(self.size, Some(previous)) {
             return snapshot;
@@ -1557,6 +1601,68 @@ mod incremental_snapshot_tests {
         assert!(cells[0].style_origin.foreground_is_default_background());
         assert!(!cells[1].style_origin.foreground_is_default_background());
         assert!(!cells[2].style_origin.foreground_is_default_background());
+    }
+
+    #[test]
+    fn stamped_snapshot_consumes_scroll_damage_for_next_incremental_render() {
+        // The plugin local-display stamp path takes a full snapshot after the
+        // grid scrolled and clears term damage under the same lock. The next
+        // render pass must treat the stamped snapshot as an exact baseline: an
+        // incremental rebuild without new output has to reproduce it instead of
+        // applying the stale scroll a second time, which duplicated the freshly
+        // rendered bottom rows on screen.
+        let size = TerminalSize {
+            cols: 12,
+            rows: 6,
+            cell_width: 0,
+            cell_height: 0,
+        };
+        let (listener, _events) = local_event_channel();
+        let mut term = Term::new(Config::default(), &size, listener);
+        // A fresh term starts fully damaged; production has render cycles
+        // before the feed, so consume the initial damage to reach the same
+        // incremental ScrollUp state the bug needs.
+        term.reset_damage();
+        let mut parser = Processor::<StdSyncHandler>::new();
+        // Fill the screen with the cursor walking down every row, then reset
+        // damage like a production render cycle would. Text writes do not
+        // damage their row; only cursor motion does, so this keeps the later
+        // burst's damage limited to the bottom row.
+        for index in 0..5 {
+            parser.advance(&mut term, format!("row-{index}\r\n").as_bytes());
+        }
+        term.reset_damage();
+        // The burst scrolls three lines in while the cursor never leaves the
+        // bottom row, so the pending damage carries a scroll with a narrow
+        // dirty set — exactly the state the stamp path must consume.
+        for index in 5..8 {
+            parser.advance(&mut term, format!("row-{index}\r\n").as_bytes());
+        }
+        let graphics = TerminalGraphicsState::default();
+        let palette = TerminalPalette::default();
+        let stamped = snapshot_from_term_with_display_offset(
+            &term,
+            size,
+            &graphics,
+            &palette,
+            0,
+            size.rows,
+        );
+        // Independent content expectations: the burst scrolled three rows into
+        // scrollback, leaving the fill lines shifted up and the burst rows at
+        // the bottom below the still-empty cursor line.
+        let rendered: Vec<String> = stamped
+            .lines
+            .iter()
+            .map(|line| line.text().trim_end().to_owned())
+            .collect();
+        assert_eq!(
+            rendered,
+            vec!["row-3", "row-4", "row-5", "row-6", "row-7", ""]
+        );
+        term.reset_damage();
+        let rebuilt = incremental_snapshot_from_term(&mut term, size, &graphics, &palette, &stamped);
+        assert_snapshot_content_eq(&rebuilt, &stamped);
     }
 
     #[test]

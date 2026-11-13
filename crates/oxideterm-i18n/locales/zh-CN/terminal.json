@@ -1,9 +1,9 @@
 {
   "terminal": {
     "ssh_latency": {
-      "measured": "SSH 往返延迟，包含网络和服务器响应时间。{{seconds}} 秒前更新。",
+      "measured": "SSH 往返延迟：{{millis}} ms，包含网络和服务器响应时间。{{seconds}} 秒前更新。",
       "pending": "正在测量 SSH 延迟…",
-      "timeout": "超时",
+      "timeout": "等待超过 {{seconds}} 秒，尚未收到回应。仍在等待，本次超时不代表连接已断开。",
       "unavailable": "SSH 连接不可用",
       "unsupported": "此设备的兼容模式不支持延迟探测。",
       "stale": "延迟数据已过期"
@@ -654,13 +654,13 @@
       "agent_installing": "正在安装代理：{{percent}}%（{{transferred}} / {{total}} KiB）",
       "agent_starting": "正在启动代理…"
     },
-      "ble": {
-        "connection_failed": "BLE 连接失败：{error}",
-        "runtime_init_failed": "BLE 运行时初始化失败",
-        "adapter_index_out_of_range": "蓝牙适配器索引 {n} 越界",
-        "service_not_found": "未找到服务 {uuid}",
-        "no_notify_write_pair": "所选服务缺少 notify+write 特征对"
-      }
+    "ble": {
+      "connection_failed": "BLE 连接失败：{error}",
+      "runtime_init_failed": "BLE 运行时初始化失败",
+      "adapter_index_out_of_range": "蓝牙适配器索引 {n} 越界",
+      "service_not_found": "未找到服务 {uuid}",
+      "no_notify_write_pair": "所选服务缺少 notify+write 特征对"
+    }
   },
   "search": {
     "placeholder": "搜索",

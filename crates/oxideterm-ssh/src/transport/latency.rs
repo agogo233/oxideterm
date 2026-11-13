@@ -4,11 +4,8 @@
 use super::*;
 use std::sync::Weak;
 
-const FOREGROUND_INTERVAL: Duration = Duration::from_secs(5);
-const BACKGROUND_INTERVAL: Duration = Duration::from_secs(15);
-const VISIBLE_LEASE: Duration = Duration::from_secs(10);
-const SAMPLE_TIMEOUT: Duration = Duration::from_secs(3);
-const SAMPLE_MAX_AGE: Duration = Duration::from_secs(30);
+const DEFAULT_INTERVAL: Duration = Duration::from_secs(10);
+pub const SSH_LATENCY_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SshLatencySnapshot {
@@ -37,13 +34,42 @@ impl Drop for LatencyEntry {
 }
 
 /// Owned by the workspace runtime, never by an individual terminal consumer.
-#[derive(Default)]
 pub struct SshLatencyMonitor {
+    interval: Duration,
     entries: HashMap<String, LatencyEntry>,
     visible: HashMap<String, Instant>,
+    suspended: bool,
+}
+
+impl Default for SshLatencyMonitor {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+            visible: HashMap::new(),
+            suspended: false,
+            interval: DEFAULT_INTERVAL,
+        }
+    }
 }
 
 impl SshLatencyMonitor {
+    pub fn set_interval_secs(&mut self, seconds: u16) {
+        self.interval = Duration::from_secs(u64::from(seconds.max(5)));
+    }
+
+    pub fn set_enabled(&mut self, enabled: bool) {
+        let suspended = !enabled;
+        if self.suspended == suspended {
+            return;
+        }
+        self.suspended = suspended;
+        self.visible.clear();
+        // A sent global request cannot be unsent. Drain its reply before another
+        // probe, even across rapid off/on toggles, to keep reply slots bounded.
+        self.entries
+            .retain(|_, entry| entry.task.as_ref().is_some_and(|task| !task.is_finished()));
+    }
+
     pub fn mark_visible(&mut self, connection_id: &str) {
         self.visible
             .insert(connection_id.to_owned(), Instant::now());
@@ -55,10 +81,12 @@ impl SshLatencyMonitor {
     }
 
     pub fn snapshot(&self, handle: &SshConnectionHandle) -> SshLatencySnapshot {
-        if !matches!(
-            handle.state(),
-            ConnectionState::Active | ConnectionState::Idle
-        ) {
+        if self.suspended
+            || !matches!(
+                handle.state(),
+                ConnectionState::Active | ConnectionState::Idle
+            )
+        {
             return SshLatencySnapshot::Unavailable;
         }
         if handle
@@ -84,7 +112,7 @@ impl SshLatencyMonitor {
         let sample = *entry.sample.read();
         match sample {
             SshLatencySnapshot::Measured { measured_at, .. }
-                if measured_at.elapsed() > SAMPLE_MAX_AGE =>
+                if measured_at.elapsed() > self.interval * 6 =>
             {
                 SshLatencySnapshot::Stale
             }
@@ -136,6 +164,9 @@ impl SshLatencyMonitor {
                 self.entries.remove(&info.connection_id);
                 changed = true;
             }
+            if self.suspended {
+                continue;
+            }
             let entry = self
                 .entries
                 .entry(info.connection_id.clone())
@@ -154,11 +185,11 @@ impl SshLatencyMonitor {
             let interval = if self
                 .visible
                 .get(&info.connection_id)
-                .is_some_and(|at| now.duration_since(*at) < VISIBLE_LEASE)
+                .is_some_and(|at| now.duration_since(*at) < self.interval * 2)
             {
-                FOREGROUND_INTERVAL
+                self.interval
             } else {
-                BACKGROUND_INTERVAL
+                self.interval * 3
             };
             if entry.task.as_ref().is_some_and(|task| !task.is_finished())
                 || entry
@@ -188,9 +219,12 @@ impl SshLatencyMonitor {
                 .await;
             }));
         }
-        self.entries.retain(|id, _| retained.contains(id));
+        self.entries.retain(|id, entry| {
+            retained.contains(id)
+                && (!self.suspended || entry.task.as_ref().is_some_and(|task| !task.is_finished()))
+        });
         self.visible
-            .retain(|id, at| retained.contains(id) && now.duration_since(*at) < VISIBLE_LEASE);
+            .retain(|id, at| retained.contains(id) && now.duration_since(*at) < self.interval * 2);
         changed || previous_count != self.entries.len()
     }
 }
@@ -201,7 +235,7 @@ async fn measure_reply(
 ) {
     let started = Instant::now();
     tokio::pin!(reply);
-    let result = match timeout(SAMPLE_TIMEOUT, &mut reply).await {
+    let result = match timeout(SSH_LATENCY_TIMEOUT, &mut reply).await {
         Ok(result) => result,
         Err(_) => {
             *sample.write() = SshLatencySnapshot::Timeout;
@@ -273,9 +307,26 @@ mod tests {
         let second = registry.acquire(config, ConnectionConsumer::Terminal("second".into()));
         assert_eq!(second.connection_id(), handle.connection_id());
         let mut monitor = SshLatencyMonitor::default();
+        monitor.set_enabled(false);
+        monitor.refresh(&registry, &tokio::runtime::Handle::current());
+        assert!(
+            monitor.entries.is_empty(),
+            "disabled sampling must not create a probe"
+        );
+        assert_eq!(monitor.snapshot(&handle), SshLatencySnapshot::Unavailable);
+        assert!(
+            !handle
+                .physical::<PooledSshConnection>()
+                .unwrap()
+                .target
+                .is_closed()
+        );
+        monitor.set_enabled(true);
         monitor.mark_visible(handle.connection_id());
         monitor.refresh(&registry, &tokio::runtime::Handle::current());
         let started = monitor.entries[handle.connection_id()].started_at;
+        monitor.set_enabled(false);
+        monitor.set_enabled(true);
         monitor.refresh(&registry, &tokio::runtime::Handle::current());
         assert_eq!(monitor.entries[handle.connection_id()].started_at, started);
         let task = monitor
@@ -301,9 +352,19 @@ mod tests {
 
         *monitor.entries[handle.connection_id()].sample.write() = SshLatencySnapshot::Measured {
             millis: 128,
-            measured_at: Instant::now() - Duration::from_secs(31),
+            measured_at: Instant::now() - Duration::from_secs(61),
         };
         assert_eq!(monitor.snapshot(&handle), SshLatencySnapshot::Stale);
+        let id = handle.connection_id();
+        let previous_start = Instant::now() - Duration::from_secs(12);
+        monitor.entries.get_mut(id).unwrap().started_at = Some(previous_start);
+        monitor.set_interval_secs(30);
+        monitor.mark_visible(id);
+        monitor.refresh(&registry, &tokio::runtime::Handle::current());
+        assert_eq!(monitor.entries[id].started_at, Some(previous_start));
+        monitor.set_interval_secs(10);
+        monitor.refresh(&registry, &tokio::runtime::Handle::current());
+        assert!(monitor.entries[id].started_at.unwrap() > previous_start);
         handle.clear_physical().await;
         assert_eq!(monitor.snapshot(&handle), SshLatencySnapshot::Unavailable);
         monitor.refresh(&registry, &tokio::runtime::Handle::current());
@@ -349,13 +410,29 @@ mod tests {
             sample.clone(),
         ));
         tokio::task::yield_now().await;
-        tokio::time::advance(SAMPLE_TIMEOUT).await;
+        tokio::time::advance(SSH_LATENCY_TIMEOUT).await;
         tokio::task::yield_now().await;
         assert_eq!(*sample.read(), SshLatencySnapshot::Timeout);
         assert!(!task.is_finished());
         drop(send);
         task.await.unwrap();
         assert_eq!(*sample.read(), SshLatencySnapshot::Unavailable);
+
+        let (send, receive) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(measure_reply(
+            async move { receive.await.map_err(|_| russh::Error::Disconnect) },
+            sample.clone(),
+        ));
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(16)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(*sample.read(), SshLatencySnapshot::Timeout);
+        send.send(()).unwrap();
+        task.await.unwrap();
+        assert!(matches!(
+            *sample.read(),
+            SshLatencySnapshot::Measured { millis: 16_000, .. }
+        ));
     }
 
     #[tokio::test]
@@ -373,7 +450,20 @@ mod tests {
             entry.sample.clone(),
         )));
         tokio::task::yield_now().await;
-        drop(entry);
+        let mut monitor = SshLatencyMonitor::default();
+        monitor.entries.insert("unanswered".into(), entry);
+        monitor.set_enabled(false);
+        tokio::task::yield_now().await;
+        assert!(
+            !send.is_closed(),
+            "disabling must drain the already-sent request"
+        );
+        monitor.set_enabled(true);
+        assert!(
+            !send.is_closed(),
+            "re-enabling must not replace the pending request"
+        );
+        monitor.clear();
         tokio::task::yield_now().await;
         assert!(send.send(()).is_err());
     }

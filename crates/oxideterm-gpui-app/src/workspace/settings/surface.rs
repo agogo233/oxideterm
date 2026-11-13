@@ -578,6 +578,22 @@ impl WorkspaceApp {
                 self.public_mcp.startup_error().is_some().hash(&mut hasher);
             }
             SettingsTab::Connections => {
+                if index == SETTINGS_SECTION_HEADER_ITEM_COUNT + 6 {
+                    let state = &self.settings_workspace.read(cx).known_hosts;
+                    state.query.hash(&mut hasher);
+                    state.task.is_some().hash(&mut hasher);
+                    state.error.hash(&mut hasher);
+                    state
+                        .snapshot
+                        .as_ref()
+                        .map(|snapshot| snapshot.entries.len())
+                        .hash(&mut hasher);
+                    state
+                        .pending_delete
+                        .as_ref()
+                        .map(|entry| (&entry.host, entry.port, &entry.fingerprint))
+                        .hash(&mut hasher);
+                }
                 self.connection_store.connections().len().hash(&mut hasher);
                 self.connection_store
                     .managed_ssh_keys()
@@ -1361,6 +1377,10 @@ impl WorkspaceApp {
             settings.connection_pool.idle_timeout_secs as u64,
         )));
         self.workspace_runtime.update(cx, |runtime, cx| {
+            runtime.configure_ssh_latency(
+                settings.terminal.command_bar.enabled && settings.terminal.command_bar.ssh_latency,
+                settings.terminal.command_bar.ssh_latency_interval_secs,
+            );
             runtime.configure_reconnect(
                 settings.reconnect.enabled,
                 reconnect_timing_from_settings(&settings),
@@ -1517,6 +1537,9 @@ impl WorkspaceApp {
                 }
             });
         }
+        // Toolbar chips are pane render state outside the preference snapshot;
+        // a locale switch changes their labels, so re-push them here.
+        self.sync_plugin_toolbar_state(cx);
         // Tauri's IDE reads Settings.ide live from settingsStore. Native IDE
         // surfaces keep their own GPUI owners, so push typography/wrap/autosave
         // changes into each open surface after the settings store changes.

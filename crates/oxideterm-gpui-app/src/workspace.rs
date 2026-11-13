@@ -38,6 +38,7 @@ mod plugin_entity;
 mod plugin_lifecycle;
 mod plugin_manager;
 mod plugin_preview;
+mod plugin_toolbar;
 mod plugin_ui;
 mod public_mcp;
 mod quick_commands;
@@ -113,10 +114,10 @@ use anyhow::Result;
 use gpui::{
     AnchoredPositionMode, Animation, AnimationExt, AnyElement, AnyWindowHandle, App, Bounds,
     ClipboardEntry, ClipboardItem, Context, Corner, CursorStyle, Entity, FocusHandle, Focusable,
-    FollowMode, Image, ImageFormat, IntoElement, KeyDownEvent, KeyUpEvent, ListAlignment,
-    ListState, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ObjectFit, ParentElement, PathPromptOptions, Pixels, Point, Render, RenderImage, Rgba,
-    ScrollHandle, ScrollWheelEvent, SharedString, Styled, StyledImage, Subscription, Task,
+    FollowMode, FontWeight, Image, ImageFormat, IntoElement, KeyDownEvent, KeyUpEvent,
+    ListAlignment, ListState, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ObjectFit, ParentElement, PathPromptOptions, Pixels, Point, Render, RenderImage,
+    Rgba, ScrollHandle, ScrollWheelEvent, SharedString, Styled, StyledImage, Subscription, Task,
     TextLayout, Timer, UniformListScrollHandle, Window, anchored, canvas, deferred, div,
     prelude::*, px, relative, rgb, rgba, svg,
 };
@@ -139,8 +140,9 @@ use oxideterm_connection_monitor::{
     build_docker_action_command, build_docker_exec_shell_command, build_docker_follow_logs_command,
     build_docker_logs_command, build_filesystem_diagnostic_command,
     build_filesystem_snapshot_command, build_log_follow_command, build_log_snapshot_command,
-    build_package_inspect_command, build_package_snapshot_command, build_port_diagnostic_command,
-    build_port_snapshot_command, build_process_action_command, build_scheduled_task_action_command,
+    build_package_inspect_command, build_package_snapshot_command, build_package_uninstall_command,
+    build_package_upgrade_command, build_port_diagnostic_command, build_port_snapshot_command,
+    build_process_action_command, build_scheduled_task_action_command,
     build_scheduled_task_diagnostic_command, build_scheduled_task_logs_command,
     build_scheduled_task_snapshot_command, build_service_action_command,
     build_service_follow_logs_command, build_service_logs_command, build_tmux_action_command,
@@ -151,10 +153,11 @@ use oxideterm_connection_monitor::{
     filesystem_entry_severity, filesystem_filter_label_key, filesystem_kind_label_key,
     filesystem_read_only_label_key, filesystem_row_signature, format_bytes,
     gpu_device_row_signature, log_level_label_key, log_preset_label_key, log_row_signature,
-    package_filter_label_key, package_row_signature, package_status_label_key, parse_log_snapshot,
-    parse_package_snapshot, parse_port_snapshot, percent_level, port_endpoint,
-    port_filter_label_key, port_is_risky_exposure, port_row_signature, port_state_label_key,
-    process_display_command, process_display_name, process_row_signature, process_state_label_key,
+    package_filter_label_key, package_filter_manager, package_filter_options,
+    package_row_signature, package_status_label_key, parse_log_snapshot, parse_package_snapshot,
+    parse_port_snapshot, percent_level, port_endpoint, port_filter_label_key,
+    port_is_risky_exposure, port_row_signature, port_state_label_key, process_display_command,
+    process_display_name, process_row_signature, process_state_label_key,
     scheduled_task_active_label_key, scheduled_task_enabled_label_key,
     scheduled_task_filter_label_key, scheduled_task_row_signature, scheduled_task_source_label_key,
     service_action_succeeded, service_enabled_label_key, service_row_signature,
@@ -189,11 +192,11 @@ use oxideterm_gpui_terminal::{
     TerminalPane, TerminalPaneEvent, TerminalPasteLabels, TerminalRecordingState,
     TerminalRecordingStatus, TerminalSearchStatus, TerminalSerialControlLabels,
     TerminalSessionLogContext, TerminalSessionLogLabels, TerminalSessionLogOptions,
-    TerminalSessionLogState, TerminalSessionLogStatus, TerminalTmuxLabels, TerminalTrzszLabels,
-    TerminalUiPreferenceOverrides, TerminalUiPreferences, TerminalUiTheme,
-    TerminalWorkingDirectorySource, detect_custom_privilege_prompt, prune_terminal_session_logs,
-    resolved_terminal_semantic_scheme, terminal_semantic_line_band,
-    terminal_semantic_variant_color,
+    TerminalSessionLogState, TerminalSessionLogStatus, TerminalTmuxLabels,
+    TerminalToolbarActionSpec, TerminalTrzszLabels, TerminalUiPreferenceOverrides,
+    TerminalUiPreferences, TerminalUiTheme, TerminalWorkingDirectorySource,
+    detect_custom_privilege_prompt, prune_terminal_session_logs, resolved_terminal_semantic_scheme,
+    terminal_semantic_line_band, terminal_semantic_variant_color,
 };
 use oxideterm_gpui_ui::scroll::ScrollableElement;
 use oxideterm_gpui_ui::{
@@ -264,10 +267,10 @@ use oxideterm_ssh_launch::{
     NativeConnectionLaunch, TemporaryMoshLaunch, TemporarySshLaunch, TemporaryTelnetLaunch,
 };
 use oxideterm_terminal::{
-    BleSessionConfig, LocalPtyConfig, MoshTerminalConfig, RemoteShellIntegrationStatus,
-    SerialSessionConfig, ShellInfo, SshSessionConfig, TelnetSessionConfig,
-    TerminalCommandMarkDetectionSource, TerminalCursorShape, TerminalLifecycle,
-    load_local_shell_history_commands, scan_shells,
+    BleGattHandle, BleSessionConfig, LocalPtyConfig, MoshTerminalConfig,
+    RemoteShellIntegrationStatus, SerialSessionConfig, ShellInfo, SshSessionConfig,
+    TelnetSessionConfig, TerminalCommandMarkDetectionSource, TerminalCursorShape,
+    TerminalLifecycle, load_local_shell_history_commands, scan_shells,
 };
 use oxideterm_theme::{
     AppUiColors, TerminalTheme, ThemeTokens, UiDensityProfile, UiMotionProfile, UiRadii,
@@ -362,8 +365,8 @@ pub(super) use virtual_list::{
     uniform_list_edge_autoscroll,
 };
 use virtual_list::{
-    VirtualListSignatureCache, sync_tauri_variable_list_state_by_signatures,
-    sync_tauri_virtual_list_state_by_signatures,
+    VirtualListSignatureCache, expandable_row_signature,
+    sync_tauri_variable_list_state_by_signatures, sync_tauri_virtual_list_state_by_signatures,
 };
 
 const SETTINGS_SECTION_LIST_INITIAL_ITEM_COUNT: usize = 4;
@@ -686,6 +689,7 @@ struct TabDragState {
     current_x: f32,
     current_y: f32,
     tab_widths: Vec<f32>,
+    last_edge_scroll_frame: Option<Instant>,
     active: bool,
     mode: TabDragMode,
     drop_target_index: usize,
@@ -869,6 +873,10 @@ pub(crate) struct WorkspaceApp {
     detached_local_terminal_list_state: ListState,
     detached_local_terminal_list_cache: RefCell<VirtualListSignatureCache>,
     plugin_entity: Entity<plugin_entity::PluginWorkspaceEntity>,
+    // Shared behind a mutex so plugin host-call resolvers resolve handles per
+    // call instead of holding a frozen activation-time snapshot.
+    ble_gatt_handles: Arc<std::sync::Mutex<HashMap<TerminalSessionId, BleGattHandle>>>,
+    ble_notification_router: plugin_lifecycle::BleNotificationRouter,
     _plugin_entity_subscription: Subscription,
     split_drag: Option<SplitDrag>,
     disclosure_motions: disclosure_motion::DisclosureMotions,
@@ -886,6 +894,21 @@ pub(crate) struct WorkspaceApp {
     ai_entity: Entity<ai_state::AiWorkspaceEntity>,
     acp_entity: Entity<acp_workspace::AcpWorkspaceEntity>,
     mosh_plugin_sessions: Arc<oxideterm_mosh::MoshPluginSessions>,
+    // Panes whose plugin toolbar state currently declares `overlay`; one
+    // member per pane, in-memory only, never persisted. The single physical
+    // card binds to whichever member is the active pane; the binding is
+    // derived from focus, never stored. The host owns the binding
+    // transitions, the render gate, and the card chrome, while the plugin
+    // owns the card content and refresh semantics.
+    plugin_overlay_members: HashMap<PaneId, plugin_toolbar::PluginOverlayAnchor>,
+    // Monotonic counter feeding each claimed anchor's generation so retired
+    // poll loops can detect that a newer claim replaced theirs.
+    plugin_overlay_generation: u64,
+    // Authoritative per-pane toolbar state for plugin-contributed chips:
+    // (plugin id, action id, pane id) -> state id. A missing entry means the
+    // action's declared default state; the pane's toolbar specs are only a
+    // render mirror pushed from here. Entries exist for open panes only.
+    plugin_toolbar_states: HashMap<(String, String, PaneId), String>,
     skill_registry: std::sync::Arc<parking_lot::RwLock<oxideterm_skills::SkillRegistry>>,
     skill_workspace_root: Option<std::path::PathBuf>,
     loaded_conversation_skills: HashMap<String, HashMap<String, String>>,
