@@ -47,6 +47,31 @@ const MAX_OSC_RAW: usize = 1024;
 const MIN_BATCH_TEXT_BYTES: usize = 4;
 const MIN_BATCH_LINES_BYTES: usize = 128;
 
+// The high bits make the two range tests independent in each byte lane.
+// Non-ASCII words are rejected before the additions, so no lane can carry into its neighbor.
+#[inline]
+fn printable_ascii_prefix(bytes: &[u8]) -> usize {
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    const BELOW_SPACE: u64 = 0x6060_6060_6060_6060;
+    const DEL: u64 = 0x0101_0101_0101_0101;
+
+    let mut words = bytes.chunks_exact(8);
+    let mut offset = 0;
+    for chunk in &mut words {
+        let word = u64::from_ne_bytes(chunk.try_into().unwrap());
+        if (word & HIGH) != 0
+            || (word.wrapping_add(BELOW_SPACE) & HIGH) != HIGH
+            || (word.wrapping_add(DEL) & HIGH) != 0
+        {
+            return offset
+                + chunk.iter().copied().take_while(|&byte| matches!(byte, b' '..=b'~')).count();
+        }
+        offset += 8;
+    }
+    offset
+        + words.remainder().iter().copied().take_while(|&byte| matches!(byte, b' '..=b'~')).count()
+}
+
 /// Parser for raw _VTE_ protocol which delegates actions to a [`Perform`]
 ///
 /// [`Perform`]: trait.Perform.html
@@ -713,11 +738,13 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
 
         match str::from_utf8(&bytes[..plain_chars]) {
             Ok(parsed) => {
-                let batched_lines = plain_chars == num_bytes
-                    && parsed.len() >= MIN_BATCH_LINES_BYTES
-                    && Self::dispatch_ascii_lines(performer, parsed);
-                if !batched_lines {
-                    Self::ground_dispatch(performer, parsed);
+                let batched_bytes = if parsed.len() >= MIN_BATCH_LINES_BYTES {
+                    Self::dispatch_ascii_lines(performer, parsed)
+                } else {
+                    0
+                };
+                if batched_bytes < parsed.len() {
+                    Self::ground_dispatch(performer, &parsed[batched_bytes..]);
                 }
                 let mut processed = plain_chars;
 
@@ -847,48 +874,51 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
             return;
         }
 
-        let mut printable_start = 0;
-
-        // ASCII terminal output can forward long printable spans without decoding each byte.
-        if text.is_ascii() {
-            for (index, byte) in text.bytes().enumerate() {
-                if byte <= 0x1f || byte == 0x7f {
-                    if printable_start < index {
-                        Self::dispatch_printable_text(performer, &text[printable_start..index]);
-                    }
-                    if byte <= 0x1f {
-                        performer.execute(byte);
-                    } else {
-                        performer.print(byte as char);
-                    }
-                    printable_start = index + 1;
-                }
+        let mut remaining = text;
+        while let Some(&first) = remaining.as_bytes().first() {
+            match first {
+                0..=0x1f => {
+                    performer.execute(first);
+                    remaining = &remaining[1..];
+                },
+                0x7f => {
+                    performer.print(first as char);
+                    remaining = &remaining[1..];
+                },
+                0x20..=0x7e => {
+                    let ascii = printable_ascii_prefix(remaining.as_bytes());
+                    Self::dispatch_printable_text(performer, &remaining[..ascii]);
+                    remaining = &remaining[ascii..];
+                },
+                _ => {
+                    Self::ground_dispatch_utf8(performer, remaining);
+                    return;
+                },
             }
-        } else {
-            let mut ascii_start = None;
-            for (index, character) in text.char_indices() {
-                if character == ' ' || character.is_ascii_graphic() {
-                    ascii_start.get_or_insert(index);
-                    continue;
-                }
+        }
+    }
 
-                if let Some(start) = ascii_start.take() {
-                    Self::dispatch_printable_text(performer, &text[start..index]);
-                }
-                match character {
-                    '\x00'..='\x1f' | '\u{80}'..='\u{9f}' => performer.execute(character as u8),
-                    _ => performer.print(character),
-                }
+    #[inline]
+    fn ground_dispatch_utf8<P: Perform>(performer: &mut P, text: &str) {
+        // Unicode-heavy output needs only one character walk.
+        let mut ascii_start = None;
+        for (index, character) in text.char_indices() {
+            if matches!(character, ' '..='~') {
+                ascii_start.get_or_insert(index);
+                continue;
             }
 
-            if let Some(start) = ascii_start {
-                Self::dispatch_printable_text(performer, &text[start..]);
+            if let Some(start) = ascii_start.take() {
+                Self::dispatch_printable_text(performer, &text[start..index]);
             }
-            return;
+            match character {
+                '\x00'..='\x1f' | '\u{80}'..='\u{9f}' => performer.execute(character as u8),
+                _ => performer.print(character),
+            }
         }
 
-        if printable_start < text.len() {
-            Self::dispatch_printable_text(performer, &text[printable_start..]);
+        if let Some(start) = ascii_start {
+            Self::dispatch_printable_text(performer, &text[start..]);
         }
     }
 
@@ -905,36 +935,36 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
     }
 
     #[inline]
-    fn dispatch_ascii_lines<P: Perform>(performer: &mut P, text: &str) -> bool {
-        if !text.ends_with("\r\n") {
-            return false;
-        }
-
+    fn dispatch_ascii_lines<P: Perform>(performer: &mut P, text: &str) -> usize {
         let bytes = text.as_bytes();
+        // A transport read can end anywhere in the last line. Only dispatch the
+        // complete prefix; the remainder must reach the parser without waiting.
+        let Some(last_newline) = memchr::memrchr(b'\n', bytes) else {
+            return 0;
+        };
+        let complete_prefix = &bytes[..=last_newline];
         let mut line_breaks = 0;
         let mut line_start = 0;
         let mut max_line_length = 0;
         let mut index = 0;
 
-        while index < bytes.len() {
-            match bytes[index] {
-                b' '..=b'~' => index += 1,
-                b'\r' if bytes.get(index + 1) == Some(&b'\n') => {
-                    line_breaks += 1;
-                    max_line_length = max_line_length.max(index - line_start);
-                    index += 2;
-                    line_start = index;
-                },
-                _ => return false,
+        while index < complete_prefix.len() {
+            index += printable_ascii_prefix(&complete_prefix[index..]);
+            if !complete_prefix[index..].starts_with(b"\r\n") {
+                break;
             }
+            line_breaks += 1;
+            max_line_length = max_line_length.max(index - line_start);
+            index += 2;
+            line_start = index;
         }
 
         if line_breaks < 2 {
-            return false;
+            return 0;
         }
 
-        performer.print_text_lines(text, line_breaks, max_line_length);
-        true
+        performer.print_text_lines(&text[..line_start], line_breaks, max_line_length);
+        line_start
     }
 }
 
@@ -1133,7 +1163,7 @@ mod tests {
     #[derive(Debug, PartialEq, Eq)]
     enum TextDispatch {
         Print(String),
-        PrintLines(String),
+        PrintLines(String, usize, usize),
         PrintCharacter(char),
         Execute(u8),
     }
@@ -1152,8 +1182,12 @@ mod tests {
             self.dispatched.push(TextDispatch::Print(text.to_owned()));
         }
 
-        fn print_text_lines(&mut self, text: &str, _line_count: usize, _max_line_length: usize) {
-            self.dispatched.push(TextDispatch::PrintLines(text.to_owned()));
+        fn print_text_lines(&mut self, text: &str, line_count: usize, max_line_length: usize) {
+            self.dispatched.push(TextDispatch::PrintLines(
+                text.to_owned(),
+                line_count,
+                max_line_length,
+            ));
         }
 
         fn execute(&mut self, byte: u8) {
@@ -1187,11 +1221,29 @@ mod tests {
     fn ground_dispatch_batches_complete_ascii_lines() {
         let mut dispatcher = TextDispatcher::default();
         let mut parser = Parser::new();
-        let text = format!("{}\r\n{}\r\n", "a".repeat(64), "b".repeat(64));
+        let text = format!("{}\r\n{}\r\n", "a".repeat(63), "b".repeat(68));
 
         parser.advance(&mut dispatcher, text.as_bytes());
 
-        assert_eq!(dispatcher.dispatched, vec![TextDispatch::PrintLines(text)]);
+        assert_eq!(dispatcher.dispatched, vec![TextDispatch::PrintLines(text, 2, 68)]);
+    }
+
+    #[test]
+    fn complete_lines_stay_batched_before_a_partial_line_or_escape() {
+        let lines = format!("{}\r\n{}\r\n", "a".repeat(64), "b".repeat(64));
+        for suffix in ["tail", "tail\x1b[31m", "tail中"] {
+            let mut dispatcher = TextDispatcher::default();
+            let mut parser = Parser::new();
+            parser.advance(&mut dispatcher, format!("{lines}{suffix}").as_bytes());
+            let mut expected = vec![
+                TextDispatch::PrintLines(lines.clone(), 2, 64),
+                TextDispatch::Print("tail".into()),
+            ];
+            if suffix.ends_with('中') {
+                expected.push(TextDispatch::PrintCharacter('中'));
+            }
+            assert_eq!(dispatcher.dispatched, expected, "suffix={suffix:?}");
+        }
     }
 
     #[test]

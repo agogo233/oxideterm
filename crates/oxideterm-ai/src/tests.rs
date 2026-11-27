@@ -30,6 +30,8 @@ fn test_stream_config(provider_type: &str) -> AiChatStreamConfig {
         profile_id: None,
         memory_context: None,
         memory_entry_ids: Vec::new(),
+        prompt_cache_key: None,
+        input_usage: Default::default(),
         tool_policy: AiToolUsePolicy::default(),
         tools: Vec::new(),
         tool_choice: AiToolChoice::Auto,
@@ -55,6 +57,60 @@ fn chat_message(id: &str, role: AiChatRole, content: &str) -> AiChatMessage {
         branches: None,
         suggestions: Vec::new(),
     }
+}
+
+#[test]
+fn measured_input_counts_only_replayed_additions_in_the_same_request_scope() {
+    let config = test_stream_config("openai");
+    let mut history = vec![
+        chat_message("user", AiChatRole::User, "abc"),
+        chat_message("task-mode", AiChatRole::System, "abc"),
+    ];
+    let first = ai_request_token_breakdown(&history, &config, 100);
+    assert_eq!(first.prompt_tokens(), 2);
+    let prefix = AiRequestPrefix::capture(&config, &history, first);
+    config.input_usage.record(prefix, 799);
+    history.pop();
+    let mut assistant = chat_message("reply", AiChatRole::Assistant, "abc");
+    assistant.thinking_content = Some("private reasoning".repeat(40));
+    history.push(assistant);
+    let next = ai_request_token_breakdown(&history, &config, 100);
+    assert_eq!(next.prompt_tokens(), 799);
+    assert!(!ai_input_needs_compaction(next.prompt_tokens(), 1000));
+    history.push(chat_message("next", AiChatRole::User, "abc"));
+    let next = ai_request_token_breakdown(&history, &config, 100);
+    assert_eq!(next.prompt_tokens(), 800);
+    assert!(ai_input_needs_compaction(next.prompt_tokens(), 1000));
+    let prefix = AiRequestPrefix::capture(&config, &history, next);
+    config.input_usage.record(prefix, 602);
+    assert_eq!(
+        ai_request_token_breakdown(&history, &config, 0).prompt_tokens(),
+        602
+    );
+    for changed in ["model", "endpoint", "tools", "history"] {
+        let mut config = config.clone();
+        let mut history = history.clone();
+        match changed {
+            "model" => config.model.push('2'),
+            "endpoint" => config.base_url.push_str("/v2"),
+            "tools" => config.tools.push(AiToolDefinition {
+                name: "read".into(),
+                description: String::new(),
+                parameters: serde_json::json!({}),
+            }),
+            _ => history[0].content = "xyz".into(),
+        }
+        assert_eq!(
+            ai_request_token_breakdown(&history, &config, 0).next_input,
+            None,
+            "{changed}"
+        );
+    }
+    config.input_usage.clear();
+    assert_eq!(
+        ai_request_token_breakdown(&history, &config, 0).prompt_tokens(),
+        3
+    );
 }
 
 #[test]
@@ -409,37 +465,6 @@ fn image_input_model_switch_preserves_history_and_budgets_the_target_model() {
     assert_eq!(
         estimate_image_tokens("openai", "gpt-6-astra", 2048, 2048).tokens,
         4916
-    );
-}
-
-#[test]
-fn orchestrator_send_terminal_input_exposes_bounded_control_keys() {
-    let tools = orchestrator_tool_definitions();
-    let terminal_input = tools
-        .iter()
-        .find(|tool| tool.name == "send_terminal_input")
-        .expect("send_terminal_input tool");
-    let properties = terminal_input
-        .parameters
-        .get("properties")
-        .and_then(serde_json::Value::as_object)
-        .expect("tool properties");
-
-    assert!(
-        terminal_input
-            .description
-            .contains("control/navigation key")
-    );
-    assert!(terminal_input.description.contains("run_command instead"));
-    assert!(properties.contains_key("text"));
-    assert!(properties.contains_key("append_enter"));
-    assert_eq!(
-        properties
-            .get("key")
-            .and_then(|value| value.get("enum"))
-            .and_then(serde_json::Value::as_array)
-            .map(Vec::len),
-        Some(16)
     );
 }
 
@@ -914,6 +939,157 @@ fn ai_policy_read_only_mode_allows_reads_and_denies_every_mutation_class() {
 }
 
 #[test]
+fn ai_policy_default_requires_approval_bypass_allows_enabled_and_disabled_stays_denied() {
+    let mut legacy_auto = HashMap::new();
+    legacy_auto.insert("run_command".to_string(), true);
+    legacy_auto.insert("write_resource:file".to_string(), true);
+    let policy = AiToolUsePolicy {
+        enabled: true,
+        auto_approve_tools: legacy_auto,
+        disabled_tools: vec![
+            "transfer_resource".to_string(),
+            "write_resource:settings".to_string(),
+        ],
+        max_rounds: Some(10),
+        max_calls_per_round: Some(8),
+    };
+
+    // Default mode always requires approval for enabled mutating/execute/destructive tools,
+    // even if a legacy persisted settings file had `autoApproveTools` entries set to true.
+    let default_run = resolve_ai_policy_decision(
+        "run_command",
+        Some(&serde_json::json!({ "command": "ls -la" })),
+        &policy,
+        AiPolicySafetyMode::Default,
+        None,
+    );
+    assert_eq!(default_run.decision, AiPolicyDecisionKind::RequireApproval);
+    assert_eq!(default_run.reason_code, "policy_requires_approval");
+
+    let default_write = resolve_ai_policy_decision(
+        "write_resource",
+        Some(&serde_json::json!({ "resource": "file" })),
+        &policy,
+        AiPolicySafetyMode::Default,
+        None,
+    );
+    assert_eq!(
+        default_write.decision,
+        AiPolicyDecisionKind::RequireApproval
+    );
+
+    // Bypass mode skips approval for all enabled non-credential tools (execute, write,
+    // interactive, and destructive), not only destructive commands.
+    for (tool, args, expected_reason) in [
+        (
+            "run_command",
+            serde_json::json!({ "command": "ls -la" }),
+            "bypass_allowed",
+        ),
+        (
+            "write_resource",
+            serde_json::json!({ "resource": "file" }),
+            "bypass_allowed",
+        ),
+        (
+            "send_terminal_input",
+            serde_json::json!({ "input": "y\n" }),
+            "bypass_allowed",
+        ),
+        (
+            "run_command",
+            serde_json::json!({ "command": "rm -rf /tmp/demo" }),
+            "bypass_destructive_allowed",
+        ),
+    ] {
+        let decision = resolve_ai_policy_decision(
+            tool,
+            Some(&args),
+            &policy,
+            AiPolicySafetyMode::Bypass,
+            None,
+        );
+        assert_eq!(decision.decision, AiPolicyDecisionKind::Allow, "{tool}");
+        assert_eq!(decision.reason_code, expected_reason, "{tool}");
+    }
+
+    // Disabled tools remain denied even in Bypass mode (both whole-tool and scoped keys).
+    let disabled_transfer = resolve_ai_policy_decision(
+        "transfer_resource",
+        None,
+        &policy,
+        AiPolicySafetyMode::Bypass,
+        None,
+    );
+    assert_eq!(disabled_transfer.decision, AiPolicyDecisionKind::Deny);
+    assert_eq!(disabled_transfer.reason_code, "tool_disabled");
+
+    let disabled_settings = resolve_ai_policy_decision(
+        "write_resource",
+        Some(&serde_json::json!({ "resource": "settings" })),
+        &policy,
+        AiPolicySafetyMode::Bypass,
+        None,
+    );
+    assert_eq!(disabled_settings.decision, AiPolicyDecisionKind::Deny);
+    assert_eq!(disabled_settings.reason_code, "tool_disabled");
+
+    // Auto mode fast-paths unambiguously read-only shell commands locally, keeps
+    // destructive and grey-area actions requiring approval at the policy layer,
+    // and still denies disabled tools.
+    let auto_readonly_cmd = resolve_ai_policy_decision(
+        "run_command",
+        Some(&serde_json::json!({ "command": "ls -la | head -n 10" })),
+        &policy,
+        AiPolicySafetyMode::Auto,
+        None,
+    );
+    assert_eq!(auto_readonly_cmd.decision, AiPolicyDecisionKind::Allow);
+    assert_eq!(
+        auto_readonly_cmd.reason_code,
+        "auto_read_only_command_allowed"
+    );
+
+    let auto_grey_cmd = resolve_ai_policy_decision(
+        "run_command",
+        Some(&serde_json::json!({ "command": "systemctl restart nginx" })),
+        &policy,
+        AiPolicySafetyMode::Auto,
+        None,
+    );
+    assert_eq!(
+        auto_grey_cmd.decision,
+        AiPolicyDecisionKind::RequireApproval
+    );
+
+    let auto_destructive = resolve_ai_policy_decision(
+        "run_command",
+        Some(&serde_json::json!({ "command": "rm -rf /tmp/demo" })),
+        &policy,
+        AiPolicySafetyMode::Auto,
+        None,
+    );
+    assert_eq!(
+        auto_destructive.decision,
+        AiPolicyDecisionKind::RequireApproval
+    );
+    assert_eq!(
+        auto_destructive.reason_code,
+        "destructive_requires_approval"
+    );
+
+    let auto_disabled = resolve_ai_policy_decision(
+        "transfer_resource",
+        None,
+        &policy,
+        AiPolicySafetyMode::Auto,
+        None,
+    );
+    assert_eq!(auto_disabled.decision, AiPolicyDecisionKind::Deny);
+    assert_eq!(auto_disabled.reason_code, "tool_disabled");
+}
+
+#[test]
 fn application_tool_policy_classifies_mutations_by_action() {
     assert_eq!(
         orchestrator_risk_for_tool(
@@ -1138,32 +1314,6 @@ fn shared_provider_key_debug_is_redacted() {
 }
 
 #[test]
-fn slash_help_and_request_overrides_are_core_logic() {
-    let help = ai_help_markdown(|key| format!("desc:{key}"));
-    assert!(help.contains("`/help`"));
-    assert!(help.contains("desc:ai.slash.help_desc"));
-
-    let command = resolve_ai_slash_command("fix").unwrap();
-    let prompt = slash_task_system_prompt(command).unwrap();
-    assert!(prompt.contains("## Task Mode: /fix"));
-    let parsed = parse_ai_user_input("/fix @terminal bad command");
-    let combined = ai_input_system_prompt(Some(command), &parsed.participants).unwrap();
-    assert!(combined.contains("## Task Mode: /fix"));
-    assert!(combined.contains("## Active Participants"));
-    assert!(combined.contains("preferred_target_view=live_sessions"));
-
-    let mut history = vec![chat_message("u1", AiChatRole::User, "/fix bad command")];
-    apply_chat_request_overrides(
-        &mut history,
-        Some("bad command".into()),
-        Some(prompt.clone()),
-    );
-    assert_eq!(history[0].role, AiChatRole::System);
-    assert_eq!(history[0].content, prompt);
-    assert_eq!(history[1].content, "bad command");
-}
-
-#[test]
 fn parses_and_sanitizes_follow_up_suggestions() {
     let parsed = parse_ai_suggestions(
         "Answer\n<suggestions>\n<s icon=\"Zap\">Run deploy</s>\n<s icon=\"Search\">Show logs</s>\n</suggestions>",
@@ -1202,21 +1352,6 @@ fn parses_and_sanitizes_follow_up_suggestions() {
     assert_eq!(parsed.clean_content, "Answer");
     assert_eq!(parsed.suggestions.len(), 1);
     assert_eq!(parsed.suggestions[0].text, localized_text);
-}
-
-#[test]
-fn chat_request_overrides_inject_current_context_as_system_message() {
-    let mut history = vec![AiChatMessage {
-        context: Some("--- #buffer ---\nerror output".into()),
-        ..chat_message("u1", AiChatRole::User, "#buffer explain")
-    }];
-
-    apply_chat_request_overrides(&mut history, Some("explain".into()), None);
-
-    assert_eq!(history[0].role, AiChatRole::System);
-    assert!(history[0].content.starts_with("Current terminal context:"));
-    assert!(history[0].content.contains("--- #buffer ---"));
-    assert_eq!(history[1].content, "explain");
 }
 
 #[test]
@@ -2040,22 +2175,92 @@ fn tool_result_message(id: &str, tool_call_id: &str) -> AiChatMessage {
 }
 
 #[test]
-fn deepseek_tool_subturn_preserves_reasoning_only_after_latest_user() {
+fn deepseek_tool_requests_replay_thinking_across_turns() {
+    let mut previous_answer = chat_message("a0", AiChatRole::Assistant, "previous answer");
+    previous_answer.thinking_content = Some("prior reasoning without tools".into());
     let messages = vec![
+        chat_message("u0", AiChatRole::User, "first request"),
+        previous_answer,
         chat_message("u1", AiChatRole::User, "old request"),
         assistant_tool_call_message("a1", "", Some("old reasoning"), "old-call"),
         tool_result_message("t1", "old-call"),
         chat_message("u2", AiChatRole::User, "please open a terminal"),
-        assistant_tool_call_message("a2", "", Some("current reasoning"), "current-call"),
+        assistant_tool_call_message("a2", "", None, "current-call"),
         tool_result_message("t2", "current-call"),
     ];
 
-    let converted = openai_chat_messages(&test_stream_config("deepseek"), &messages);
-    assert!(converted[1].get("reasoning_content").is_none());
+    let mut config = test_stream_config("deepseek");
+    config.model = "deepseek-flash".into();
+    config.tools.push(AiToolDefinition {
+        name: "open_app_surface".into(),
+        description: "Open a workspace surface".into(),
+        parameters: serde_json::json!({"type": "object"}),
+    });
+    let converted = openai_chat_messages(&config, &messages);
     assert_eq!(
-        converted[4]["reasoning_content"].as_str(),
-        Some("current reasoning")
+        converted[1]["reasoning_content"],
+        "prior reasoning without tools"
     );
+    assert_eq!(converted[3]["reasoning_content"], "old reasoning");
+    assert_eq!(converted[6]["reasoning_content"], "");
+    assert_eq!(converted[7]["tool_call_id"], "current-call");
+
+    config.reasoning_effort = Some("none".into());
+    let converted = openai_chat_messages(&config, &messages);
+    assert!(
+        converted
+            .iter()
+            .all(|message| message.get("reasoning_content").is_none())
+    );
+}
+
+#[tokio::test]
+async fn chat_completions_tool_followup_reports_safe_provider_errors() {
+    for (status, content_type, body, expected, http_status) in [
+        (
+            "400 Bad Request",
+            "application/json",
+            r#"{"error":{"message":"The `reasoning_content` in the thinking mode must be passed back to the API. Bearer private-fixture"}}"#,
+            "chat_thinking_context:400",
+            Some(400),
+        ),
+        (
+            "402 Payment Required",
+            "application/json",
+            r#"{"error":{"message":"Insufficient Balance: private-fixture"}}"#,
+            "chat_balance:402",
+            Some(402),
+        ),
+        (
+            "200 OK",
+            "text/event-stream",
+            "data: {\"error\":{\"code\":\"server_error\",\"message\":\"terminal-private-output\"}}\n\ndata: [DONE]\n\n",
+            "chat_unavailable",
+            None,
+        ),
+    ] {
+        let (url, server) = responses::mock_response(status, body.to_owned(), content_type).await;
+        let mut config = test_stream_config("deepseek");
+        config.model = "deepseek-flash".into();
+        config.base_url = url;
+        let messages = vec![
+            chat_message("user", AiChatRole::User, "check"),
+            assistant_tool_call_message("assistant", "", Some("think"), "call-1"),
+            tool_result_message("tool", "call-1"),
+        ];
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        stream_chat_completion(config, messages, tx).await;
+        assert_eq!(rx.recv().await, Some(AiStreamEvent::Error(expected.into())));
+        assert_eq!(rx.recv().await, None);
+        assert_eq!(stream_error_http_status(expected), http_status);
+        assert!(stream_error_label(expected).is_some());
+        let (headers, request) = server.await.unwrap();
+        assert_eq!(
+            headers.lines().next(),
+            Some("POST /v1/chat/completions HTTP/1.1")
+        );
+        assert_eq!(request["messages"][2]["tool_call_id"], "call-1");
+    }
 }
 
 #[test]

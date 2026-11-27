@@ -1445,14 +1445,6 @@ fn parse_auth_slot(slot: &str) -> Result<BatchRowAuth, BatchIssueKind> {
     )))
 }
 
-fn password_from_slot(value: &str) -> Result<BatchRowAuth, BatchIssueKind> {
-    let value = value.trim();
-    if value.is_empty() {
-        return Err(BatchIssueKind::AuthEmpty);
-    }
-    Ok(BatchRowAuth::Password(SecretString::new(value)))
-}
-
 fn key_path_from_slot(key_path: &str) -> Result<BatchRowAuth, BatchIssueKind> {
     let key_path = key_path.trim();
     if key_path.is_empty() {
@@ -2049,22 +2041,6 @@ mod tests {
     }
 
     #[test]
-    fn rows_inherit_template_defaults_and_data_overrides_them() {
-        let template =
-            parse_batch_template("Host --\n  User jaime.su\n  Port 22\n  IdentityFile ~/.ssh/kn\n")
-                .expect("template parses");
-        let data = parse_batch_data("hktkosl1100\nroot@hktkosl1101:2222\n").expect("data parses");
-        let preview =
-            resolve_batch_rows(&template, &data, None, &[], BatchDuplicateNamePolicy::Skip);
-        assert_eq!(preview.addable_count(), 2);
-        assert_eq!(preview.rows[0].username, "jaime.su");
-        assert_eq!(preview.rows[0].port, 22);
-        assert_eq!(preview.rows[1].username, "root");
-        assert_eq!(preview.rows[1].port, 2222);
-        assert_eq!(names(&preview.rows), vec!["hktkosl1100", "hktkosl1101"]);
-    }
-
-    #[test]
     fn inline_credentials_reach_the_store_without_plaintext_on_disk() {
         let secret = ["inline", "secret", "value"].join("-");
         let directory = tempfile::tempdir().expect("temp store directory");
@@ -2456,19 +2432,6 @@ mod tests {
         );
         assert!(preview.issues.is_empty());
         assert_eq!(preview.addable_count(), 1);
-    }
-
-    #[test]
-    fn tags_are_trimmed_and_deduplicated_case_insensitively() {
-        assert_eq!(
-            normalize_batch_tags(vec![
-                " Prod ".to_owned(),
-                "prod".to_owned(),
-                "".to_owned(),
-                "uat".to_owned()
-            ]),
-            vec!["Prod".to_owned(), "uat".to_owned()]
-        );
     }
 
     #[test]

@@ -11,6 +11,7 @@ SSH · Mosh · Telnet · 시리얼 · RDP/VNC · SFTP · 포트 포워딩 · 코
 계정도, 구독도 필요 없습니다. 텔레메트리와 Electron을 사용하지 않습니다.
 
 [![최신 릴리스](https://img.shields.io/github/v/release/AnalyseDeCircuit/oxideterm?label=release)](https://github.com/AnalyseDeCircuit/oxideterm/releases/latest)
+[![다운로드 수](https://img.shields.io/github/downloads/AnalyseDeCircuit/oxideterm/total)](https://github.com/AnalyseDeCircuit/oxideterm/releases)
 [![지원 플랫폼](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-blue)](#install)
 [![라이선스](https://img.shields.io/badge/license-GPL--3.0-blue)](../../LICENSE)
 [![스타](https://img.shields.io/github/stars/AnalyseDeCircuit/oxideterm?style=social)](https://github.com/AnalyseDeCircuit/oxideterm/stargazers)
@@ -19,7 +20,8 @@ SSH · Mosh · Telnet · 시리얼 · RDP/VNC · SFTP · 포트 포워딩 · 코
 [**문서**](https://oxideterm.app) ·
 [**변경 이력**](../../.github/release-notes/stable-changelog.md) ·
 [**문제 보고**](https://github.com/AnalyseDeCircuit/oxideterm/issues) ·
-[**위챗 사용자 모임**](https://github.com/AnalyseDeCircuit/oxideterm/issues/752)
+[**위챗 사용자 모임**](https://github.com/AnalyseDeCircuit/oxideterm/issues/752) ·
+[**LINUX DO 커뮤니티**](https://linux.do/)
 
 [English](../../README.md) | [简体中文](README.zh-Hans.md) | [繁體中文](README.zh-Hant.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Español](README.es.md) | [Italiano](README.it.md) | [Português](README.pt-BR.md) | [Tiếng Việt](README.vi.md)
 
@@ -57,17 +59,31 @@ Tauri(1.x)에서 네이티브 GPUI(2.0)로 전환하기 전후의 유휴 메모�
 
 ## 스크린샷
 
+스크린샷에 표시된 연결, 수신 대기 포트, 파일, 편집기 내용은 모두 예시입니다.
+
+### 시작 화면
+
+시작 화면에서 저장된 연결에 다시 접속하거나, 로컬 터미널을 열거나, 연결을 가져올 수 있습니다.
+
+![저장된 연결과 빠른 작업을 보여 주는 OxideTerm 시작 화면](../../docs/screenshots/welcome.png)
+
 ### 혼합 작업 공간
 
 SSH 터미널, 로컬 터미널, Markdown 노트와 SFTP를 하나의 탭에 배치할 수 있습니다. 로컬 컴퓨터와 여러 서버의 페이지를 최대 16개 창으로 자유롭게 조합할 수 있습니다.
 
 ![SSH, 로컬 터미널, 노트와 SFTP를 조합한 4분할 작업 공간](../../docs/screenshots/mixed-workspace.png)
 
+### 세션 관리자
+
+저장된 연결을 그룹으로 정리하고 SSH 설정이나 다른 클라이언트에서 가져올 수 있습니다.
+
+![데모 연결을 그룹별로 표시하는 세션 관리자](../../docs/screenshots/session-manager.png)
+
 ### 터미널
 
 SSH 세션 화면입니다. 사이드바에서 이 서버의 추가 터미널, SFTP, IDE, 포트 포워딩을 열 수 있습니다.
 
-![사이드바에 서버 도구가 표시된 SSH 터미널](../../docs/screenshots/terminal/SSHTERMINAL.png)
+![컬러 출력과 사이드바의 연결 작업을 보여 주는 SSH 터미널](../../docs/screenshots/terminal/SSHTERMINAL.png)
 
 ### 파일
 
@@ -85,14 +101,30 @@ SSH 세션 화면입니다. 사이드바에서 이 서버의 추가 터미널, S
 
 서버에서 수신 중인 포트를 찾아 클릭 한 번으로 포워딩합니다. Jupyter 같은 도구에는 빠른 포워딩도 사용할 수 있습니다.
 
-![서버에서 감지한 포트가 표시된 포워딩 화면](../../docs/screenshots/PORTFORWARD/PORTFORWARD.png)
+![빠른 포워딩과 서버의 수신 대기 포트 목록을 보여 주는 포트 포워딩 화면](../../docs/screenshots/PORTFORWARD/PORTFORWARD.png)
+
+### 원격 데스크톱
+
+작업 공간 탭에서 RDP 데스크톱을 엽니다. 하단에서 화면 크기를 조절하거나 다시 연결할 수 있습니다.
+
+![OxideTerm 작업 공간에서 열린 RDP 데스크톱](../../docs/screenshots/rdp-desktop.png)
+
+### 플러그인 관리자
+
+설치된 플러그인을 관리하고 마켓플레이스를 둘러볼 수 있습니다.
+
+![설치된 플러그인 목록과 범주 필터가 있는 플러그인 관리자](../../docs/screenshots/plugin-manager.png)
+
+### 클라우드 동기화
+
+자체 서버에서 암호화 동기화의 상태와 기록을 확인할 수 있습니다.
+
+![예시 버전 정보와 최근 활동을 보여 주는 클라우드 동기화 화면](../../docs/screenshots/cloud-sync.png)
 
 <details>
-<summary><b>자연어 요청으로 OxideSens가 터미널을 여는 모습 보기</b></summary>
+<summary><b>Docker 컨테이너 안의 파일을 편집하는 방법 보기</b></summary>
 
-<a href="../../docs/media/ai-terminal-demo.mp4">
-  <img src="../../docs/media/ai-terminal-demo.gif" alt="OxideSens가 OxideTerm 안에서 터미널을 여는 모습" width="720">
-</a>
+![OxideTerm에서 Docker 컨테이너 안의 파일을 편집하고 저장하는 모습](../../docs/media/container-file-edit.gif)
 
 </details>
 
@@ -106,7 +138,7 @@ SSH 세션 화면입니다. 사이드바에서 이 서버의 추가 터미널, S
 
 - 저장된 연결 검색, 정렬, 그룹화, 가져오기/내보내기와 중첩 그룹, 태그, 색상, 아이콘, 메모를 제공하는 세션 관리자
 - `Match` 블록, `ProxyJump` 체인, `RemoteCommand`를 포함한 `~/.ssh/config` 가져오기 및 가져온 호스트 정보 갱신
-- SecureCRT, Xshell, Termius, MobaXterm, WindTerm, Electerm, FinalShell에서 저장 전 미리보기를 거쳐 가져오기
+- SecureCRT, Xshell, Termius, MobaXterm, WindTerm, Electerm, FinalShell, XTerminal (SSH)에서 저장 전 미리보기를 거쳐 가져오기
 - 전체 탭, 전역 페이지, 로컬 터미널 또는 서버별 필터; 숨겨진 세션도 계속 실행
 - 탭당 최대 16개 창에 터미널, SFTP, IDE, 포워딩, 메모, 설정, 원격 데스크톱 혼합 배치
 - 세션을 끊지 않고 탭을 별도 창으로 이동하거나 다시 합치기
@@ -122,7 +154,7 @@ SSH 세션 화면입니다. 사이드바에서 이 서버의 추가 터미널, S
 - 정규식, 대소문자 구분, 여러 줄 검색과 창별 독립 검색 상태
 - Bash, Zsh, Fish, Nushell, PowerShell 통합: 디렉터리, 종료 코드, 명령 표시 추적 및 앱에서 원격 설치
 - 완료된 명령 출력을 접고 종료 상태 유지
-- 여러 줄 입력, 기록, 경로 제안, 자동 완성 및 빠른 명령을 갖춘 명령 모음
+- 여러 줄 입력, 기록, 기본 및 사용자 지정 명령 자동 완성, 빠른 명령을 지원하는 명령 모음
 - 유사 일치 기록 제안과 선택적인 연결별 영구 기록
 - 마우스로 현재 명령을 편집하는 자유 입력 모드
 - 여러 줄 붙여넣기를 보내기 전 편집, 실행 취소 및 코드 블록 구분자 제거
@@ -285,14 +317,18 @@ Bash, Zsh, Fish, PowerShell, Elvish 완성을 지원합니다. 전체 명령은 
 | OS | x64 | ARM64 |
 |---|---|---|
 | **macOS** | DMG(Intel) | DMG(Apple Silicon) |
-| **Windows** | 설치 프로그램(`.exe`) | 설치 프로그램(`.exe`) |
+| **Windows** | 설치 프로그램(`.exe`) · 포터블(`.zip`) | 설치 프로그램(`.exe`) · 포터블(`.zip`) |
 | **Linux** | AppImage · `.deb` · `.rpm` | AppImage · `.deb` · `.rpm` |
 
 릴리스 페이지에는 포터블 압축 파일, 서명, 검증용 `sha256sums.txt`도 있습니다.
 
 ### macOS
 
-Gatekeeper가 앱 실행을 차단하면 격리 속성을 제거하세요.
+```bash
+brew install --cask AnalyseDeCircuit/tap/oxideterm
+```
+
+DMG로 직접 설치했을 때 Gatekeeper가 앱 실행을 차단하면 격리 속성을 제거하세요.
 
 ```bash
 xattr -cr /Applications/OxideTerm.app
@@ -300,7 +336,12 @@ xattr -cr /Applications/OxideTerm.app
 
 ### Windows
 
-SmartScreen 경고가 표시되면 **추가 정보 → 실행**을 선택하세요.
+```powershell
+scoop bucket add extras
+scoop install oxideterm
+```
+
+`.exe` 설치 프로그램을 직접 실행했을 때 SmartScreen 경고가 표시되면 **추가 정보 → 실행**을 선택하세요.
 
 ### Linux
 
@@ -313,6 +354,9 @@ sudo dpkg -i OxideTerm_*_linux_*.deb && sudo apt-get install -f
 
 # Fedora / RHEL-compatible
 sudo dnf install ./OxideTerm_*_linux_*.rpm
+
+# Arch Linux (AUR)
+yay -S oxideterm-bin
 
 # Nix; updates are managed by Nix
 nix run github:AnalyseDeCircuit/oxideterm
@@ -366,15 +410,19 @@ Nix: `nix build .#oxideterm`, `nix run .#oxideterm` 또는 `nix develop`. CLI �
 
 ### 전체 구조
 
-UI, 터미널, SSH는 하나의 Rust 프로세스에서 실행합니다. 선택적인 원격 에이전트와 플랫폼 보조 도구는 별도 프로세스입니다. SSH/로컬 PTY 출력은 `TerminalState`로 직접 들어가 GPUI가 WebView, JSON 브리지, xterm.js 없이 그립니다.
+데스크톱에서는 화면, 터미널 세션, SSH가 하나의 Rust 프로세스에서 실행됩니다. 선택 사항인 원격 에이전트와 플랫폼 보조 프로그램은 별도 프로세스에서 실행됩니다. 터미널 에뮬레이터가 PTY 또는 SSH 출력을 처리하면 GPUI가 화면에 그립니다. 브라우저 버전은 에뮬레이터와 그리기 영역, 작업 공간의 기본 틀을 공유하고 통신은 별도로 처리합니다.
 
 `NodeRouter`는 DashMap 기반 풀 `SshConnectionRegistry`에서 연결을 제공합니다. 자체 연결로 설정된 터미널을 제외하고 터미널, SFTP, 포워딩, 편집기는 서버별 연결 하나를 공유합니다. 상태는 `connecting → active → idle → link_down → reconnecting`입니다. 점프 호스트가 실패하면 하위 서버는 `link_down`이 됩니다. 포워딩 규칙마다 리스너가 있으며, 재연결 후 SFTP 세션은 새로 취득하고 이전 연결의 작업을 몰래 옮기지 않습니다.
 
 ```text
 crates/
-├── oxideterm-gpui-app/        # Desktop app: windows, workspace, settings
-├── oxideterm-gpui-terminal/   # Terminal panes: input, selection, overlays
-├── oxideterm-terminal/        # Terminal model and escape-sequence parsing
+├── oxideterm-gpui-app/        # Desktop windows and runtime integration
+├── oxideterm-gpui-web/        # Browser workspace and transports
+├── oxideterm-gpui-shell/      # Shared workspace frame, tabs and pane layout
+├── oxideterm-gpui-terminal/   # Desktop terminal panes and session integration
+├── oxideterm-gpui-terminal-view/ # Shared canvas, input and standalone TerminalView
+├── oxideterm-terminal-emulator/  # Grid, escape-sequence parsing and snapshots
+├── oxideterm-terminal/        # Native sessions and transport I/O
 ├── oxideterm-ssh/             # SSH connections, NodeRouter, jump hosts
 ├── oxideterm-sftp/            # SFTP sessions and transfers
 ├── oxideterm-forwarding/      # Port forwarding runtime
@@ -382,7 +430,7 @@ crates/
 ├── oxideterm-ai/              # OxideSens: providers, MCP, RAG
 ├── oxideterm-cli/             # The oxideterm command
 ├── oxideterm-i18n/            # Locale catalogs for the 11 interface languages
-└── gpui-ce/                   # Patched copy of GPUI
+└── gpui-pre/                   # Patched copy of GPUI
 ```
 
 관련 자료(영어): [개발 안내서](../../docs/development/README.md), [crate 지도](../../docs/development/crate-map.md), [아키텍처](../../docs/user-guide/en/architecture.md).
@@ -424,6 +472,12 @@ OxideTerm은 다음 오픈 소스 프로젝트를 기반으로 합니다:
 - [Tokio](https://tokio.rs): 비동기 런타임
 - [Wasmtime](https://wasmtime.dev/): WASM 플러그인 실행
 - [tree-sitter](https://tree-sitter.github.io/): 편집기 구문 강조
+
+---
+
+## 링크
+
+- [LINUX DO](https://linux.do/)
 
 ---
 

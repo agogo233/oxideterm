@@ -11,6 +11,7 @@ SSH · Mosh · Telnet · cổng nối tiếp · RDP/VNC · SFTP · chuyển ti�
 Không cần tài khoản. Không cần đăng ký thuê bao. Không thu thập dữ liệu đo từ xa. Không dùng Electron.
 
 [![Bản phát hành mới nhất](https://img.shields.io/github/v/release/AnalyseDeCircuit/oxideterm?label=release)](https://github.com/AnalyseDeCircuit/oxideterm/releases/latest)
+[![Lượt tải xuống](https://img.shields.io/github/downloads/AnalyseDeCircuit/oxideterm/total)](https://github.com/AnalyseDeCircuit/oxideterm/releases)
 [![Nền tảng](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-blue)](#install)
 [![Giấy phép](https://img.shields.io/badge/license-GPL--3.0-blue)](../../LICENSE)
 [![Lượt gắn sao](https://img.shields.io/github/stars/AnalyseDeCircuit/oxideterm?style=social)](https://github.com/AnalyseDeCircuit/oxideterm/stargazers)
@@ -19,7 +20,8 @@ Không cần tài khoản. Không cần đăng ký thuê bao. Không thu thập 
 [**Tài liệu**](https://oxideterm.app) ·
 [**Lịch sử thay đổi**](../../.github/release-notes/stable-changelog.md) ·
 [**Báo cáo sự cố**](https://github.com/AnalyseDeCircuit/oxideterm/issues) ·
-[**Nhóm WeChat**](https://github.com/AnalyseDeCircuit/oxideterm/issues/752)
+[**Nhóm WeChat**](https://github.com/AnalyseDeCircuit/oxideterm/issues/752) ·
+[**Cộng đồng LINUX DO**](https://linux.do/)
 
 [English](../../README.md) | [简体中文](README.zh-Hans.md) | [繁體中文](README.zh-Hant.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Español](README.es.md) | [Italiano](README.it.md) | [Português](README.pt-BR.md) | [Tiếng Việt](README.vi.md)
 
@@ -57,17 +59,31 @@ Bộ nhớ khi rảnh trước và sau khi chuyển từ Tauri (1.x) sang GPUI g
 
 ## Ảnh chụp màn hình
 
+Các kết nối, cổng đang lắng nghe, tệp và nội dung trình soạn thảo trong ảnh đều là dữ liệu minh họa.
+
+### Màn hình chính
+
+Mở lại một kết nối đã lưu, mở terminal cục bộ hoặc nhập kết nối từ màn hình chính.
+
+![Màn hình chính của OxideTerm với các kết nối đã lưu và thao tác nhanh](../../docs/screenshots/welcome.png)
+
 ### Không gian làm việc kết hợp
 
 Đặt terminal SSH, terminal cục bộ, ghi chú Markdown và SFTP trong cùng một thẻ. Kết hợp các trang từ nhiều máy chủ và máy tính của bạn trong tối đa 16 ngăn.
 
 ![Không gian làm việc bốn ngăn kết hợp SSH, terminal cục bộ, ghi chú và SFTP](../../docs/screenshots/mixed-workspace.png)
 
+### Quản lý phiên
+
+Sắp xếp các kết nối đã lưu theo nhóm và nhập từ cấu hình SSH hoặc các ứng dụng khách khác.
+
+![Trình quản lý phiên với các kết nối minh họa được chia nhóm](../../docs/screenshots/session-manager.png)
+
 ### Terminal
 
 Một phiên SSH. Thanh bên liệt kê công cụ có thể mở trên máy chủ này: terminal bổ sung, SFTP, IDE và chuyển tiếp cổng.
 
-![Terminal SSH với công cụ máy chủ ở thanh bên](../../docs/screenshots/terminal/SSHTERMINAL.png)
+![Terminal SSH với đầu ra có màu và các thao tác kết nối ở thanh bên](../../docs/screenshots/terminal/SSHTERMINAL.png)
 
 ### Tệp
 
@@ -85,14 +101,30 @@ Mở dự án từ xa và chỉnh sửa các tệp trong thẻ.
 
 OxideTerm liệt kê cổng đang lắng nghe trên máy chủ. Chuyển tiếp bằng một cú nhấp hoặc dùng chuyển tiếp nhanh cho công cụ như Jupyter.
 
-![Trang chuyển tiếp liệt kê cổng phát hiện trên máy chủ](../../docs/screenshots/PORTFORWARD/PORTFORWARD.png)
+![Trang chuyển tiếp cổng với tùy chọn nhanh và danh sách cổng đang lắng nghe trên máy chủ](../../docs/screenshots/PORTFORWARD/PORTFORWARD.png)
+
+### Máy tính từ xa
+
+Mở màn hình RDP trong một thẻ. Các nút bên dưới cho phép điều chỉnh kích thước hiển thị hoặc kết nối lại.
+
+![Màn hình RDP trong không gian làm việc OxideTerm](../../docs/screenshots/rdp-desktop.png)
+
+### Trình quản lý tiện ích
+
+Quản lý các tiện ích đã cài đặt và duyệt kho tiện ích.
+
+![Trình quản lý hiển thị danh sách tiện ích đã cài đặt và bộ lọc theo danh mục](../../docs/screenshots/plugin-manager.png)
+
+### Đồng bộ đám mây
+
+Xem trạng thái và lịch sử đồng bộ có mã hóa trên máy chủ của bạn.
+
+![Trang tổng quan đồng bộ với thông tin phiên bản và hoạt động gần đây dùng dữ liệu mẫu](../../docs/screenshots/cloud-sync.png)
 
 <details>
-<summary><b>Xem OxideSens mở terminal từ một yêu cầu bằng ngôn ngữ tự nhiên</b></summary>
+<summary><b>Xem cách chỉnh sửa tệp trong vùng chứa Docker</b></summary>
 
-<a href="../../docs/media/ai-terminal-demo.mp4">
-  <img src="../../docs/media/ai-terminal-demo.gif" alt="OxideSens mở terminal bên trong OxideTerm" width="720">
-</a>
+![Chỉnh sửa và lưu tệp trong vùng chứa Docker bằng OxideTerm](../../docs/media/container-file-edit.gif)
 
 </details>
 
@@ -106,7 +138,7 @@ Các mục đánh dấu *(plugin)* được cài từ chợ plugin trong ứng d
 
 - Quản lý phiên: tìm, sắp xếp, nhóm, nhập/xuất kết nối đã lưu, nhóm lồng nhau, thẻ, màu, biểu tượng và ghi chú
 - Nhập `~/.ssh/config` gồm khối `Match`, chuỗi `ProxyJump` và `RemoteCommand`; cập nhật các máy đã nhập theo cấu hình
-- Nhập từ SecureCRT, Xshell, Termius, MobaXterm, WindTerm, Electerm và FinalShell, xem trước khi lưu
+- Nhập từ SecureCRT, Xshell, Termius, MobaXterm, WindTerm, Electerm, FinalShell và XTerminal (SSH), có thể xem trước khi lưu
 - Lọc thẻ: tất cả, trang toàn cục, terminal cục bộ hoặc một máy chủ; phiên ẩn vẫn chạy
 - Tối đa 16 ngăn mỗi thẻ, kết hợp terminal, SFTP, IDE, chuyển tiếp, ghi chú, cài đặt và màn hình từ xa
 - Tách thẻ sang cửa sổ riêng rồi đưa lại mà không ngắt phiên
@@ -122,7 +154,7 @@ Các mục đánh dấu *(plugin)* được cài từ chợ plugin trong ứng d
 - Tìm bằng biểu thức chính quy, phân biệt hoa/thường và nhiều dòng, giữ trạng thái riêng từng ngăn
 - Tích hợp Bash, Zsh, Fish, Nushell, PowerShell: theo dõi thư mục, mã thoát, dấu lệnh và cài trên máy chủ từ ứng dụng
 - Thu gọn đầu ra lệnh đã xong nhưng giữ trạng thái thoát
-- Thanh lệnh với nhập nhiều dòng, lịch sử, gợi ý đường dẫn, hoàn thành và lệnh nhanh
+- Thanh lệnh hỗ trợ nhập nhiều dòng, lịch sử, tự động hoàn thành lệnh theo quy tắc có sẵn hoặc tùy chỉnh và lệnh nhanh
 - Gợi ý gần đúng từ lịch sử và lịch sử theo kết nối tồn tại qua khởi động lại nếu bật
 - Chế độ nhập tự do để sửa lệnh hiện tại bằng chuột
 - Sửa nội dung dán nhiều dòng trước khi gửi, có hoàn tác và bỏ dấu bao khối mã
@@ -285,14 +317,18 @@ Tải OxideTerm từ [bản phát hành mới nhất](https://github.com/Analyse
 | Hệ điều hành | x64 | ARM64 |
 |---|---|---|
 | **macOS** | DMG (Intel) | DMG (Apple Silicon) |
-| **Windows** | Trình cài đặt (`.exe`) | Trình cài đặt (`.exe`) |
+| **Windows** | Trình cài đặt (`.exe`) · Bản di động (`.zip`) | Trình cài đặt (`.exe`) · Bản di động (`.zip`) |
 | **Linux** | AppImage · `.deb` · `.rpm` | AppImage · `.deb` · `.rpm` |
 
 Trang phát hành còn có bản nén di động, chữ ký và `sha256sums.txt` để kiểm tra tải xuống.
 
 ### macOS
 
-Nếu Gatekeeper chặn ứng dụng, hãy xóa cờ cách ly:
+```bash
+brew install --cask AnalyseDeCircuit/tap/oxideterm
+```
+
+Nếu bạn cài đặt thủ công từ DMG và Gatekeeper chặn ứng dụng, hãy xóa cờ cách ly:
 
 ```bash
 xattr -cr /Applications/OxideTerm.app
@@ -300,7 +336,12 @@ xattr -cr /Applications/OxideTerm.app
 
 ### Windows
 
-Nếu SmartScreen hiển thị cảnh báo, chọn **Thông tin thêm → Vẫn chạy**.
+```powershell
+scoop bucket add extras
+scoop install oxideterm
+```
+
+Nếu bạn chạy trình cài đặt `.exe` thủ công và SmartScreen hiển thị cảnh báo, chọn **Thông tin thêm → Vẫn chạy**.
 
 ### Linux
 
@@ -313,6 +354,9 @@ sudo dpkg -i OxideTerm_*_linux_*.deb && sudo apt-get install -f
 
 # Fedora / RHEL-compatible
 sudo dnf install ./OxideTerm_*_linux_*.rpm
+
+# Arch Linux (AUR)
+yay -S oxideterm-bin
 
 # Nix; updates are managed by Nix
 nix run github:AnalyseDeCircuit/oxideterm
@@ -366,15 +410,19 @@ Với Nix: `nix build .#oxideterm`, `nix run .#oxideterm` hoặc `nix develop`. 
 
 ### Kiến trúc tổng thể
 
-Giao diện, terminal và SSH chạy cùng một tiến trình Rust. Agent từ xa tùy chọn và công cụ nền tảng chạy riêng. Đầu ra SSH/PTY cục bộ vào trực tiếp `TerminalState` rồi GPUI vẽ, không qua WebView, cầu JSON hay xterm.js.
+Trên máy tính, giao diện, phiên terminal và SSH chạy trong cùng một tiến trình Rust. Tác nhân từ xa tùy chọn và các tiện ích của hệ điều hành chạy riêng. Bộ giả lập terminal xử lý đầu ra từ PTY hoặc kênh SSH để GPUI hiển thị. Bản trình duyệt dùng chung bộ giả lập, vùng vẽ và khung giao diện, nhưng tự quản lý kết nối.
 
 `NodeRouter` cấp kết nối từ pool DashMap `SshConnectionRegistry`. Terminal, SFTP, chuyển tiếp và trình soạn thảo chia sẻ kết nối theo máy chủ, trừ terminal đặt dùng kết nối riêng. Trạng thái: `connecting → active → idle → link_down → reconnecting`. Máy trung gian lỗi đưa máy phía sau vào `link_down`. Mỗi quy tắc chuyển tiếp có bộ lắng nghe riêng. Sau kết nối lại, SFTP được lấy lại trên kết nối mới; thao tác cũ không bao giờ âm thầm chuyển sang kết nối khác.
 
 ```text
 crates/
-├── oxideterm-gpui-app/        # Desktop app: windows, workspace, settings
-├── oxideterm-gpui-terminal/   # Terminal panes: input, selection, overlays
-├── oxideterm-terminal/        # Terminal model and escape-sequence parsing
+├── oxideterm-gpui-app/        # Desktop windows and runtime integration
+├── oxideterm-gpui-web/        # Browser workspace and transports
+├── oxideterm-gpui-shell/      # Shared workspace frame, tabs and pane layout
+├── oxideterm-gpui-terminal/   # Desktop terminal panes and session integration
+├── oxideterm-gpui-terminal-view/ # Shared canvas, input and standalone TerminalView
+├── oxideterm-terminal-emulator/  # Grid, escape-sequence parsing and snapshots
+├── oxideterm-terminal/        # Native sessions and transport I/O
 ├── oxideterm-ssh/             # SSH connections, NodeRouter, jump hosts
 ├── oxideterm-sftp/            # SFTP sessions and transfers
 ├── oxideterm-forwarding/      # Port forwarding runtime
@@ -382,7 +430,7 @@ crates/
 ├── oxideterm-ai/              # OxideSens: providers, MCP, RAG
 ├── oxideterm-cli/             # The oxideterm command
 ├── oxideterm-i18n/            # Locale catalogs for the 11 interface languages
-└── gpui-ce/                   # Patched copy of GPUI
+└── gpui-pre/                   # Patched copy of GPUI
 ```
 
 Đọc thêm (tiếng Anh): [phát triển](../../docs/development/README.md), [bản đồ crate](../../docs/development/crate-map.md), [kiến trúc](../../docs/user-guide/en/architecture.md).
@@ -424,6 +472,12 @@ OxideTerm sử dụng các dự án mã nguồn mở sau:
 - [Tokio](https://tokio.rs): runtime bất đồng bộ
 - [Wasmtime](https://wasmtime.dev/): chạy plugin WASM
 - [tree-sitter](https://tree-sitter.github.io/): tô sáng cú pháp trình soạn thảo
+
+---
+
+## Liên kết
+
+- [LINUX DO](https://linux.do/)
 
 ---
 

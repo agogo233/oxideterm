@@ -18,6 +18,20 @@ macro_rules! raw_stream_backend_methods {
         self.event_rx.activity_receiver()
     }
 
+    fn history_capture(
+        &self,
+        alternate: bool,
+        screen: bool,
+        previous: Option<&crate::TerminalHistoryStamp>,
+        byte_limit: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<crate::TerminalHistoryCapture, crate::TerminalHistoryError> {
+        let term = self.term.lock();
+        crate::history::freeze_history(
+            &term, alternate, screen, previous, byte_limit, cancelled,
+        )
+    }
+
     fn buffer_text(&self) -> String {
         let term = self.term.lock();
         terminal_buffer_text_from_term(&term, self.resize.cols)
@@ -293,6 +307,7 @@ macro_rules! raw_stream_backend_methods {
         &self,
         display_offset: usize,
         rows: usize,
+        previous: Option<&TerminalSnapshot>,
     ) -> TerminalSnapshot {
         let term = self.term.lock();
         snapshot_from_term_with_display_offset(
@@ -307,6 +322,7 @@ macro_rules! raw_stream_backend_methods {
             &self.palette,
             display_offset,
             rows,
+            previous,
         )
     }
 
@@ -433,9 +449,14 @@ macro_rules! raw_stream_inherent_methods {
                 self.pending_events.push(TerminalEvent::Bell);
                 false
             }
-            AlacEvent::Wakeup | AlacEvent::MouseCursorDirty => {
+            AlacEvent::Wakeup => {
                 self.pending_events.push(TerminalEvent::Wakeup);
                 true
+            }
+            AlacEvent::MouseCursorDirty => {
+                // Scrolling and mouse-mode changes need repainting, not content invalidation.
+                self.pending_events.push(TerminalEvent::Wakeup);
+                false
             }
             AlacEvent::CursorBlinkingChange => {
                 let blinking = self.term.lock().cursor_style().blinking;

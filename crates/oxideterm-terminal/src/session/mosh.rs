@@ -164,7 +164,7 @@ impl MoshTerminalSession {
             startup_cancellation,
             connection_status: MoshConnectionStatus::Connecting,
             graphics_ingress: GraphicsIngress::new(graphics_options),
-            graphics: TerminalGraphicsState::default(),
+            graphics: crate::desktop_graphics_state(),
             palette: TerminalPalette::default(),
             output_queue: VecDeque::new(),
             output_processor: None,
@@ -250,6 +250,7 @@ impl MoshTerminalSession {
                             sink.interrupt();
                         }
                         self.audit_exit(oxideterm_audit::AuditOutcome::Interrupted);
+                        self.graphics_ingress.end_stream();
                         self.lifecycle = TerminalLifecycle::Exited(None);
                         self.pending_events.push(TerminalEvent::ChildExited(None));
                         report.mark_changed();
@@ -317,6 +318,7 @@ impl MoshTerminalSession {
                     }
                     self.audit_exit(oxideterm_audit::AuditOutcome::Failed);
                     self.reconcile_prediction();
+                    self.graphics_ingress.end_stream();
                     self.lifecycle = TerminalLifecycle::Exited(None);
                     self.feed_transport_output(
                         format!("\r\nMosh connection failed: {error}\r\n").as_bytes(),
@@ -340,6 +342,7 @@ impl MoshTerminalSession {
                         } else {
                             oxideterm_audit::AuditOutcome::Interrupted
                         });
+                        self.graphics_ingress.end_stream();
                         self.lifecycle = TerminalLifecycle::Exited(None);
                         self.pending_events.push(TerminalEvent::ChildExited(None));
                         report.mark_changed();
@@ -524,9 +527,14 @@ impl MoshTerminalSession {
                 self.pending_events.push(TerminalEvent::Bell);
                 false
             }
-            AlacEvent::Wakeup | AlacEvent::MouseCursorDirty => {
+            AlacEvent::Wakeup => {
                 self.pending_events.push(TerminalEvent::Wakeup);
                 true
+            }
+            AlacEvent::MouseCursorDirty => {
+                // Scrolling and mouse-mode changes need repainting, not content invalidation.
+                self.pending_events.push(TerminalEvent::Wakeup);
+                false
             }
             AlacEvent::CursorBlinkingChange => {
                 let blinking = self.term.lock().cursor_style().blinking;
@@ -803,6 +811,19 @@ impl TerminalSessionBackend for MoshTerminalSession {
         self.graphics.clear();
     }
 
+    fn history_capture(
+        &self,
+        alternate: bool,
+        screen: bool,
+        previous: Option<&crate::TerminalHistoryStamp>,
+        byte_limit: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<crate::TerminalHistoryCapture, crate::TerminalHistoryError> {
+        let term = self.term.clone();
+        let term = term.lock();
+        crate::history::freeze_history(&term, alternate, screen, previous, byte_limit, cancelled)
+    }
+
     fn buffer_text(&self) -> String {
         terminal_buffer_text_from_term(&self.term.lock(), self.resize.cols)
     }
@@ -859,7 +880,12 @@ impl TerminalSessionBackend for MoshTerminalSession {
         )
     }
 
-    fn snapshot_with_display_offset(&self, display_offset: usize, rows: usize) -> TerminalSnapshot {
+    fn snapshot_with_display_offset(
+        &self,
+        display_offset: usize,
+        rows: usize,
+        previous: Option<&TerminalSnapshot>,
+    ) -> TerminalSnapshot {
         snapshot_from_term_with_display_offset(
             &self.term.lock(),
             TerminalSize {
@@ -872,6 +898,7 @@ impl TerminalSessionBackend for MoshTerminalSession {
             &self.palette,
             display_offset,
             rows,
+            previous,
         )
     }
 
@@ -1094,7 +1121,15 @@ fn prediction_attributes(cell: &AlacrittyCell) -> Vec<u8> {
     if cell.flags.contains(Flags::ITALIC) {
         codes.push("3".to_string());
     }
-    if cell.flags.intersects(Flags::ALL_UNDERLINES) {
+    if cell.flags.contains(Flags::UNDERCURL) {
+        codes.push("4:3".to_string());
+    } else if cell.flags.contains(Flags::DOUBLE_UNDERLINE) {
+        codes.push("4:2".to_string());
+    } else if cell.flags.contains(Flags::DOTTED_UNDERLINE) {
+        codes.push("4:4".to_string());
+    } else if cell.flags.contains(Flags::DASHED_UNDERLINE) {
+        codes.push("4:5".to_string());
+    } else if cell.flags.contains(Flags::UNDERLINE) {
         codes.push("4".to_string());
     }
     if cell.flags.contains(Flags::INVERSE) {

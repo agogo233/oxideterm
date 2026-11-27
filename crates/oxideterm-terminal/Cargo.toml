@@ -22,19 +22,23 @@ regex.workspace = true
 oxideterm-ssh = { path = "../oxideterm-ssh" }
 oxideterm-ble = { path = "../oxideterm-ble" }
 oxideterm-i18n = { path = "../oxideterm-i18n" }
+oxideterm-local-command = { path = "../oxideterm-local-command" }
 oxideterm-modem-transfer = { path = "../oxideterm-modem-transfer" }
 oxideterm-mosh = { path = "../oxideterm-mosh" }
 oxideterm-network-proxy = { path = "../oxideterm-network-proxy" }
+oxideterm-terminal-emulator = { path = "../oxideterm-terminal-emulator" }
 oxideterm-terminal-encoding = { path = "../oxideterm-terminal-encoding" }
 oxideterm-terminal-graphics = { path = "../oxideterm-terminal-graphics" }
 oxideterm-terminal-model = { path = "../oxideterm-terminal-model" }
 oxideterm-terminal-triggers = { path = "../oxideterm-terminal-triggers" }
 oxideterm-tmux = { path = "../oxideterm-tmux" }
 oxideterm-trzsz = { path = "../oxideterm-trzsz" }
+oxideterm-workspace = { path = "../oxideterm-workspace" }
 parking_lot.workspace = true
 polling.workspace = true
 serialport.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
@@ -50,6 +54,7 @@ windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_JobO
 russh.workspace = true
 rand10.workspace = true
 criterion.workspace = true
+foldhash = "0.2"
 
 [[bench]]
 name = "terminal_pipeline"

@@ -5,7 +5,7 @@ use oxideterm_i18n::I18n;
 use oxideterm_settings::{
     AiThinkingStyle, AnimationSpeed, BackgroundFit, ConflictAction,
     CursorStyle as SettingsCursorStyle, FontFamily, IdeAgentMode, Language, PersistedSettings,
-    TerminalBackspaceSequence, TerminalDeleteSequence, TerminalEncoding,
+    TerminalBackspaceSequence, TerminalDeleteSequence, TerminalEncoding, TerminalRightClickAction,
     TerminalSessionLogFileMode, UiDensity,
 };
 pub use oxideterm_settings_model::theme_display_name;
@@ -27,6 +27,14 @@ pub fn set_highlight_tab_on_new_output(settings: &mut PersistedSettings, value: 
 
 pub fn set_terminal_smooth_scroll(settings: &mut PersistedSettings, value: bool) {
     settings.terminal.smooth_scroll = value;
+}
+
+pub fn set_terminal_optical_bloom(settings: &mut PersistedSettings, value: bool) {
+    settings.terminal.optical_bloom = value;
+}
+
+pub fn set_terminal_crt_effect(settings: &mut PersistedSettings, value: bool) {
+    settings.terminal.crt_effect = value;
 }
 
 pub fn set_paste_protection(settings: &mut PersistedSettings, value: bool) {
@@ -53,9 +61,35 @@ pub fn set_middle_click_paste(settings: &mut PersistedSettings, value: bool) {
     settings.terminal.middle_click_paste = value;
 }
 
-pub fn set_right_click_paste(settings: &mut PersistedSettings, value: bool) {
-    settings.terminal.right_click_paste = value;
+mod right_click {
+    use super::{I18n, TerminalRightClickAction};
+
+    pub const TERMINAL_RIGHT_CLICK_ACTIONS: [TerminalRightClickAction; 3] = [
+        TerminalRightClickAction::Menu,
+        TerminalRightClickAction::PasteWithoutMouseTracking,
+        TerminalRightClickAction::PasteAlways,
+    ];
+
+    pub fn terminal_right_click_action_label(
+        action: TerminalRightClickAction,
+        i18n: &I18n,
+    ) -> String {
+        i18n.t(match action {
+            TerminalRightClickAction::Menu => "settings_view.terminal.right_click_menu",
+            TerminalRightClickAction::PasteWithoutMouseTracking => {
+                "settings_view.terminal.right_click_paste_untracked"
+            }
+            TerminalRightClickAction::PasteAlways => {
+                "settings_view.terminal.right_click_paste_always"
+            }
+        })
+    }
 }
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use right_click::{TERMINAL_RIGHT_CLICK_ACTIONS, terminal_right_click_action_label};
+#[cfg(target_family = "wasm")]
+pub use right_click::{TERMINAL_RIGHT_CLICK_ACTIONS, terminal_right_click_action_label};
 
 pub fn set_open_links_with_modifier(settings: &mut PersistedSettings, value: bool) {
     settings.terminal.open_links_with_modifier = value;
@@ -92,6 +126,27 @@ pub fn set_terminal_session_log_include_control_sequences(
     settings.terminal.session_log.include_control_sequences = value;
 }
 
+pub fn terminal_semantic_scheme_options() -> &'static [oxideterm_settings::TerminalSemanticScheme] {
+    &[
+        oxideterm_settings::TerminalSemanticScheme::Balanced,
+        oxideterm_settings::TerminalSemanticScheme::Conservative,
+    ]
+}
+
+pub fn terminal_semantic_scheme_label(
+    scheme: oxideterm_settings::TerminalSemanticScheme,
+    i18n: &I18n,
+) -> String {
+    match scheme {
+        oxideterm_settings::TerminalSemanticScheme::Balanced => {
+            i18n.t("settings_view.terminal.highlight_rules.semantic_scheme_balanced")
+        }
+        oxideterm_settings::TerminalSemanticScheme::Conservative => {
+            i18n.t("settings_view.terminal.highlight_rules.semantic_scheme_conservative")
+        }
+    }
+}
+
 pub fn terminal_session_log_file_mode_options() -> &'static [TerminalSessionLogFileMode] {
     &[
         TerminalSessionLogFileMode::Unique,
@@ -115,8 +170,14 @@ pub fn terminal_session_log_file_mode_label(
 }
 
 pub fn compact_decimal(value: f64) -> String {
-    let text = format!("{value:.1}");
-    text.trim_end_matches('0').trim_end_matches('.').to_string()
+    let mut text = format!("{value:.2}");
+    while text.contains('.') && text.ends_with('0') {
+        text.pop();
+    }
+    if text.ends_with('.') {
+        text.pop();
+    }
+    text
 }
 
 pub fn font_family_options() -> &'static [FontFamily] {
@@ -593,6 +654,9 @@ pub fn settings_slider_anchor_id(slider: SettingsSlider) -> SelectAnchorId {
             SelectAnchorId::SettingsAppearanceBackgroundBlurSlider
         }
         SettingsSlider::BackgroundEffectSpeed => SelectAnchorId::SettingsBackgroundEffectSpeed,
+        SettingsSlider::BackgroundSurfaceOpacity => {
+            SelectAnchorId::SettingsBackgroundSurfaceOpacity
+        }
         SettingsSlider::BackgroundReadability => SelectAnchorId::SettingsBackgroundReadability,
         SettingsSlider::BackgroundEffectStrength => {
             SelectAnchorId::SettingsBackgroundEffectStrength
@@ -688,6 +752,30 @@ pub fn cursor_style_label(style: SettingsCursorStyle, i18n: &I18n) -> String {
         SettingsCursorStyle::Block => i18n.t("settings_view.terminal.cursor_block"),
         SettingsCursorStyle::Underline => i18n.t("settings_view.terminal.cursor_underline"),
         SettingsCursorStyle::Bar => i18n.t("settings_view.terminal.cursor_bar"),
+    }
+}
+
+pub fn terminal_bell_style_options() -> &'static [oxideterm_settings::TerminalBellStyle] {
+    &[
+        oxideterm_settings::TerminalBellStyle::Off,
+        oxideterm_settings::TerminalBellStyle::SoftFlash,
+        oxideterm_settings::TerminalBellStyle::EdgeGlow,
+        oxideterm_settings::TerminalBellStyle::CursorPulse,
+        oxideterm_settings::TerminalBellStyle::HeaderStrip,
+    ]
+}
+
+pub fn terminal_bell_style_label(
+    style: oxideterm_settings::TerminalBellStyle,
+    i18n: &I18n,
+) -> String {
+    use oxideterm_settings::TerminalBellStyle;
+    match style {
+        TerminalBellStyle::Off => i18n.t("settings_view.terminal.bell_style_off"),
+        TerminalBellStyle::SoftFlash => i18n.t("settings_view.terminal.bell_style_soft_flash"),
+        TerminalBellStyle::EdgeGlow => i18n.t("settings_view.terminal.bell_style_edge_glow"),
+        TerminalBellStyle::CursorPulse => i18n.t("settings_view.terminal.bell_style_cursor_pulse"),
+        TerminalBellStyle::HeaderStrip => i18n.t("settings_view.terminal.bell_style_header_strip"),
     }
 }
 

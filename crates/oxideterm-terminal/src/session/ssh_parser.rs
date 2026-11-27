@@ -104,7 +104,7 @@ impl SshParser {
                 resize,
                 title: None,
                 graphics_ingress: GraphicsIngress::new(graphics_options),
-                graphics: TerminalGraphicsState::default(),
+                graphics: crate::desktop_graphics_state(),
                 palette: TerminalPalette::default(),
                 magic_scan: MagicScanWindow::default(),
                 encoding,
@@ -138,11 +138,8 @@ impl SshParser {
     }
 
     pub(super) fn retire_transport(&mut self) {
-        self.graphics_ingress.reset_stream();
+        self.finish_transport();
         self.command_tx = None;
-        self.shell_channel.take();
-        self.transport_running = false;
-        self.tmux_display.reset();
         self.pending_writes.clear();
         for (mut command, _) in self.tmux_command_queue.drain(..) {
             zeroize::Zeroize::zeroize(&mut command);
@@ -156,6 +153,7 @@ impl SshParser {
         self.interrupt_trzsz_transfer();
         self.interrupt_modem_transfer();
         self.retire_transport();
+        self.graphics_ingress.reset_stream();
         self.trzsz_consumer = None;
         self.set_trzsz_policy(policy);
         self.parser = Processor::new();
@@ -273,8 +271,11 @@ impl SshParser {
             .is_some_and(|sink| sink.is_active())
     }
 
-    pub(super) fn close_shell_channel(&mut self) {
+    pub(super) fn finish_transport(&mut self) {
+        self.graphics_ingress.end_stream();
+        self.transport_running = false;
         self.shell_channel.take();
+        self.tmux_display.reset();
     }
 
     pub(super) fn acquire_shell_channel(&mut self) -> Result<crate::ShellChannel> {
@@ -345,8 +346,8 @@ impl SshParser {
 
     pub(super) fn feed_plain_transport_output_to_terminal(&mut self, bytes: &[u8]) {
         if self.encoding.is_utf8() {
-            if let Some(bytes) = self.utf8_guard.push(bytes) {
-                self.advance_plain_transport_output(&bytes);
+            for bytes in self.utf8_guard.push(bytes).chunks() {
+                self.advance_plain_transport_output(bytes);
             }
         } else {
             self.advance_plain_transport_output(bytes);
@@ -651,9 +652,14 @@ impl SshParser {
                 self.pending_events.push(TerminalEvent::Bell);
                 false
             }
-            AlacEvent::Wakeup | AlacEvent::MouseCursorDirty => {
+            AlacEvent::Wakeup => {
                 self.pending_events.push(TerminalEvent::Wakeup);
                 true
+            }
+            AlacEvent::MouseCursorDirty => {
+                // Scrolling and mouse-mode changes need repainting, not content invalidation.
+                self.pending_events.push(TerminalEvent::Wakeup);
+                false
             }
             AlacEvent::CursorBlinkingChange => {
                 let blinking = self.display_term().lock().cursor_style().blinking;

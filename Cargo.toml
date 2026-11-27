@@ -14,15 +14,27 @@ members = [
   "crates/oxideterm-app-lock",
   "crates/oxideterm-ble",
   "crates/oxideterm-gpui-markdown",
+  "crates/oxideterm-gpui-ai",
   "crates/oxideterm-cli",
   "crates/oxideterm-pcm-audio",
   "crates/oxideterm-gpui-cloud-sync",
+  "crates/oxideterm-gpui-connections",
+  "crates/oxideterm-gpui-forwards",
+  "crates/oxideterm-gpui-host-tools",
+  "crates/oxideterm-gpui-onboarding",
+  "crates/oxideterm-gpui-quick-commands",
+  "crates/oxideterm-gpui-file-manager",
+  "crates/oxideterm-gpui-sftp",
   "crates/oxideterm-gpui-remote-desktop",
   "crates/oxideterm-gpui-platform",
   "crates/oxideterm-gpui-settings-view",
   "crates/oxideterm-gpui-terminal",
+  "crates/oxideterm-gpui-terminal-view",
   "crates/oxideterm-gpui-ui",
+  "crates/oxideterm-gpui-shell",
+  "crates/oxideterm-gpui-web",
   "crates/oxideterm-environment",
+  "crates/oxideterm-local-command",
   "crates/oxideterm-plugin-host-api",
   "crates/oxideterm-plugin-manifest",
   "crates/oxideterm-plugin-protocol",
@@ -33,6 +45,7 @@ members = [
   "crates/oxideterm-skills",
   "crates/oxideterm-acp-host-tools",
   "crates/oxideterm-public-mcp",
+  "crates/oxideterm-public-mcp-host",
   "crates/oxideterm-editor-core",
   "crates/oxideterm-editor-syntax",
   "crates/oxideterm-gpui-editor",
@@ -58,6 +71,7 @@ members = [
   "crates/oxideterm-modem-transfer",
   "crates/oxideterm-wsl-graphics",
   "crates/oxideterm-gpui-app",
+  "crates/oxideterm-gpui-audit",
   "crates/oxideterm-render-policy",
   "crates/oxideterm-remote-desktop",
   "crates/oxideterm-settings",
@@ -69,6 +83,7 @@ members = [
   "crates/oxideterm-ssh",
   "crates/oxideterm-security-key",
   "crates/oxideterm-terminal",
+  "crates/oxideterm-terminal-emulator",
   "crates/oxideterm-terminal-recording",
   "crates/oxideterm-terminal-triggers",
   "crates/oxideterm-terminal-encoding",
@@ -83,25 +98,31 @@ members = [
   "crates/oxideterm-x11-forwarding",
   "crates/alacritty-terminal",
   "crates/vte",
-  "crates/gpui-ce/gpui",
-  "crates/gpui-ce/gpui_apple",
-  "crates/gpui-ce/gpui_linux",
-  "crates/gpui-ce/gpui_macos",
-  "crates/gpui-ce/gpui_wgpu",
-  "crates/gpui-ce/gpui_windows",
+  "crates/gpui-pre/gpui",
+  "crates/gpui-pre/gpui_apple",
+  "crates/gpui-pre/gpui_linux",
+  "crates/gpui-pre/gpui_macos",
+  "crates/gpui-pre/gpui_web",
+  "crates/gpui-pre/gpui_wgpu",
+  "crates/gpui-pre/gpui_windows",
+  "crates/gpui-pre/xim-ctext",
+  "crates/gpui-pre/zed-xim",
   "crates/russh-sftp",
 ]
 default-members = ["crates/oxideterm-gpui-app"]
 resolver = "2"
 
 [patch.crates-io]
+xim-ctext = { path = "crates/gpui-pre/xim-ctext" }
+zed-xim = { path = "crates/gpui-pre/zed-xim" }
 alacritty_terminal = { path = "crates/alacritty-terminal" }
-gpui-pre = { path = "crates/gpui-ce/gpui" }
-gpui-pre-apple = { path = "crates/gpui-ce/gpui_apple" }
-gpui-pre-macos = { path = "crates/gpui-ce/gpui_macos" }
-gpui-pre-windows = { path = "crates/gpui-ce/gpui_windows" }
-gpui-pre-linux = { path = "crates/gpui-ce/gpui_linux" }
-gpui-pre-wgpu = { path = "crates/gpui-ce/gpui_wgpu" }
+gpui-pre = { path = "crates/gpui-pre/gpui" }
+gpui-pre-apple = { path = "crates/gpui-pre/gpui_apple" }
+gpui-pre-macos = { path = "crates/gpui-pre/gpui_macos" }
+gpui-pre-windows = { path = "crates/gpui-pre/gpui_windows" }
+gpui-pre-linux = { path = "crates/gpui-pre/gpui_linux" }
+gpui-pre-web = { path = "crates/gpui-pre/gpui_web" }
+gpui-pre-wgpu = { path = "crates/gpui-pre/gpui_wgpu" }
 # Keep the SSH protocol fork independent from application lint and test targets.
 russh = { git = "https://github.com/AnalyseDeCircuit/russh", rev = "630bc79d7d759d11354855a7dd5b3e663d14c3ab" }
 russh-sftp = { path = "crates/russh-sftp" }
@@ -111,7 +132,7 @@ vte = { path = "crates/vte" }
 edition = "2024"
 license = "GPL-3.0-only"
 publish = false
-version = "2.3.2"
+version = "2.4.2"
 
 [workspace.dependencies]
 accesskit = { version = "0.24.0", features = ["enumn"] }
@@ -163,9 +184,10 @@ futures-util = "0.3"
 futures = "0.3"
 futures-concurrency = "7.7.1"
 fs2 = "0.4"
-flate2 = { version = "1.1.9", default-features = false, features = ["rust_backend"] }
-gpui = { package = "gpui-pre", version = "=0.3.7" }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.7", features = ["font-kit", "wayland", "x11"] }
+flate2 = { version = "1.1.9", default-features = false, features = ["zlib-rs"] }
+foldhash = "0.2"
+gpui = { package = "gpui-pre", version = "=0.3.12" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["font-kit", "wayland", "x11"] }
 hdrhistogram = "7"
 heapless = "0.9.2"
 heck = "0.5"
@@ -214,7 +236,7 @@ rand10 = { package = "rand", version = "0.10" }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots", "socks", "stream", "system-proxy"] }
 rmcp = { version = "3.1.2", default-features = false, features = ["server", "transport-streamable-http-server"] }
 rmp-serde = "1"
-russh = "=0.65.0"
+russh = { version = "=0.65.0", features = ["des"] }
 scap = { version = "0.0.8-zed", package = "zed-scap", default-features = false }
 schemars = { version = "1.0", features = ["indexmap2"] }
 semver = { version = "1.0", features = ["serde"] }
@@ -233,6 +255,7 @@ stacksafe = "1.0"
 strum = { version = "0.27.2", features = ["derive"] }
 subtle = "2.5"
 syn = { version = "2.0.101", features = ["full", "extra-traits", "visit-mut"] }
+sys-locale = "0.3"
 sysinfo = { version = "0.33", default-features = false, features = ["disk", "system"] }
 thiserror = "2.0"
 libgssapi = "0.11"
@@ -331,7 +354,7 @@ windows = { version = "0.61", features = [
 ] }
 windows-core = "0.61"
 web-time = "1.1.0"
-wgpu = "29.0.3"
+wgpu = "30.0.1"
 whoami = "1.6"
 zeroize = { version = "1.8", features = ["serde"] }
 zip = { version = "2.0", default-features = false, features = ["deflate", "time"] }
@@ -355,16 +378,16 @@ nonminimal_bool = "allow"
 
 [profile.release]
 lto = "thin"
-codegen-units = 1
 strip = true
-panic = "abort"
+# Preserve unwinding so catch_unwind isolation in SSH/BLE/plugin workers and Tokio tasks remains active.
+panic = "unwind"
 opt-level = 3
 
 [profile.dev]
 opt-level = 0
-debug = "line-tables-only"
+# Omit dev/test DWARF debug info to cut incremental artifact size and SSD write amplification.
+debug = 0
 incremental = true
-split-debuginfo = "unpacked"
 
 # The refreshed GPUI traverses larger interaction and layout trees. Keep the default development
 # build debuggable while avoiding multi-hundred-millisecond frames in the native GUI.
@@ -395,4 +418,18 @@ opt-level = 2
 opt-level = 2
 
 [profile.dev.package.weezl]
+opt-level = 2
+
+# Terminal parsing, grid state, and regex engines run in the hot path on every output chunk
+# and rarely change; optimize them once so dev builds stay responsive without extra churn.
+[profile.dev.package.vte]
+opt-level = 2
+
+[profile.dev.package.alacritty_terminal]
+opt-level = 2
+
+[profile.dev.package.regex]
+opt-level = 2
+
+[profile.dev.package.regex-automata]
 opt-level = 2

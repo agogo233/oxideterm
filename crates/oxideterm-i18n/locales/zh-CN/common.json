@@ -95,7 +95,6 @@
   "layout": {
     "empty": {
       "title": "OxideTerm",
-      "subtitle": "连接、终端与远程运维，一处完成",
       "new_connection": "新建连接",
       "new_connection_hint": "创建并保存新的远程连接",
       "new_local_terminal": "本地终端",
@@ -1344,9 +1343,28 @@
     "knowledge_base": "知识库与记忆",
     "knowledge_base_desc": "索引 Markdown 或文本集合，用于语义检索、嵌入向量和 OxideSens 上下文。",
     "external_import": "外部连接导入",
-    "external_import_desc": "从 SSH 配置和支持的第三方终端管理器导入主机，带预览和冲突处理。"
+    "external_import_desc": "从 SSH 配置和支持的第三方终端管理器导入主机，带预览和冲突处理。",
+    "step_overview": "产品介绍",
+    "step_disclaimer": "使用须知",
+    "badge_open_source": "免费开源 · GPL-3.0",
+    "badge_pure_rust": "纯 Rust 原生开发",
+    "badge_no_webview": "无 WebView · GPUI 渲染",
+    "overview_intro": "基于纯 Rust 与 GPUI 打造的免费开源原生工作台，无 Electron 与 WebView 负担。在一个窗口内统一管理远程终端、文件传输、隧道、主机监控与 AI 助手。",
+    "cat_connections": "连接与多协议",
+    "cat_files_dev": "文件与远程开发",
+    "cat_ops_ai": "主机运维与 AI",
+    "cat_security_ext": "安全、同步与原生扩展"
+  },
+  "connection": {
+    "pre_connect": {
+      "too_long": "连接前命令过长（最多 {limit} 字节）",
+      "spawn_failed": "无法启动连接前命令",
+      "timeout": "连接前命令在 {seconds} 秒后超时",
+      "exit_code": "连接前命令失败，退出码 {code}"
+    }
   },
   "zen_mode": {
+    "exit": "退出禅模式",
     "hint": "禅模式 — 按 {{shortcut}} 退出",
     "hint_unbound": "禅模式 — 可在命令面板中退出"
   },
@@ -1357,12 +1375,15 @@
     "workspace": "工作区",
     "merge_into_horizontal": "并入“{{title}}”（左右分屏）",
     "merge_into_vertical": "并入“{{title}}”（上下分屏）",
+    "merge_side_by_side_into": "左右分屏并入",
+    "merge_stacked_into": "上下分屏并入",
     "move_pane_to_tab": "移至新标签",
     "move_pane_to_window": "移至新窗口",
     "offline": "离线",
     "cancel_reconnect": "取消重连",
     "reconnect": "重新连接",
     "rename_tab": "重命名标签页",
+    "edit_connection": "编辑连接",
     "rename_tab_description": "输入一个名称，以便识别此终端标签页。",
     "rename_tab_placeholder": "标签页名称",
     "rename_tab_action": "重命名",
@@ -1373,6 +1394,7 @@
     "copy_title": "复制标题",
     "detach_to_window": "移到新窗口",
     "return_to_main_window": "移回主窗口",
+    "switch_to_sidebar": "在侧边栏中显示",
     "split_into_active_horizontal": "并入当前标签页（左右分屏）",
     "split_into_active_vertical": "并入当前标签页（上下分屏）",
     "detached_tab_closed": "此标签页已关闭。",

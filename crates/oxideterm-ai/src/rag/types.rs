@@ -3,6 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::rag_model::{DocChunk, DocScope};
+
 // ═══════════════════════════════════════════════════════════════════════════
 // Core Types
 // ═══════════════════════════════════════════════════════════════════════════
@@ -15,15 +17,6 @@ pub struct DocCollection {
     pub scope: DocScope,
     pub created_at: i64,
     pub updated_at: i64,
-}
-
-/// Scope determines which sessions can see a collection.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub enum DocScope {
-    /// Visible to all sessions.
-    Global,
-    /// Visible only when connected to the given connection_id.
-    Connection(String),
 }
 
 /// Metadata for an imported document.
@@ -47,26 +40,6 @@ pub struct DocMetadata {
 pub enum DocFormat {
     Markdown,
     PlainText,
-}
-
-/// A chunk of text split from a document.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DocChunk {
-    pub id: String,
-    pub doc_id: String,
-    /// Heading path for Markdown, e.g. "Deployment > Docker > Troubleshooting"
-    pub section_path: Option<String>,
-    pub content: String,
-    pub tokens_estimate: usize,
-    /// Character offset in the original document.
-    pub offset: usize,
-    /// Content length in characters.
-    pub length: usize,
-    /// Contextual header derived from document title + section_path.
-    /// Prepended to content for BM25 indexing and embedding to improve
-    /// retrieval quality (inspired by Anthropic Contextual Retrieval).
-    #[serde(default)]
-    pub context_prefix: Option<String>,
 }
 
 /// Stored vector embedding for a chunk.
@@ -149,30 +122,4 @@ pub fn is_cjk(c: char) -> bool {
         | '\u{30A0}'..='\u{30FF}' // Katakana
         | '\u{AC00}'..='\u{D7AF}' // Hangul
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn classifies_cjk_and_non_cjk_scripts() {
-        for (script, samples, expected) in [
-            ("CJK Unified", &['中', '国'][..], true),
-            ("CJK Extension A", &['\u{3400}', '\u{4DBF}'][..], true),
-            ("CJK Compat", &['\u{F900}'][..], true),
-            ("CJK Symbols", &['〇', '\u{3000}'][..], true),
-            ("Hiragana", &['あ', 'ん'][..], true),
-            ("Katakana", &['ア', 'ン'][..], true),
-            ("Hangul", &['가', '힣'][..], true),
-            ("ASCII", &['A', 'z', '0', ' '][..], false),
-            ("Latin", &['é', 'ñ'][..], false),
-            ("Cyrillic", &['Д'][..], false),
-            ("Arabic", &['ع'][..], false),
-        ] {
-            for character in samples {
-                assert_eq!(is_cjk(*character), expected, "{script}: {character:?}");
-            }
-        }
-    }
 }

@@ -103,8 +103,10 @@ pub enum SettingsSelect {
     SshLatencyInterval,
     TerminalBackspaceSequence,
     TerminalDeleteSequence,
+    TerminalRightClickAction,
     TerminalSessionLogFileMode,
     TerminalCursorStyle,
+    TerminalBellStyle,
     RemoteShellIntegrationMode,
     XmodemBlockSize,
     TerminalTriggerMatchMode,
@@ -121,6 +123,7 @@ pub enum SettingsSelect {
     LocalPrivilegeResponseMode,
     LocalPrivilegeTotpCredential,
     ConnectionIdleTimeout,
+    ClosedSessionRetention,
     ReconnectMaxAttempts,
     ReconnectBaseDelay,
     ReconnectMaxDelay,
@@ -193,6 +196,7 @@ pub enum SettingsInput {
     TerminalFontWeight,
     TerminalScrollback,
     CommandHistoryRetention,
+    TerminalCharacterSpacing,
     TerminalLineHeight,
     TerminalPaddingHorizontal,
     TerminalPaddingVertical,
@@ -350,6 +354,7 @@ pub enum SettingsSlider {
     AppearanceWindowOpacity,
     AppearanceBackgroundOpacity,
     AppearanceBackgroundBlur,
+    BackgroundSurfaceOpacity,
     BackgroundReadability,
     BackgroundEffectStrength,
     BackgroundEffectSheen,
@@ -369,9 +374,9 @@ impl TerminalSettingsPage {
             Self::Display,
             Self::Input,
             Self::Local,
+            Self::Transfer,
             Self::CommandBar,
             Self::Awareness,
-            Self::Transfer,
             Self::Logging,
             Self::Highlight,
         ]
@@ -447,14 +452,14 @@ impl SettingsTab {
         &[
             Self::General,
             Self::Appearance,
-            Self::Keybindings,
-            Self::Terminal,
             Self::Portable,
+            Self::Terminal,
+            Self::Ide,
+            Self::Keybindings,
             Self::Connections,
-            Self::Network,
             Self::Sftp,
             Self::Privilege,
-            Self::Ide,
+            Self::Network,
             Self::Ai,
             Self::Knowledge,
             Self::Help,
@@ -484,18 +489,18 @@ impl SettingsTab {
     }
 
     pub fn groups() -> &'static [&'static [Self]] {
-        // Keep navigation groups aligned with user tasks: application preferences,
-        // runtime behavior, remote access, productivity, then support.
+        // Group settings by domain and task frequency: application basics,
+        // workspace & terminal, remote access & network, AI & knowledge, support.
         &[
-            &[Self::General, Self::Appearance, Self::Keybindings],
-            &[Self::Terminal, Self::Portable],
+            &[Self::General, Self::Appearance, Self::Portable],
+            &[Self::Terminal, Self::Ide, Self::Keybindings],
             &[
                 Self::Connections,
-                Self::Network,
                 Self::Sftp,
                 Self::Privilege,
+                Self::Network,
             ],
-            &[Self::Ide, Self::Ai, Self::Knowledge],
+            &[Self::Ai, Self::Knowledge],
             &[Self::Help],
         ]
     }
@@ -630,6 +635,7 @@ impl SettingsInput {
             Self::TerminalFontWeight => 21,
             Self::TerminalScrollback => 33_000,
             Self::CommandHistoryRetention => 33_010,
+            Self::TerminalCharacterSpacing => 25,
             Self::TerminalLineHeight => 2,
             Self::TerminalPaddingHorizontal => 22,
             Self::TerminalPaddingVertical => 23,

@@ -1,223 +1,65 @@
 use super::*;
-use gpui::{TextRun, font};
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum TabStripItemKind {
-    Live,
-    Returning,
-    Exiting(usize),
-}
-
-pub(super) struct TabStripItem {
-    pub tab_id: TabId,
-    pub width: f32,
-    pub kind: TabStripItemKind,
-}
-
-pub(super) struct TabStripLayout {
-    pub items: Vec<TabStripItem>,
-    leading: f32,
-}
-
-impl TabStripLayout {
-    pub fn return_index(&self) -> Option<usize> {
-        let mut index = 0;
-        for item in &self.items {
-            match item.kind {
-                TabStripItemKind::Returning => return Some(index),
-                TabStripItemKind::Live => index += 1,
-                TabStripItemKind::Exiting(_) => {}
-            }
-        }
-        None
-    }
-
-    pub fn bounds(&self, tab_id: TabId) -> Option<std::ops::Range<f32>> {
-        let mut left = self.leading;
-        for item in &self.items {
-            if item.tab_id == tab_id {
-                return Some(left..left + item.width);
-            }
-            left += item.width;
-        }
-        None
-    }
-
-    pub fn content_width(&self) -> f32 {
-        self.leading + self.items.iter().map(|item| item.width).sum::<f32>()
-    }
-
-    pub fn live_widths(&self) -> Vec<f32> {
-        self.items
-            .iter()
-            .filter(|item| item.kind == TabStripItemKind::Live)
-            .map(|item| item.width)
-            .collect()
-    }
-
-    pub fn insertion_index(&self, pointer_x: f32) -> usize {
-        let mut left = self.leading;
-        let mut index = 0;
-        for item in &self.items {
-            if item.kind == TabStripItemKind::Live {
-                if pointer_x < left + item.width / 2.0 {
-                    return index;
-                }
-                index += 1;
-            }
-            left += item.width;
-        }
-        index
-    }
-
-    pub fn insertion_at_pointer(&self, client_x: f32, viewport: &ScrollHandle) -> usize {
-        self.insertion_index(client_x - f32::from(viewport.bounds().left() + viewport.offset().x))
-    }
-}
+use oxideterm_gpui_shell::tabs::geometry::{TabStripLayout, TabStripState};
 
 impl WorkspaceApp {
     pub(super) fn tab_strip_layout(&self, window: &Window, cx: &App) -> TabStripLayout {
-        let mut layout = TabStripLayout {
-            items: self
-                .main_tabs(cx)
-                .map(|(_, tab)| TabStripItem {
-                    tab_id: tab.id,
-                    width: self.tab_natural_width(tab, window, cx),
-                    kind: TabStripItemKind::Live,
-                })
-                .collect(),
-            leading: self.tokens.metrics.tabbar_leading_offset,
-        };
-        let returning = self.detached_tab_return_drag.filter(|drag| {
-            drag.active
-                && self.main_window_tabbar_drop_bounds.is_some_and(|bounds| {
-                    bounds.contains(&gpui::point(
-                        px(drag.current_screen_x),
-                        px(drag.current_screen_y),
-                    ))
-                })
-        });
-        if let Some(tab) = returning.and_then(|drag| self.tab_by_id(drag.tab_id, cx)) {
-            layout.items.push(TabStripItem {
-                tab_id: tab.id,
-                width: self.tab_natural_width(tab, window, cx),
-                kind: TabStripItemKind::Returning,
-            });
-        }
-        let mut exits = self
-            .main_window_tabs
-            .exiting_tabs
-            .iter()
-            .enumerate()
-            .map(|(index, tab)| {
-                let width = if self.tokens.motion.spatial_enabled {
-                    tab.width * tab.exit_visibility(&self.tokens)
-                } else {
-                    tab.width
-                };
-                (index, tab, width)
-            })
-            .collect::<Vec<_>>();
-        exits.sort_by_key(|(_, tab, _)| tab.visual_index);
-        for (index, exiting, width) in exits {
-            layout.items.insert(
-                exiting.visual_index.min(layout.items.len()),
-                TabStripItem {
-                    tab_id: exiting.tab_id,
-                    width,
-                    kind: TabStripItemKind::Exiting(index),
-                },
-            );
-        }
-        if let Some(drag) = returning
-            && let Some(index) = layout
-                .items
-                .iter()
-                .position(|item| item.kind == TabStripItemKind::Returning)
-        {
-            let item = layout.items.remove(index);
-            let bounds = self.main_window_tabbar_drop_bounds.unwrap();
-            let x = drag.current_screen_x
-                - f32::from(bounds.origin.x)
-                - f32::from(self.main_window_tabs.scroll_handle.offset().x);
-            let target = layout.insertion_index(x);
-            let slot = layout
-                .items
-                .iter()
-                .enumerate()
-                .filter(|(_, item)| item.kind == TabStripItemKind::Live)
-                .nth(target)
-                .map_or(layout.items.len(), |(index, _)| index);
-            layout.items.insert(slot, item);
-        }
-        layout
+        self.measure_tab_strip(&self.main_window_tabs.read(cx).state, window, cx)
     }
-
-    fn tab_natural_width(&self, tab: &Tab, window: &Window, cx: &App) -> f32 {
-        let metrics = self.tokens.metrics;
-        let title = self.tab_display_title(tab);
-        let controls = self
-            .reconnect_node_id_for_tab(tab, cx)
-            .and_then(|node| {
-                self.workspace_runtime
-                    .read(cx)
-                    .reconnect_active_progress(&node)
-            })
-            .map_or(metrics.tab_close_button_size, |job| {
-                self.tab_reconnect_controls_width(&job, window)
-            });
-        (self.tab_text_width(&title, metrics.tab_font_size, window)
-            + metrics.tab_padding_x * 2.0
-            + metrics.tab_icon_size
-            + metrics.tab_gap * 2.0
-            + controls
-            + 1.0)
-            .ceil()
-    }
-
-    pub(in crate::workspace) fn tab_text_width(
+    pub(super) fn measure_tab_strip(
         &self,
-        text: &str,
-        size: f32,
+        state: &TabStripState,
         window: &Window,
-    ) -> f32 {
-        let text = SharedString::from(text.to_string());
-        let run = TextRun {
-            len: text.len(),
-            font: font(settings_ui_font_family(
-                &self.settings_store.settings().appearance.ui_font_family,
-            )),
-            color: rgb(self.tokens.ui.text).into(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-            letter_spacing: None,
+        cx: &App,
+    ) -> TabStripLayout {
+        let width = |tab: &Tab| {
+            let metrics = self.tokens.metrics;
+            let font =
+                settings_ui_font_family(&self.settings_store.settings().appearance.ui_font_family);
+            let controls = self
+                .reconnect_node_id_for_tab(tab, cx)
+                .and_then(|node| {
+                    self.workspace_runtime
+                        .read(cx)
+                        .reconnect_active_progress(&node)
+                })
+                .map_or(metrics.tab_close_button_size, |job| {
+                    self.tab_reconnect_controls_width(state, &job, window)
+                });
+            state.natural_width(
+                &self.tab_display_title(tab),
+                controls,
+                font,
+                &self.tokens,
+                window,
+            )
         };
-        // Use the same shaper and font as the label, including fallback glyphs.
-        f32::from(
-            window
-                .text_system()
-                .shape_line(text, px(size), &[run], None)
-                .width,
+        let returning = self
+            .detached_tab_return_drag
+            .filter(|drag| drag.active)
+            .and_then(|drag| {
+                let bounds = self.main_window_tabbar_drop_bounds?;
+                if !bounds.contains(&gpui::point(
+                    px(drag.current_screen_x),
+                    px(drag.current_screen_y),
+                )) {
+                    return None;
+                }
+                let tab = self.tab_by_id(drag.tab_id, cx)?;
+                Some((
+                    tab.id,
+                    width(tab),
+                    drag.current_screen_x
+                        - f32::from(bounds.left() + state.scroll_handle.offset().x),
+                ))
+            });
+        state.layout(
+            self.main_tabs(cx).map(|(_, tab)| (tab.id, width(tab))),
+            returning,
+            &self.tokens,
+            cx.background_executor().now(),
         )
     }
 }
-
-impl ExitingTabVisual {
-    pub(super) fn exit_visibility(&self, tokens: &oxideterm_theme::ThemeTokens) -> f32 {
-        let duration = oxideterm_gpui_ui::motion::duration(
-            tokens,
-            oxideterm_gpui_ui::motion::MotionDuration::Control,
-        );
-        if duration.is_zero() {
-            return 0.0;
-        }
-        1.0 - oxideterm_gpui_ui::motion::ease_in_out_cubic(
-            self.started_at.elapsed().as_secs_f32() / duration.as_secs_f32(),
-        )
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -300,7 +142,9 @@ mod tests {
         let viewport = cx.debug_bounds("workspace-tab-scroll-viewport").unwrap();
         let modifiers = gpui::Modifiers::default();
         let offset = |cx: &gpui::VisualTestContext| {
-            workspace.read_with(cx, |w, _| w.main_window_tabs.scroll_handle.offset().x)
+            workspace.read_with(cx, |w, cx| {
+                w.main_window_tabs.read(cx).state.scroll_handle.offset().x
+            })
         };
         let hold = |cx: &mut gpui::VisualTestContext, frames| {
             // No fresh pointer events. Service only frames requested by the window.
@@ -368,6 +212,56 @@ mod tests {
                 assert_eq!(actual, expected);
             });
         }
+    }
+
+    #[gpui::test]
+    fn reduced_motion_releases_tab_width_at_the_end_of_the_fade(cx: &mut gpui::TestAppContext) {
+        let Some((workspace, cx)) = tab_strip_fixture(cx) else {
+            return;
+        };
+        cx.simulate_resize(gpui::size(px(900.0), px(700.0)));
+        workspace.update(cx, |workspace, cx| {
+            workspace
+                .tokens
+                .apply_motion(oxideterm_theme::UiMotionProfile::Reduced);
+            workspace.tab_host.update(cx, |host, _| {
+                host.insert_and_select_main_tab(Tab {
+                    id: TabId(102),
+                    kind: TabKind::SessionManager,
+                    title: "Adjacent tab".into(),
+                    title_source: TabTitleSource::Static,
+                    root_pane: None,
+                    active_pane_id: None,
+                });
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let closing = cx.debug_bounds("workspace-tab-101").unwrap();
+        let adjacent = cx.debug_bounds("workspace-tab-102").unwrap();
+        cx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.close_tab_by_id(TabId(101), window, cx);
+            });
+        });
+        while cx.executor().tick() {}
+        // The Reduced control tier fades out in 78 ms without shrinking.
+        cx.executor().advance_clock(Duration::from_millis(77));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let exiting = cx.debug_bounds("workspace-tab-exit-101").unwrap();
+        assert_eq!(exiting.size.width, closing.size.width);
+        assert_eq!(
+            cx.debug_bounds("workspace-tab-102").unwrap().left(),
+            adjacent.left()
+        );
+
+        cx.executor().advance_clock(Duration::from_millis(1));
+        while cx.executor().tick() {}
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("workspace-tab-exit-101").is_none());
+        assert_eq!(
+            cx.debug_bounds("workspace-tab-102").unwrap().left(),
+            closing.left()
+        );
     }
 
     #[gpui::test]
@@ -445,18 +339,14 @@ mod tests {
                 let index = workspace.tab_index_by_id(TabId(103), cx).unwrap();
                 let exit = workspace.tab_exit_visual(index, window, cx).unwrap();
                 assert!((exit.width - f32::from(closing.size.width)).abs() < 1.0);
-                workspace.tokens.motion.enabled = true;
-                workspace.tokens.motion.spatial_enabled = true;
+                workspace
+                    .tokens
+                    .apply_motion(oxideterm_theme::UiMotionProfile::Normal);
                 workspace.close_tab_by_id(TabId(103), window, cx);
-                let duration = oxideterm_gpui_ui::motion::duration(
-                    &workspace.tokens,
-                    oxideterm_gpui_ui::motion::MotionDuration::Control,
-                );
-                workspace.main_window_tabs.exiting_tabs[0].started_at =
-                    Instant::now() - duration / 2;
             });
-            window.draw(cx).clear(cx);
         });
+        cx.executor().advance_clock(Duration::from_millis(65));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
         let exit = cx.debug_bounds("workspace-tab-exit-103").unwrap();
         let before = cx.debug_bounds("workspace-tab-102").unwrap();
         let after = cx.debug_bounds("workspace-tab-101").unwrap();
@@ -467,11 +357,6 @@ mod tests {
         assert_eq!(after.size.width, single.size.width);
         cx.update(|window, cx| {
             workspace.update(cx, |workspace, cx| {
-                let duration = oxideterm_gpui_ui::motion::duration(
-                    &workspace.tokens,
-                    oxideterm_gpui_ui::motion::MotionDuration::Control,
-                );
-                workspace.main_window_tabs.exiting_tabs[0].started_at = Instant::now() - duration;
                 workspace.tokens.motion.enabled = false;
                 workspace.tab_host.update(cx, |host, _| {
                     host.insert_and_select_main_tab(Tab {
@@ -502,9 +387,16 @@ mod tests {
             let text = workspace.tab_display_title(workspace.tab_by_id(TabId(104), cx).unwrap());
             assert!(
                 f32::from(title.size.width)
-                    >= workspace.tab_text_width(
+                    >= workspace.main_window_tabs.read(cx).state.text_width(
                         &text,
                         workspace.tokens.metrics.tab_font_size,
+                        settings_ui_font_family(
+                            &workspace
+                                .settings_store
+                                .settings()
+                                .appearance
+                                .ui_font_family
+                        ),
                         window
                     )
             );

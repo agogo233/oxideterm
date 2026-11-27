@@ -9,7 +9,7 @@ pub struct TerminalSession {
 impl Drop for TerminalSession {
     fn drop(&mut self) {
         if let Some(control) = &self.kitty_file_transmission {
-            control.revoke();
+            control.close_session();
         }
     }
 }
@@ -18,6 +18,9 @@ impl Drop for TerminalSession {
 pub struct TelnetSessionConfig {
     pub host: String,
     pub port: u16,
+    /// Local gate that must succeed before the Telnet dial starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_connect_command: Option<String>,
     #[serde(default)]
     pub line_endings: TelnetLineEndings,
 }
@@ -203,6 +206,7 @@ impl TerminalSession {
             graphics_options,
             TerminalEncoding::Utf8,
             1000,
+            TerminalPalette::default(),
         )
     }
 
@@ -213,6 +217,7 @@ impl TerminalSession {
         graphics_options: GraphicsOptions,
         encoding: TerminalEncoding,
         scrollback_lines: usize,
+        initial_palette: TerminalPalette,
     ) -> Self {
         let kitty_file_transmission = Some(graphics_options.kitty_file_transmission.clone());
         let audit = config.audit_context().map(|context| context.consumer());
@@ -226,6 +231,7 @@ impl TerminalSession {
                 graphics_options,
                 encoding,
                 scrollback_lines,
+                initial_palette,
             )),
             kitty_file_transmission,
         }
@@ -505,7 +511,7 @@ impl TerminalSession {
         &mut self,
         rules: Option<Arc<oxideterm_terminal_triggers::CompiledTriggerSet>>,
     ) {
-        self.backend.set_trigger_rules(rules);
+        self.backend.set_trigger_rules(rules.filter(|rules| rules.has_output_triggers()));
     }
 
     pub fn serial_runtime_options(&self) -> Option<SerialRuntimeOptions> {
@@ -705,6 +711,10 @@ impl TerminalSession {
         self.backend.launch_shell()
     }
 
+    pub fn take_local_history_file(&mut self) -> Option<crate::LocalShellHistoryFile> {
+        self.backend.take_local_history_file()
+    }
+
     pub fn process_info_probe(&self) -> Option<TerminalProcessProbe> {
         self.backend.process_info_probe()
     }
@@ -791,6 +801,18 @@ impl TerminalSession {
         self.backend.scroll_lines(delta);
     }
 
+    /// Queue UI geometry without requiring a synchronous local-history reflow.
+    pub fn request_resize(
+        &mut self,
+        cols: usize,
+        rows: usize,
+        cell_width: u16,
+        cell_height: u16,
+    ) -> Result<()> {
+        self.backend
+            .request_resize(TerminalResize::new(cols, rows, cell_width, cell_height))
+    }
+
     pub fn scroll_lines_snapshot_incremental(
         &mut self,
         delta: i32,
@@ -840,6 +862,17 @@ impl TerminalSession {
         self.backend.clear_buffer();
     }
 
+    pub fn history_capture(
+        &self,
+        alternate: bool,
+        screen: bool,
+        previous: Option<&crate::TerminalHistoryStamp>,
+        byte_limit: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<crate::TerminalHistoryCapture, crate::TerminalHistoryError> {
+        self.backend
+            .history_capture(alternate, screen, previous, byte_limit, cancelled)
+    }
     pub fn buffer_text(&self) -> String {
         self.backend.buffer_text()
     }
@@ -876,14 +909,15 @@ impl TerminalSession {
         &self,
         display_offset: usize,
         rows: usize,
+        previous: Option<&TerminalSnapshot>,
     ) -> TerminalSnapshot {
         self.backend
-            .snapshot_with_display_offset(display_offset, rows)
+            .snapshot_with_display_offset(display_offset, rows, previous)
     }
 
     pub fn shutdown(&mut self) {
         if let Some(control) = &self.kitty_file_transmission {
-            control.revoke();
+            control.close_session();
         }
         self.backend.shutdown();
     }

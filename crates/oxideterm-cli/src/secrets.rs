@@ -545,8 +545,10 @@ fn write_connection_secret(
         }
     };
     let post_connect_command = connection.post_connect_command().map(ToOwned::to_owned);
+    let pre_connect_command = connection.options.pre_connect_command.clone();
     store
         .upsert(SaveConnectionRequest {
+            pre_connect_command,
             totp_credential_id: None,
             id: Some(connection.id),
             name: connection.name,
@@ -564,6 +566,8 @@ fn write_connection_secret(
             icon: connection.icon,
             tags: connection.tags,
             connect_timeout_seconds: connection.options.effective_connect_timeout_seconds(),
+            keep_alive_interval_seconds: connection.options.effective_keep_alive_interval_seconds(),
+            keep_alive_count_max: connection.options.effective_keep_alive_count_max(),
             agent_forwarding: connection.options.agent_forwarding,
             identity_agent: connection.options.identity_agent,
             agent_forwarding_socket: connection.options.agent_forwarding_socket,

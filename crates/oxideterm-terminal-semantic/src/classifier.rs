@@ -6,7 +6,7 @@ use crate::syntax;
 use crate::{
     CompiledSemanticScheme, SemanticClass, SemanticLineRole, SemanticScheme, SemanticShellDialect,
     SemanticSpan, command::ParsedCommand, compiler, container, filesystem, git, network,
-    permissions, ps, resources, scheme, systemd, test_runner,
+    permissions, ps, resources, scheme, structured, systemd, test_runner,
 };
 
 // Severity metadata belongs in the log envelope; bounding it prevents payload text from promotion.
@@ -286,6 +286,9 @@ pub fn classify_line_with_scheme(
     candidates.extend(container::line_candidates(text, role, |class| {
         semantic_scheme.includes(class)
     }));
+    candidates.extend(structured::line_candidates(text, role, |class| {
+        semantic_scheme.includes(class)
+    }));
     accept_candidates_with_structural_variants(&mut candidates, structural)
 }
 
@@ -316,7 +319,14 @@ pub fn classify_line_with_compiled_scheme_and_shell(
         class == SemanticClass::Keyword || semantic_scheme.contains_rule_class(class)
     }));
     candidates.extend(resources::line_candidates(text, role, |class| {
-        class == SemanticClass::Keyword || semantic_scheme.contains_rule_class(class)
+        // `Plain` is the marker class `resources` uses to pin text back to the
+        // default color. No scheme rule ever produces it, so `contains_rule_class`
+        // reports false and the candidate would be dropped. Allow it explicitly,
+        // otherwise the generic "number + unit" rule keeps tinting df's Size
+        // column.
+        class == SemanticClass::Keyword
+            || class == SemanticClass::Plain
+            || semantic_scheme.contains_rule_class(class)
     }));
     candidates.extend(network::line_candidates(text, role, |class| {
         class == SemanticClass::Keyword || semantic_scheme.contains_rule_class(class)
@@ -338,6 +348,12 @@ pub fn classify_line_with_compiled_scheme_and_shell(
     }));
     candidates.extend(container::line_candidates(text, role, |class| {
         semantic_scheme.contains_rule_class(class)
+    }));
+    candidates.extend(structured::line_candidates(text, role, |class| {
+        matches!(
+            class,
+            SemanticClass::Keyword | SemanticClass::Command | SemanticClass::Comment
+        ) || semantic_scheme.contains_rule_class(class)
     }));
     #[cfg(feature = "shell-syntax")]
     candidates.extend(syntax::shell_syntax_candidates(text, role, shell));
@@ -601,16 +617,22 @@ fn accept_candidates(candidates: &mut Vec<scheme::Candidate>) -> Vec<SemanticSpa
             .then_with(|| right.span.range.len().cmp(&left.span.range.len()))
     });
 
-    let mut accepted = Vec::new();
+    let mut accepted = std::collections::BTreeMap::<usize, SemanticSpan>::new();
     for candidate in candidates.drain(..) {
-        if accepted.iter().any(|existing: &SemanticSpan| {
-            candidate.span.range.start < existing.range.end
-                && candidate.span.range.end > existing.range.start
-        }) {
-            continue;
+        let range = &candidate.span.range;
+        // Accepted spans are disjoint. Neighbor checks keep long wrapped output
+        // from scanning every previously accepted token for each new candidate.
+        let overlaps_before = accepted
+            .range(..=range.start)
+            .next_back()
+            .is_some_and(|(_, existing)| existing.range.end > range.start);
+        let overlaps_after = accepted
+            .range(range.start..)
+            .next()
+            .is_some_and(|(&start, _)| start < range.end);
+        if !overlaps_before && !overlaps_after {
+            accepted.insert(range.start, candidate.span);
         }
-        accepted.push(candidate.span);
     }
-    accepted.sort_by_key(|span| span.range.start);
-    accepted
+    accepted.into_values().collect()
 }

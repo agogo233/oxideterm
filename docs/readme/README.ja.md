@@ -11,6 +11,7 @@ SSH · Mosh · Telnet · シリアル · RDP/VNC · SFTP · ポート転送 · �
 アカウント不要。サブスクリプションなし。テレメトリーなし。Electron 不使用。
 
 [![最新リリース](https://img.shields.io/github/v/release/AnalyseDeCircuit/oxideterm?label=release)](https://github.com/AnalyseDeCircuit/oxideterm/releases/latest)
+[![ダウンロード数](https://img.shields.io/github/downloads/AnalyseDeCircuit/oxideterm/total)](https://github.com/AnalyseDeCircuit/oxideterm/releases)
 [![対応プラットフォーム](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-blue)](#install)
 [![ライセンス](https://img.shields.io/badge/license-GPL--3.0-blue)](../../LICENSE)
 [![スター](https://img.shields.io/github/stars/AnalyseDeCircuit/oxideterm?style=social)](https://github.com/AnalyseDeCircuit/oxideterm/stargazers)
@@ -19,7 +20,8 @@ SSH · Mosh · Telnet · シリアル · RDP/VNC · SFTP · ポート転送 · �
 [**ドキュメント**](https://oxideterm.app) ·
 [**変更履歴**](../../.github/release-notes/stable-changelog.md) ·
 [**問題を報告**](https://github.com/AnalyseDeCircuit/oxideterm/issues) ·
-[**WeChat 交流グループ**](https://github.com/AnalyseDeCircuit/oxideterm/issues/752)
+[**WeChat 交流グループ**](https://github.com/AnalyseDeCircuit/oxideterm/issues/752) ·
+[**LINUX DO コミュニティ**](https://linux.do/)
 
 [English](../../README.md) | [简体中文](README.zh-Hans.md) | [繁體中文](README.zh-Hant.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Español](README.es.md) | [Italiano](README.it.md) | [Português](README.pt-BR.md) | [Tiếng Việt](README.vi.md)
 
@@ -57,17 +59,31 @@ Tauri（1.x）からネイティブ GPUI（2.0）への移行前後のアイド�
 
 ## スクリーンショット
 
+スクリーンショット内の接続先、待ち受けポート、ファイル、エディターの内容はデモ用です。
+
+### ホーム画面
+
+ホーム画面から、保存した接続を開き直したり、ローカルターミナルを開いたり、接続設定をインポートしたりできます。
+
+![保存した接続とクイックアクションが並ぶ OxideTerm のホーム画面](../../docs/screenshots/welcome.png)
+
 ### 混合ワークスペース
 
 SSH ターミナル、ローカルターミナル、Markdown ノート、SFTP を 1 つのタブに配置できます。ローカルと複数のサーバーのページを、最大 16 ペインで自由に組み合わせられます。
 
 ![SSH、ローカルターミナル、ノート、SFTP を組み合わせた 4 ペインのワークスペース](../../docs/screenshots/mixed-workspace.png)
 
+### セッション管理
+
+保存した接続をグループで整理し、SSH 設定や他のクライアントからインポートできます。
+
+![デモ用の接続をグループで表示するセッション管理画面](../../docs/screenshots/session-manager.png)
+
 ### ターミナル
 
 SSH セッションの画面です。サイドバーから同じサーバーの追加ターミナル、SFTP、IDE、ポート転送を開けます。
 
-![サイドバーにサーバーツールを表示した SSH ターミナル](../../docs/screenshots/terminal/SSHTERMINAL.png)
+![カラー出力と、サイドバーに接続操作を表示した SSH ターミナル](../../docs/screenshots/terminal/SSHTERMINAL.png)
 
 ### ファイル
 
@@ -85,14 +101,30 @@ SSH セッションの画面です。サイドバーから同じサーバーの�
 
 サーバーで待ち受け中のポートを一覧表示し、クリックで転送できます。Jupyter などにはクイック転送も使えます。
 
-![検出したサーバーポートを表示するポート転送画面](../../docs/screenshots/PORTFORWARD/PORTFORWARD.png)
+![クイック転送とサーバーの待ち受けポート一覧を表示するポート転送画面](../../docs/screenshots/PORTFORWARD/PORTFORWARD.png)
+
+### リモートデスクトップ
+
+ワークスペースのタブで RDP デスクトップを開けます。下部から表示サイズの調整や再接続ができます。
+
+![OxideTerm のワークスペースで開いた RDP デスクトップ](../../docs/screenshots/rdp-desktop.png)
+
+### プラグインマネージャー
+
+インストール済みのプラグインを管理し、マーケットプレイスを閲覧できます。
+
+![インストール済みプラグインの一覧とカテゴリーフィルター](../../docs/screenshots/plugin-manager.png)
+
+### クラウド同期
+
+自分のサーバーで行う暗号化同期の状態と履歴を確認できます。
+
+![デモ用のバージョン情報と最近のアクティビティを表示するクラウド同期画面](../../docs/screenshots/cloud-sync.png)
 
 <details>
-<summary><b>自然な言葉での依頼から OxideSens がターミナルを開く様子を見る</b></summary>
+<summary><b>Docker コンテナ内のファイルを編集する方法を見る</b></summary>
 
-<a href="../../docs/media/ai-terminal-demo.mp4">
-  <img src="../../docs/media/ai-terminal-demo.gif" alt="OxideSens が OxideTerm 内でターミナルを開く様子" width="720">
-</a>
+![OxideTerm で Docker コンテナ内のファイルを編集して保存する様子](../../docs/media/container-file-edit.gif)
 
 </details>
 
@@ -106,7 +138,7 @@ SSH セッションの画面です。サイドバーから同じサーバーの�
 
 - セッション管理：保存接続の検索、並べ替え、グループ化、インポート／エクスポート、入れ子のグループ、タグ、色、アイコン、メモ
 - `~/.ssh/config` から `Match` ブロック、`ProxyJump` チェーン、`RemoteCommand` を取り込み、取り込んだホストを最新に維持
-- SecureCRT、Xshell、Termius、MobaXterm、WindTerm、Electerm、FinalShell から保存前のプレビュー付きで取り込み
+- SecureCRT、Xshell、Termius、MobaXterm、WindTerm、Electerm、FinalShell、XTerminal（SSH）から保存前のプレビュー付きで取り込み
 - 全タブ、グローバルページ、ローカルターミナル、サーバー単位でタブを絞り込み；非表示のセッションも実行を継続
 - 1 タブに最大 16 ペイン；ターミナル、SFTP、IDE、転送、ノート、設定、リモートデスクトップを混在可能
 - セッションを切断せずタブを独立ウィンドウへ移動し、元に戻す
@@ -122,7 +154,7 @@ SSH セッションの画面です。サイドバーから同じサーバーの�
 - 正規表現、大文字小文字、複数行検索；検索状態はペインごとに保持
 - Bash、Zsh、Fish、Nushell、PowerShell のシェル統合：ディレクトリ、終了コード、コマンドマークを追跡し、アプリからリモートに導入
 - 完了したコマンド出力を折りたたみ、終了状態を保持
-- 複数行入力、履歴、パス候補、補完、クイックコマンドを備えたコマンドバー
+- 複数行入力、履歴、組み込み・カスタムのコマンド補完、クイックコマンドを備えたコマンドバー
 - あいまい検索による履歴候補と、再起動後も残る接続別履歴（任意）
 - マウスで現在のコマンドを編集できる自由入力モード
 - 複数行の貼り付けを送信前に編集；元に戻す操作とコードフェンスの除去に対応
@@ -285,14 +317,18 @@ Bash、Zsh、Fish、PowerShell、Elvish の補完に対応。全コマンドは 
 | OS | x64 | ARM64 |
 |---|---|---|
 | **macOS** | DMG（Intel） | DMG（Apple Silicon） |
-| **Windows** | インストーラー（`.exe`） | インストーラー（`.exe`） |
+| **Windows** | インストーラー（`.exe`）· ポータブル（`.zip`） | インストーラー（`.exe`）· ポータブル（`.zip`） |
 | **Linux** | AppImage · `.deb` · `.rpm` | AppImage · `.deb` · `.rpm` |
 
 リリースページにはポータブル版、署名、検証用 `sha256sums.txt` もあります。
 
 ### macOS
 
-Gatekeeper にブロックされた場合は、隔離属性を解除してください。
+```bash
+brew install --cask AnalyseDeCircuit/tap/oxideterm
+```
+
+DMG から手動でインストールし、Gatekeeper にブロックされた場合は、隔離属性を解除してください。
 
 ```bash
 xattr -cr /Applications/OxideTerm.app
@@ -300,7 +336,12 @@ xattr -cr /Applications/OxideTerm.app
 
 ### Windows
 
-SmartScreen の警告が表示された場合は、**詳細情報 → 実行**を選択してください。
+```powershell
+scoop bucket add extras
+scoop install oxideterm
+```
+
+`.exe` インストーラーを手動で実行して SmartScreen の警告が表示された場合は、**詳細情報 → 実行**を選択してください。
 
 ### Linux
 
@@ -313,6 +354,9 @@ sudo dpkg -i OxideTerm_*_linux_*.deb && sudo apt-get install -f
 
 # Fedora / RHEL-compatible
 sudo dnf install ./OxideTerm_*_linux_*.rpm
+
+# Arch Linux (AUR)
+yay -S oxideterm-bin
 
 # Nix; updates are managed by Nix
 nix run github:AnalyseDeCircuit/oxideterm
@@ -366,15 +410,19 @@ Nix では `nix build .#oxideterm`、`nix run .#oxideterm`、`nix develop` を�
 
 ### 全体の構成
 
-UI、ターミナル、SSH は一つの Rust プロセスで動作し、任意のリモート Agent とプラットフォーム補助プログラムは別プロセスです。SSH／ローカル PTY 出力は直接 `TerminalState` に入り、GPUI が WebView、JSON ブリッジ、xterm.js を介さず描画します。
+デスクトップ版では、画面表示、端末セッション、SSH が同じ Rust プロセスで動作します。オプションのリモートエージェントと各 OS の補助プログラムは別プロセスです。PTY や SSH の出力は端末エミュレーターが処理し、GPUI が描画します。ブラウザー版は同じエミュレーター、描画部品、ワークスペースの外枠を使い、通信はブラウザー側で受け持ちます。
 
 `NodeRouter` は DashMap ベースの `SshConnectionRegistry` から接続を配布します。個別接続を選ぶターミナルを除き、ターミナル、SFTP、転送、エディターはサーバーごとに接続を共有します。状態は `connecting → active → idle → link_down → reconnecting` です。踏み台障害時は配下サーバーが `link_down` になり、転送ルールはそれぞれリスナーを持ちます。再接続後は SFTP セッションを取得し直し、旧接続の操作を新接続へ黙って移しません。
 
 ```text
 crates/
-├── oxideterm-gpui-app/        # Desktop app: windows, workspace, settings
-├── oxideterm-gpui-terminal/   # Terminal panes: input, selection, overlays
-├── oxideterm-terminal/        # Terminal model and escape-sequence parsing
+├── oxideterm-gpui-app/        # Desktop windows and runtime integration
+├── oxideterm-gpui-web/        # Browser workspace and transports
+├── oxideterm-gpui-shell/      # Shared workspace frame, tabs and pane layout
+├── oxideterm-gpui-terminal/   # Desktop terminal panes and session integration
+├── oxideterm-gpui-terminal-view/ # Shared canvas, input and standalone TerminalView
+├── oxideterm-terminal-emulator/  # Grid, escape-sequence parsing and snapshots
+├── oxideterm-terminal/        # Native sessions and transport I/O
 ├── oxideterm-ssh/             # SSH connections, NodeRouter, jump hosts
 ├── oxideterm-sftp/            # SFTP sessions and transfers
 ├── oxideterm-forwarding/      # Port forwarding runtime
@@ -382,7 +430,7 @@ crates/
 ├── oxideterm-ai/              # OxideSens: providers, MCP, RAG
 ├── oxideterm-cli/             # The oxideterm command
 ├── oxideterm-i18n/            # Locale catalogs for the 11 interface languages
-└── gpui-ce/                   # Patched copy of GPUI
+└── gpui-pre/                   # Patched copy of GPUI
 ```
 
 関連資料（英語）：[開発ガイド](../../docs/development/README.md)、[crate マップ](../../docs/development/crate-map.md)、[アーキテクチャー](../../docs/user-guide/en/architecture.md)。
@@ -424,6 +472,12 @@ OxideTerm は以下のオープンソースプロジェクトを利用してい�
 - [Tokio](https://tokio.rs)：非同期ランタイム
 - [Wasmtime](https://wasmtime.dev/)：WASM プラグイン実行
 - [tree-sitter](https://tree-sitter.github.io/)：エディターの構文強調
+
+---
+
+## リンク
+
+- [LINUX DO](https://linux.do/)
 
 ---
 

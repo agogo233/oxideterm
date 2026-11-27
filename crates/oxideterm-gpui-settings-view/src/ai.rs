@@ -1,16 +1,13 @@
 // Copyright (C) 2026 AnalyseDeCircuit
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Presentational builders for AI settings.
-//!
-//! These helpers own reusable GPUI layout and visual treatment. The app crate
-//! supplies translated labels, controls, and mouse handlers so workspace state
-//! and async side effects do not leak into this view crate.
+//! AI settings pages, dialogs, and their shared controls.
 
 use gpui::{
     AnyElement, CursorStyle, IntoElement, ParentElement, Rgba, SharedString, Styled, div,
     prelude::*, px, rgb, rgba,
 };
+#[cfg(not(target_family = "wasm"))]
 use oxideterm_ai::ContextWindowSource;
 use oxideterm_theme::ThemeTokens;
 
@@ -22,151 +19,12 @@ const AI_CONTEXT_USER_OVERRIDE_BG_ALPHA: u32 = 0x0d;
 const AI_CONTEXT_SOURCE_BADGE_TEXT_SIZE: f32 = 9.0;
 const AI_CONTEXT_SOURCE_BADGE_PX: f32 = 6.0;
 const AI_CONTEXT_SOURCE_BADGE_PY: f32 = 2.0;
-const AI_CONTEXT_SOURCE_USER_COLOR: u32 = 0x60a5fa;
-const AI_CONTEXT_SOURCE_API_COLOR: u32 = 0x34d399;
-const AI_CONTEXT_SOURCE_NAME_COLOR: u32 = 0x22d3ee;
-const AI_CONTEXT_SOURCE_BADGE_BG_ALPHA: u32 = 0x1a;
-const AI_CONTEXT_SOURCE_DEFAULT_TEXT_ALPHA: u32 = 0xb3;
-const AI_CONTEXT_SOURCE_DEFAULT_BG_ALPHA: u32 = 0x33;
 const AI_TEXTAREA_PADDING_X: f32 = 12.0;
 const AI_TEXTAREA_PADDING_Y: f32 = 8.0;
 const AI_TEXTAREA_LINE_HEIGHT: f32 = 20.0;
 
 fn settings_ai_textarea_shows_placeholder(display_value: &str, marked_text: Option<&str>) -> bool {
     display_value.is_empty() && marked_text.is_none_or(str::is_empty)
-}
-
-pub fn settings_ai_tool_number_input_row(tokens: &ThemeTokens, row: AnyElement) -> AnyElement {
-    // The expanded tool-use section already owns the containing surface, so
-    // numeric controls remain plain rows instead of introducing another card.
-    div()
-        .w_full()
-        .min_w(px(0.0))
-        .pb(px(16.0))
-        .border_b_1()
-        .border_color(rgba((tokens.ui.border << 8) | AI_TOOL_POLICY_DIVIDER_ALPHA))
-        .child(row)
-        .into_any_element()
-}
-
-pub fn settings_ai_context_controls_section(
-    title: AnyElement,
-    description: AnyElement,
-    sources: AnyElement,
-) -> AnyElement {
-    div()
-        .w_full()
-        .min_w(px(0.0))
-        .flex()
-        .flex_col()
-        .gap(px(16.0))
-        .child(title)
-        .child(description)
-        .child(sources)
-        .into_any_element()
-}
-
-pub fn settings_ai_editor_summary_section(
-    tokens: &ThemeTokens,
-    title: String,
-    description: String,
-    option_row: Option<AnyElement>,
-    status: String,
-    edit_action: AnyElement,
-) -> AnyElement {
-    // Long-form text stays outside the settings list. This compact summary
-    // keeps the card scannable while the app owns modal state and persistence.
-    div()
-        .w_full()
-        .min_w(px(0.0))
-        .flex()
-        .flex_col()
-        .gap(px(tokens.metrics.settings_row_gap))
-        .child(crate::settings_row(
-            tokens,
-            div().child(title).into_any_element(),
-            Some(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(description)
-                    .child(status)
-                    .into_any_element(),
-            ),
-            edit_action,
-        ))
-        .children(option_row)
-        .into_any_element()
-}
-
-pub fn settings_ai_icon_heading(icon: AnyElement, title: AnyElement) -> AnyElement {
-    // Icon headings are shared mini-section headers. The icon comes from the
-    // app so this crate does not need an icon mapping dependency.
-    div()
-        .flex()
-        .items_center()
-        .gap(px(8.0))
-        .child(icon)
-        .child(title)
-        .into_any_element()
-}
-
-pub fn settings_ai_tool_use_section(
-    heading: AnyElement,
-    controls: AnyElement,
-    policy_heading: AnyElement,
-    expand_button: AnyElement,
-    collapsed_summary: Option<AnyElement>,
-    expanded_body: Option<AnyElement>,
-) -> AnyElement {
-    // The tool-use section shell owns header/body ordering. Policy controls
-    // and settings writes stay in the app and settings-model crates.
-    div()
-        .w_full()
-        .min_w(px(0.0))
-        .flex()
-        .flex_col()
-        .gap(px(16.0))
-        .child(heading)
-        .child(controls)
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(px(12.0))
-                .child(policy_heading)
-                .child(expand_button),
-        )
-        .children(collapsed_summary)
-        .children(expanded_body)
-        .into_any_element()
-}
-
-pub fn settings_ai_context_sources_group(
-    tokens: &ThemeTokens,
-    title: String,
-    rows: Vec<AnyElement>,
-) -> AnyElement {
-    // Source toggles share one small titled group under the context selectors.
-    div()
-        .w_full()
-        .min_w(px(0.0))
-        .mt(px(8.0))
-        .flex()
-        .flex_col()
-        .gap(px(12.0))
-        .child(
-            div()
-                .text_size(px(tokens.metrics.ui_text_xs))
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(rgb(tokens.ui.text_muted))
-                .child(title.to_uppercase()),
-        )
-        .children(rows)
-        .into_any_element()
 }
 
 pub fn settings_ai_context_source_row(
@@ -326,10 +184,10 @@ pub fn settings_ai_section_heading(
         .child(
             div()
                 .text_size(px(tokens.metrics.ui_text_sm))
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(rgb(tokens.ui.text))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(tokens.ui.text_heading))
                 .whitespace_nowrap()
-                .child(title.to_uppercase()),
+                .child(title),
         )
         .child(
             div()
@@ -350,10 +208,8 @@ pub fn settings_ai_collapsible_header(
     // Collapsible header owns the Radix-like trigger chrome. The app attaches
     // click handling because expansion state is part of WorkspaceApp.
     div()
-        .mb(px(16.0))
         .w_full()
         .rounded(px(tokens.radii.md))
-        .px(px(4.0))
         .py(px(4.0))
         .flex()
         .items_center()
@@ -370,12 +226,12 @@ pub fn settings_ai_collapsible_header(
                 .min_w(px(0.0))
                 .flex()
                 .flex_col()
-                .gap(px(2.0))
+                .gap(px(4.0))
                 .child(
                     div()
                         .text_size(px(tokens.metrics.ui_text_sm))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(rgb(tokens.ui.text))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(tokens.ui.text_heading))
                         .child(title),
                 )
                 .child(
@@ -397,7 +253,6 @@ pub fn settings_ai_context_windows_header(
 ) -> gpui::Div {
     // Context-window headers keep provider scope visually prominent.
     div()
-        .mb(px(16.0))
         .w_full()
         .min_w(px(0.0))
         .flex()
@@ -412,13 +267,13 @@ pub fn settings_ai_context_windows_header(
                 .flex_1()
                 .flex()
                 .flex_col()
-                .gap(px(8.0))
+                .gap(px(4.0))
                 .child(
                     div()
                         .text_size(px(tokens.metrics.ui_text_sm))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(rgb(tokens.ui.text))
-                        .child(title.to_uppercase()),
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(tokens.ui.text_heading))
+                        .child(title),
                 )
                 .child(
                     div()
@@ -600,6 +455,7 @@ pub fn settings_ai_context_source_badge(
         .into_any_element()
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub fn settings_ai_context_source_badge_for_source(
     tokens: &ThemeTokens,
     label: String,
@@ -609,10 +465,18 @@ pub fn settings_ai_context_source_badge_for_source(
     settings_ai_context_source_badge(tokens, label, text_color, bg_color)
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn settings_ai_context_source_badge_colors(
     tokens: &ThemeTokens,
     source: ContextWindowSource,
 ) -> (Rgba, Rgba) {
+    const AI_CONTEXT_SOURCE_USER_COLOR: u32 = 0x60a5fa;
+    const AI_CONTEXT_SOURCE_API_COLOR: u32 = 0x34d399;
+    const AI_CONTEXT_SOURCE_NAME_COLOR: u32 = 0x22d3ee;
+    const AI_CONTEXT_SOURCE_BADGE_BG_ALPHA: u32 = 0x1a;
+    const AI_CONTEXT_SOURCE_DEFAULT_TEXT_ALPHA: u32 = 0xb3;
+    const AI_CONTEXT_SOURCE_DEFAULT_BG_ALPHA: u32 = 0x33;
+
     match source {
         ContextWindowSource::User => (
             rgb(AI_CONTEXT_SOURCE_USER_COLOR),
@@ -870,4 +734,192 @@ mod layout_tests {
             });
         }
     }
+}
+pub mod confirm;
+pub mod text_editor;
+
+#[cfg(not(target_family = "wasm"))]
+pub mod acp;
+pub(crate) mod basic;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod context;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod context_windows;
+#[cfg(not(target_family = "wasm"))]
+pub mod mcp;
+#[cfg(not(target_family = "wasm"))]
+pub mod mcp_dialog;
+#[cfg(not(target_family = "wasm"))]
+pub mod mcp_draft;
+pub mod providers;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod skills;
+#[cfg(not(target_family = "wasm"))]
+pub mod subagents;
+
+pub(crate) fn available(section: AnyElement, enabled: bool) -> AnyElement {
+    if enabled {
+        section
+    } else {
+        div()
+            .w_full()
+            .min_w_0()
+            .relative()
+            .child(div().w_full().min_w_0().opacity(0.5).child(section))
+            .child(div().absolute().inset_0().block_mouse_except_scroll())
+            .into_any_element()
+    }
+}
+
+pub(crate) fn section(
+    tokens: &ThemeTokens,
+    header: AnyElement,
+    body: impl IntoIterator<Item = AnyElement>,
+) -> AnyElement {
+    div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(tokens.spacing.two))
+        .child(div().w_full().min_w_0().px(px(2.0)).child(header))
+        .children(body)
+        .into_any_element()
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub struct AiSkillData {
+    pub records: Vec<oxideterm_skills::SkillRecord>,
+    pub diagnostics: Vec<oxideterm_skills::SkillDiagnostic>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub enum AiSkillAction {
+    Refresh,
+    EditAndRefresh(crate::components::SettingsEdit),
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub fn hash_section_layout(
+    section: Option<oxideterm_settings_model::SettingsSectionId>,
+    state: &crate::entity::SettingsWorkspaceEntity,
+    settings: &oxideterm_settings::PersistedSettings,
+    providers: &providers::AiProviderSettingsView,
+    registry: &oxideterm_skills::SkillRegistry,
+    hasher: &mut impl std::hash::Hasher,
+) {
+    use oxideterm_settings_model::{SettingsSectionId::*, ai_provider_views};
+    use std::hash::Hash;
+
+    format!("{:?}", state.route_snapshot().ai_page).hash(hasher);
+    // An expansion only invalidates the virtual row whose height may change.
+    match section {
+        Some(AiProvidersSettings) => {
+            settings.ai.providers.len().hash(hasher);
+            settings.ai.web_search.enabled.hash(hasher);
+            settings.ai.web_search.provider_id.hash(hasher);
+            providers.hash_layout(hasher);
+        }
+        Some(AiContextModelWindows) => {
+            settings.ai.providers.len().hash(hasher);
+            state.ai_context_windows.hash_layout(hasher);
+        }
+        Some(AiToolsToolUse) => {
+            settings.ai.tool_use.disabled_tools.hash(hasher);
+            state.ai_tool_policy_expanded.hash(hasher);
+        }
+        Some(AiToolsWebSearch) => {
+            settings.ai.web_search.enabled.hash(hasher);
+            settings.ai.web_search.provider_id.hash(hasher);
+            settings.ai.providers.len().hash(hasher);
+        }
+        Some(AiToolsAgents) => {
+            settings.ai.tool_use.enabled.hash(hasher);
+            state.ai_subagent_picker_open.hash(hasher);
+            let options = subagents::global_agent_options(settings);
+            options.enabled.hash(hasher);
+            options
+                .default_model
+                .as_ref()
+                .map(|model| (&model.provider_id, &model.model))
+                .hash(hasher);
+            for provider in ai_provider_views(settings) {
+                provider.id.hash(hasher);
+                provider.enabled.hash(hasher);
+                provider.models.hash(hasher);
+            }
+        }
+        Some(AiToolsSkills) => {
+            state.skill_search_query.hash(hasher);
+            format!("{:?}", state.skill_scope_filter).hash(hasher);
+            state.skill_diagnostics_expanded.hash(hasher);
+            for skill in registry.records() {
+                skill.id.hash(hasher);
+                skill.skill_path.hash(hasher);
+                state
+                    .expanded_skill_paths
+                    .contains(&skill.skill_path)
+                    .hash(hasher);
+                skill.enabled.hash(hasher);
+                skill.content_hash.hash(hasher);
+            }
+            for diagnostic in registry.diagnostics() {
+                diagnostic.path.hash(hasher);
+                diagnostic.message.hash(hasher);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn textarea(
+    controls: &crate::components::SettingsControls<'_>,
+    input: crate::SettingsInput,
+    label: String,
+    hint: String,
+    placeholder: String,
+    value: String,
+    min_height: f32,
+    cx: &gpui::App,
+) -> AnyElement {
+    use crate::components::SettingsWindowRequest;
+    use oxideterm_gpui_ui::text_input::{text_caret, text_input_anchor_probe};
+    let frame = controls.ime.frame(input, &value, cx);
+    let caret = frame
+        .focused
+        .then(|| text_caret(controls.tokens, frame.caret_visible).into_any_element());
+    let area = settings_ai_textarea_surface(
+        controls.tokens,
+        min_height,
+        frame.focused,
+        frame.value,
+        &placeholder,
+        frame.marked_text.map(str::to_owned),
+        caret,
+    )
+    .on_mouse_down(gpui::MouseButton::Left, {
+        let dispatch = controls.dispatch.clone();
+        move |event, window, cx| {
+            dispatch(
+                SettingsWindowRequest::BeginInputSelection(input, event.clone()),
+                window,
+                cx,
+            );
+            cx.stop_propagation();
+        }
+    })
+    .on_mouse_move({
+        let dispatch = controls.dispatch.clone();
+        move |event, window, cx| {
+            dispatch(
+                SettingsWindowRequest::DragInputSelection(event.clone()),
+                window,
+                cx,
+            )
+        }
+    });
+    let update = frame.update_anchor;
+    let input = text_input_anchor_probe(frame.anchor_id, area, move |anchor, _, _| update(anchor));
+    settings_ai_textarea_row(controls.tokens, label, input.into_any_element(), hint)
 }

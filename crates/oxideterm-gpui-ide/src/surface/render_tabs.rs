@@ -250,15 +250,6 @@ impl IdeSurface {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let viewport = window.viewport_size();
-        let x = menu
-            .x
-            .min(f32::from(viewport.width) - IDE_TAB_CONTEXT_MENU_WIDTH - 8.0)
-            .max(8.0);
-        let y = menu
-            .y
-            .min(f32::from(viewport.height) - IDE_TAB_CONTEXT_MENU_ITEM_HEIGHT * 2.0 - 16.0)
-            .max(8.0);
         let pinned = self
             .workspace
             .tabs()
@@ -266,46 +257,59 @@ impl IdeSurface {
             .find(|tab| tab.id == menu.tab_id)
             .map(|tab| tab.is_pinned)
             .unwrap_or(false);
+        let pin_label = if pinned {
+            self.labels.unpin_tab.as_str()
+        } else {
+            self.labels.pin_tab.as_str()
+        };
+        let menu_width = oxideterm_gpui_ui::estimate_menu_width(
+            &self.tokens,
+            IDE_TAB_CONTEXT_MENU_WIDTH,
+            280.0,
+            true,
+            [pin_label, self.labels.close_tab.as_str()],
+        );
+        let viewport = window.viewport_size();
+        let x = menu
+            .x
+            .min(f32::from(viewport.width) - menu_width - 8.0)
+            .max(8.0);
+        let y = menu
+            .y
+            .min(f32::from(viewport.height) - IDE_TAB_CONTEXT_MENU_ITEM_HEIGHT * 2.0 - 16.0)
+            .max(8.0);
 
-        // Tauri `IdeEditorTabs.tsx` uses a fixed z-50 elevated menu with
-        // min-w-[140px], rounded-md, py-1, and two text-xs actions.
-        let popup = div()
-            .w(px(IDE_TAB_CONTEXT_MENU_WIDTH))
-            .py(px(IDE_TAB_CONTEXT_MENU_PADDING_Y))
-            .rounded(px(self.tokens.radii.md))
-            .border_1()
-            .border_color(rgb(self.tokens.ui.border))
-            .bg(rgb(self.tokens.ui.bg_elevated))
-            .shadow_lg()
-            .child(self.render_tab_context_menu_item(
-                "lucide/pin.svg",
-                if pinned {
-                    self.labels.unpin_tab.clone()
-                } else {
-                    self.labels.pin_tab.clone()
-                },
-                cx.listener(move |this, _event, _window, cx| {
-                    this.toggle_tab_pin(menu.tab_id, cx);
-                    this.tab_context_menu = None;
-                    cx.stop_propagation();
-                }),
-            ))
-            .child(self.render_tab_context_menu_item(
-                "lucide/x.svg",
-                self.labels.close_tab.clone(),
-                cx.listener(move |this, _event, _window, cx| {
-                    this.close_tab(menu.tab_id, cx);
-                    this.tab_context_menu = None;
-                    cx.stop_propagation();
-                }),
-            ))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|_this, _event, _window, cx| {
-                    cx.stop_propagation();
-                }),
-            )
-            .into_any_element();
+        let popup = context_menu_event_boundary(
+            context_menu_content(&self.tokens)
+                .w(px(menu_width))
+                .min_w_0()
+                .child(self.render_tab_context_menu_item(
+                    "lucide/pin.svg",
+                    if pinned {
+                        self.labels.unpin_tab.clone()
+                    } else {
+                        self.labels.pin_tab.clone()
+                    },
+                    false,
+                    cx.listener(move |this, _event, _window, cx| {
+                        this.toggle_tab_pin(menu.tab_id, cx);
+                        this.tab_context_menu = None;
+                        cx.stop_propagation();
+                    }),
+                ))
+                .child(context_menu_separator(&self.tokens))
+                .child(self.render_tab_context_menu_item(
+                    "lucide/x.svg",
+                    self.labels.close_tab.clone(),
+                    true,
+                    cx.listener(move |this, _event, _window, cx| {
+                        this.close_tab(menu.tab_id, cx);
+                        this.tab_context_menu = None;
+                        cx.stop_propagation();
+                    }),
+                )),
+        )
+        .into_any_element();
 
         popover_backdrop()
             .on_mouse_down(
@@ -330,7 +334,13 @@ impl IdeSurface {
                         .anchor(Anchor::TopLeft)
                         .position(gpui::point(px(x), px(y)))
                         .position_mode(AnchoredPositionMode::Window)
-                        .child(popup),
+                        .child(oxideterm_gpui_ui::motion::popover_zoom_enter(
+                            &self.tokens,
+                            "ide-context-menu-motion",
+                            div().child(popup),
+                            -4.0,
+                            gpui::point(0.0, 0.0),
+                        )),
                 )
                 .with_priority(IDE_TAB_CONTEXT_MENU_Z),
             )
@@ -341,23 +351,16 @@ impl IdeSurface {
         &self,
         icon: &'static str,
         label: String,
+        danger: bool,
         listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     ) -> AnyElement {
-        div()
-            .h(px(IDE_TAB_CONTEXT_MENU_ITEM_HEIGHT))
-            .w_full()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .text_size(px(self.tokens.metrics.ui_text_xs))
-            .text_color(rgb(self.tokens.ui.text))
-            .cursor_pointer()
-            .hover(|style| style.bg(rgb(self.tokens.ui.bg_hover)))
-            .child(self.icon(icon, 12.0, self.tokens.ui.text))
-            .child(div().truncate().child(label))
-            .on_mouse_down(MouseButton::Left, listener)
-            .into_any_element()
+        context_menu_action(
+            context_menu_item_with_icon(&self.tokens, icon, label, danger, false).w_full(),
+            false,
+            false,
+            listener,
+        )
+        .into_any_element()
     }
 
     fn open_tree_context_menu(
@@ -388,10 +391,26 @@ impl IdeSurface {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let menu_width = oxideterm_gpui_ui::estimate_menu_width_with_shortcuts(
+            &self.tokens,
+            IDE_TREE_CONTEXT_MENU_WIDTH,
+            320.0,
+            true,
+            [
+                (self.labels.context_new_file.as_str(), None),
+                (self.labels.context_new_folder.as_str(), None),
+                (self.labels.context_rename.as_str(), Some("F2")),
+                (self.labels.context_delete.as_str(), None),
+                (self.labels.context_copy.as_str(), None),
+                (self.labels.context_cut.as_str(), None),
+                (self.labels.context_paste.as_str(), None),
+                (self.labels.context_copy_path.as_str(), None),
+            ],
+        );
         let viewport = window.viewport_size();
         let x = menu
             .x
-            .min(f32::from(viewport.width) - IDE_TREE_CONTEXT_MENU_WIDTH - 8.0)
+            .min(f32::from(viewport.width) - menu_width - 8.0)
             .max(8.0);
         let y = menu
             .y
@@ -401,190 +420,175 @@ impl IdeSurface {
         let multiple = self.workspace.file_tree().selection().len() > 1;
         let paste_disabled = remote_disabled || self.tree_clipboard.is_none();
 
-        let popup = div()
-            .w(px(IDE_TREE_CONTEXT_MENU_WIDTH))
-            .py(px(IDE_TREE_CONTEXT_MENU_PADDING_Y))
-            .rounded(px(self.tokens.radii.md))
-            .border_1()
-            .border_color(rgb(self.tokens.ui.border))
-            .bg(rgb(self.tokens.ui.bg))
-            .shadow_lg()
-            .child(self.render_tree_context_menu_item(
-                "lucide/file-plus.svg",
-                self.labels.context_new_file.clone(),
-                None,
-                false,
-                remote_disabled,
-                cx.listener({
-                    let location = menu.location.clone();
-                    let name = menu.name.clone();
-                    let is_directory = menu.is_directory;
-                    move |this, _event, _window, cx| {
-                        this.request_tree_name_input(
-                            TreeNameInputKind::NewFile,
-                            location.clone(),
-                            name.clone(),
-                            is_directory,
-                            cx,
-                        );
-                        this.tree_context_menu = None;
-                        cx.stop_propagation();
-                    }
-                }),
-            ))
-            .child(self.render_tree_context_menu_item(
-                "lucide/folder-plus.svg",
-                self.labels.context_new_folder.clone(),
-                None,
-                false,
-                remote_disabled,
-                cx.listener({
-                    let location = menu.location.clone();
-                    let name = menu.name.clone();
-                    let is_directory = menu.is_directory;
-                    move |this, _event, _window, cx| {
-                        this.request_tree_name_input(
-                            TreeNameInputKind::NewFolder,
-                            location.clone(),
-                            name.clone(),
-                            is_directory,
-                            cx,
-                        );
-                        this.tree_context_menu = None;
-                        cx.stop_propagation();
-                    }
-                }),
-            ))
-            .child(self.render_tree_context_menu_divider())
-            .child(self.render_tree_context_menu_item(
-                "lucide/edit-3.svg",
-                self.labels.context_rename.clone(),
-                Some("F2"),
-                false,
-                remote_disabled || multiple,
-                cx.listener({
-                    let location = menu.location.clone();
-                    let name = menu.name.clone();
-                    let is_directory = menu.is_directory;
-                    move |this, _event, _window, cx| {
-                        this.request_tree_name_input(
-                            TreeNameInputKind::Rename,
-                            location.clone(),
-                            name.clone(),
-                            is_directory,
-                            cx,
-                        );
-                        this.tree_context_menu = None;
-                        cx.stop_propagation();
-                    }
-                }),
-            ))
-            .child(self.render_tree_context_menu_item(
-                "lucide/trash-2.svg",
-                self.labels.context_delete.clone(),
-                None,
-                true,
-                remote_disabled,
-                cx.listener({
-                    let location = menu.location.clone();
-                    let name = menu.name.clone();
-                    let is_directory = menu.is_directory;
-                    move |this, _event, _window, cx| {
-                        this.request_delete_tree_item(location.clone(), name.clone(), is_directory, cx);
-                        this.tree_context_menu = None;
-                        cx.stop_propagation();
-                    }
-                }),
-            ))
-            .child(self.render_tree_context_menu_divider())
-            .child(self.render_tree_context_menu_item(
-                "lucide/copy.svg",
-                self.labels.context_copy.clone(),
-                None,
-                false,
-                remote_disabled,
-                cx.listener({
-                    let location = menu.location.clone();
-                    let name = menu.name.clone();
-                    let is_directory = menu.is_directory;
-                    move |this, _event, _window, cx| {
-                        this.request_copy_tree_item(
-                            location.clone(),
-                            name.clone(),
-                            is_directory,
-                            cx,
-                        );
-                        this.tree_context_menu = None;
-                        cx.stop_propagation();
-                    }
-                }),
-            ))
-            .child(self.render_tree_context_menu_item(
-                "lucide/scissors.svg",
-                self.labels.context_cut.clone(),
-                None,
-                false,
-                remote_disabled,
-                cx.listener({
-                    let location = menu.location.clone();
-                    let name = menu.name.clone();
-                    let is_directory = menu.is_directory;
-                    move |this, _event, _window, cx| {
-                        this.request_cut_tree_item(
-                            location.clone(),
-                            name.clone(),
-                            is_directory,
-                            cx,
-                        );
-                        this.tree_context_menu = None;
-                        cx.stop_propagation();
-                    }
-                }),
-            ))
-            .child(self.render_tree_context_menu_item(
-                "lucide/clipboard-paste.svg",
-                self.labels.context_paste.clone(),
-                None,
-                false,
-                paste_disabled,
-                cx.listener({
-                    let location = menu.location.clone();
-                    let is_directory = menu.is_directory;
-                    move |this, _event, _window, cx| {
-                        this.paste_tree_clipboard(location.clone(), is_directory, cx);
-                        this.tree_context_menu = None;
-                        cx.stop_propagation();
-                    }
-                }),
-            ))
-            .child(self.render_tree_context_menu_divider())
-            .child(self.render_tree_context_menu_item(
-                "lucide/copy.svg",
-                self.labels.context_copy_path.clone(),
-                None,
-                false,
-                false,
-                cx.listener({
-                    let path = self
-                        .workspace
-                        .file_tree()
-                        .selection()
-                        .iter()
-                        .cloned()
-                        .map(location_path)
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    move |this, _event, _window, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
-                        this.tree_context_menu = None;
-                        cx.stop_propagation();
-                        cx.notify();
-                    }
-                }),
-            ))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .into_any_element();
+        let popup = context_menu_event_boundary(
+            context_menu_content(&self.tokens)
+                .w(px(menu_width))
+                .min_w_0(),
+        )
+        .child(self.render_tree_context_menu_item(
+            "lucide/file-plus.svg",
+            self.labels.context_new_file.clone(),
+            None,
+            false,
+            remote_disabled,
+            cx.listener({
+                let location = menu.location.clone();
+                let name = menu.name.clone();
+                let is_directory = menu.is_directory;
+                move |this, _event, _window, cx| {
+                    this.request_tree_name_input(
+                        TreeNameInputKind::NewFile,
+                        location.clone(),
+                        name.clone(),
+                        is_directory,
+                        cx,
+                    );
+                    this.tree_context_menu = None;
+                    cx.stop_propagation();
+                }
+            }),
+        ))
+        .child(self.render_tree_context_menu_item(
+            "lucide/folder-plus.svg",
+            self.labels.context_new_folder.clone(),
+            None,
+            false,
+            remote_disabled,
+            cx.listener({
+                let location = menu.location.clone();
+                let name = menu.name.clone();
+                let is_directory = menu.is_directory;
+                move |this, _event, _window, cx| {
+                    this.request_tree_name_input(
+                        TreeNameInputKind::NewFolder,
+                        location.clone(),
+                        name.clone(),
+                        is_directory,
+                        cx,
+                    );
+                    this.tree_context_menu = None;
+                    cx.stop_propagation();
+                }
+            }),
+        ))
+        .child(self.render_tree_context_menu_divider())
+        .child(self.render_tree_context_menu_item(
+            "lucide/edit-3.svg",
+            self.labels.context_rename.clone(),
+            Some("F2"),
+            false,
+            remote_disabled || multiple,
+            cx.listener({
+                let location = menu.location.clone();
+                let name = menu.name.clone();
+                let is_directory = menu.is_directory;
+                move |this, _event, _window, cx| {
+                    this.request_tree_name_input(
+                        TreeNameInputKind::Rename,
+                        location.clone(),
+                        name.clone(),
+                        is_directory,
+                        cx,
+                    );
+                    this.tree_context_menu = None;
+                    cx.stop_propagation();
+                }
+            }),
+        ))
+        .child(self.render_tree_context_menu_item(
+            "lucide/trash-2.svg",
+            self.labels.context_delete.clone(),
+            None,
+            true,
+            remote_disabled,
+            cx.listener({
+                let location = menu.location.clone();
+                let name = menu.name.clone();
+                let is_directory = menu.is_directory;
+                move |this, _event, _window, cx| {
+                    this.request_delete_tree_item(location.clone(), name.clone(), is_directory, cx);
+                    this.tree_context_menu = None;
+                    cx.stop_propagation();
+                }
+            }),
+        ))
+        .child(self.render_tree_context_menu_divider())
+        .child(self.render_tree_context_menu_item(
+            "lucide/copy.svg",
+            self.labels.context_copy.clone(),
+            None,
+            false,
+            remote_disabled,
+            cx.listener({
+                let location = menu.location.clone();
+                let name = menu.name.clone();
+                let is_directory = menu.is_directory;
+                move |this, _event, _window, cx| {
+                    this.request_copy_tree_item(location.clone(), name.clone(), is_directory, cx);
+                    this.tree_context_menu = None;
+                    cx.stop_propagation();
+                }
+            }),
+        ))
+        .child(self.render_tree_context_menu_item(
+            "lucide/scissors.svg",
+            self.labels.context_cut.clone(),
+            None,
+            false,
+            remote_disabled,
+            cx.listener({
+                let location = menu.location.clone();
+                let name = menu.name.clone();
+                let is_directory = menu.is_directory;
+                move |this, _event, _window, cx| {
+                    this.request_cut_tree_item(location.clone(), name.clone(), is_directory, cx);
+                    this.tree_context_menu = None;
+                    cx.stop_propagation();
+                }
+            }),
+        ))
+        .child(self.render_tree_context_menu_item(
+            "lucide/file-text.svg",
+            self.labels.context_paste.clone(),
+            None,
+            false,
+            paste_disabled,
+            cx.listener({
+                let location = menu.location.clone();
+                let is_directory = menu.is_directory;
+                move |this, _event, _window, cx| {
+                    this.paste_tree_clipboard(location.clone(), is_directory, cx);
+                    this.tree_context_menu = None;
+                    cx.stop_propagation();
+                }
+            }),
+        ))
+        .child(self.render_tree_context_menu_divider())
+        .child(self.render_tree_context_menu_item(
+            "lucide/copy.svg",
+            self.labels.context_copy_path.clone(),
+            None,
+            false,
+            false,
+            cx.listener({
+                let path = self
+                    .workspace
+                    .file_tree()
+                    .selection()
+                    .iter()
+                    .cloned()
+                    .map(location_path)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                move |this, _event, _window, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
+                    this.tree_context_menu = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }),
+        ))
+        .into_any_element();
 
         popover_backdrop()
             .on_mouse_down(
@@ -609,7 +613,13 @@ impl IdeSurface {
                         .anchor(Anchor::TopLeft)
                         .position(gpui::point(px(x), px(y)))
                         .position_mode(AnchoredPositionMode::Window)
-                        .child(popup),
+                        .child(oxideterm_gpui_ui::motion::popover_zoom_enter(
+                            &self.tokens,
+                            "ide-context-menu-motion",
+                            div().child(popup),
+                            -4.0,
+                            gpui::point(0.0, 0.0),
+                        )),
                 )
                 .with_priority(IDE_TREE_CONTEXT_MENU_Z),
             )
@@ -625,57 +635,24 @@ impl IdeSurface {
         disabled: bool,
         listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     ) -> AnyElement {
-        let text_color = if danger {
-            TAILWIND_RED_400
-        } else {
-            self.tokens.ui.text
-        };
-        let hover_bg = if danger {
-            rgba((TAILWIND_RED_500 << 8) | IDE_TREE_CONTEXT_MENU_DANGER_BG_ALPHA)
-        } else {
-            rgb(self.tokens.ui.bg_hover)
-        };
-        div()
-            .h(px(IDE_TREE_CONTEXT_MENU_ITEM_HEIGHT))
-            .w_full()
-            .flex()
-            .items_center()
-            .px_3()
-            .text_size(px(self.tokens.metrics.ui_text_xs))
-            .text_color(rgb(text_color))
-            .opacity(if disabled { 0.5 } else { 1.0 })
-            .when(!disabled, |this| {
-                this.cursor_pointer().hover(move |style| style.bg(hover_bg))
-            })
-            .child(
-                svg()
-                    .path(icon)
-                    .size(px(12.0))
-                    .text_color(rgba((text_color << 8) | IDE_TREE_CONTEXT_MENU_ICON_ALPHA)),
+        let row = if let Some(shortcut) = shortcut {
+            context_menu_item_with_icon_and_shortcut(
+                &self.tokens,
+                icon,
+                label,
+                context_menu_shortcut(&self.tokens, shortcut),
+                danger,
+                disabled,
             )
-            .child(div().w(px(8.0)))
-            .child(div().flex_1().min_w_0().truncate().child(label))
-            .when_some(shortcut, |this, shortcut| {
-                this.child(
-                    div()
-                        .ml_4()
-                        .text_size(px(IDE_TREE_CONTEXT_MENU_SHORTCUT_SIZE))
-                        .text_color(rgba((self.tokens.ui.text_muted << 8) | 0x99))
-                        .child(shortcut),
-                )
-            })
-            .when(!disabled, |this| {
-                this.on_mouse_down(MouseButton::Left, listener)
-            })
-            .into_any_element()
+        } else {
+            context_menu_item_with_icon(&self.tokens, icon, label, danger, disabled)
+        }
+        .w_full();
+        context_menu_action(row, disabled, false, listener).into_any_element()
     }
 
     fn render_tree_context_menu_divider(&self) -> AnyElement {
-        div()
-            .h(px(1.0))
-            .my(px(IDE_TREE_CONTEXT_MENU_PADDING_Y))
-            .bg(rgb(self.tokens.ui.border))
-            .into_any_element()
+        context_menu_separator(&self.tokens).into_any_element()
     }
 
     fn render_empty_editor(&self, _cx: &mut Context<Self>) -> AnyElement {
@@ -713,11 +690,7 @@ impl IdeSurface {
             .gap_2()
             .bg(self.ide_editor_content_bg(self.tokens.ui.bg))
             .text_color(rgb(self.tokens.ui.text_muted))
-            .child(self.spinner_icon(
-                "ide-editor-file-loading",
-                24.0,
-                self.tokens.ui.text_muted,
-            ))
+            .child(self.spinner_icon("ide-editor-file-loading", 24.0, self.tokens.ui.text_muted))
             .child(
                 div()
                     .text_size(px(self.tokens.metrics.ui_text_xs))
@@ -725,7 +698,6 @@ impl IdeSurface {
             )
             .into_any_element()
     }
-
 }
 
 #[cfg(test)]
@@ -769,9 +741,8 @@ mod tab_scroll_tests {
             window.draw(cx).clear(cx);
         });
 
-        let max_offset_x = view.read_with(cx, |view, _| {
-            f32::from(view.scroll_handle.max_offset().x)
-        });
+        let max_offset_x =
+            view.read_with(cx, |view, _| f32::from(view.scroll_handle.max_offset().x));
         assert_eq!(max_offset_x, 160.0);
     }
 }

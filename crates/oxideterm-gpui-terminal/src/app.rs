@@ -1,7 +1,6 @@
 use std::{
-    collections::{HashMap, HashSet, VecDeque, hash_map::DefaultHasher},
+    collections::{HashMap, HashSet, VecDeque},
     env,
-    hash::{Hash, Hasher},
     ops::Range,
     rc::Rc,
     sync::{
@@ -22,15 +21,15 @@ use gpui::{
 use oxideterm_ssh::SshConnectionHandle;
 use oxideterm_terminal::{
     BleConnectionStatus, BleSessionConfig, GraphicsOptions, KittyFileTransmissionControl,
-    LocalPtyConfig, SerialControlLine, SerialControlState, SerialDisplayMode, SerialLineEnding,
-    SerialRuntimeOptions, SerialSendMode, SerialSessionConfig, ShellIntegrationLifecycleState,
-    ShellIntegrationStatus, SshSessionConfig, TelnetSessionConfig, TermMode, TerminalCell,
-    TerminalCommandMark, TerminalCommandMarkClosedBy, TerminalCommandMarkConfidence,
+    KittyFileTransmissionPrompt, LocalPtyConfig, SerialControlLine, SerialControlState,
+    SerialDisplayMode, SerialLineEnding, SerialRuntimeOptions, SerialSendMode, SerialSessionConfig,
+    ShellIntegrationLifecycleState, ShellIntegrationStatus, SshSessionConfig, TelnetSessionConfig,
+    TermMode, TerminalCommandMark, TerminalCommandMarkClosedBy, TerminalCommandMarkConfidence,
     TerminalCommandMarkDetectionSource, TerminalCommandMarkEvent,
     TerminalCwdIntegrationLaunchState, TerminalDrainBudget, TerminalDrainReport,
     TerminalEditorApplication, TerminalEditorClipboardOperation, TerminalEditorIntegrationEvent,
     TerminalEvent, TerminalLifecycle, TerminalOutputProcessor, TerminalProcessInfo,
-    TerminalProcessProbe, TerminalRow, TerminalSearchMatch, TerminalSession, TerminalSessionKind,
+    TerminalProcessProbe, TerminalSearchMatch, TerminalSession, TerminalSessionKind,
     TerminalSnapshot, TmuxSeparator, TmuxSeparatorDirection, TrzszTransferDirection,
     TrzszTransferSelection, serial_list_ports,
 };
@@ -78,7 +77,7 @@ use crate::trzsz_worker::{
     run_trzsz_worker_job,
 };
 use image_cache::ImageRenderCache;
-pub(crate) use image_cache::TerminalRenderedImage;
+pub use image_cache::TerminalRenderedImage;
 pub(crate) use ime::TerminalInputHandler;
 use scrollbar::{
     HorizontalScrollbarDrag, HorizontalScrollbarGeometry, ScrollbarDrag, ScrollbarGeometry,
@@ -150,7 +149,7 @@ pub type TerminalInputInterceptor =
 pub type TerminalInputBroadcaster = Rc<dyn Fn(TerminalBroadcastInputKind, &[u8], &mut App)>;
 const PRIVILEGE_PROMPT_DEBUG_ENV: &str = "OXIDETERM_PRIVILEGE_DEBUG";
 const TERMINAL_ANIMATION_INTERVAL: Duration = Duration::from_millis(16);
-const SMOOTH_SCROLL_ANIMATION_DURATION: Duration = Duration::from_millis(125);
+const SMOOTH_SCROLL_ANIMATION_DURATION: Duration = Duration::from_millis(165);
 const DRAIN_BOOST_POLL_INTERVAL: Duration = Duration::from_millis(8);
 const SSH_DRAIN_BOOST_POLL_INTERVAL: Duration = Duration::from_millis(1);
 const MAX_UI_TERMINAL_DRAIN_DURATION: Duration = Duration::from_millis(2);
@@ -169,12 +168,15 @@ const TERMINAL_AUTOSUGGEST_MAX_CANDIDATES: usize = 8;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TerminalPaneEvent {
     InputActivity,
+    LocalHistoryFile(oxideterm_terminal::LocalShellHistoryFile),
     X11ForwardingStatus(oxideterm_ssh::X11ForwardingStatus),
     Exited {
         exit_code: Option<i32>,
     },
     // Output contents stay pane-owned; consumers only learn that the visible buffer changed.
     OutputActivity,
+    // Connection-level Bell notifications highlight background tabs when opted in.
+    BellActivity,
     // CWD payloads stay pane-owned; Workspace only recomputes the active metadata key.
     CurrentDirectoryChanged,
     // Recording contents stay pane-owned; consumers only reschedule visible elapsed chrome.
@@ -337,7 +339,7 @@ pub struct TerminalSerialStatus {
     pub can_reconnect: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct TerminalBleStatus {
     pub config: BleSessionConfig,
     pub lifecycle: TerminalLifecycle,
@@ -398,7 +400,9 @@ fn terminal_maintenance_interval(
     }
     [
         startup_pending.then_some(TERMINAL_ANIMATION_INTERVAL),
-        smooth_scroll_active.then_some(TERMINAL_ANIMATION_INTERVAL),
+        // Active visible frames are driven on VSync via window.request_animation_frame();
+        // keep only a coarse deadline so hidden panes expire cleanly.
+        smooth_scroll_active.then_some(SMOOTH_SCROLL_ANIMATION_DURATION),
         cursor_blink_remaining,
         process_refresh_remaining,
         pending_cwd_remaining,
@@ -491,6 +495,13 @@ fn terminal_latency_percentiles(samples: &VecDeque<u64>) -> (u64, u64, u64) {
     (percentile(50), percentile(95), percentile(99))
 }
 
+struct TerminalThemeTransition {
+    from: TerminalUiTheme,
+    to: TerminalUiTheme,
+    started_at: Instant,
+    duration: Duration,
+}
+
 pub struct TerminalPane {
     terminal: Arc<Mutex<TerminalSession>>,
     // The backend kind is immutable for the pane's full lifetime.
@@ -515,6 +526,8 @@ pub struct TerminalPane {
     preferences: TerminalUiPreferences,
     settings: TerminalUiSettings,
     theme: TerminalUiTheme,
+    theme_transition: Option<TerminalThemeTransition>,
+    theme_dilation_settle_row: Option<usize>,
     snapshot: TerminalSnapshot,
     render_mode: TermMode,
     snapshot_dirty: bool,
@@ -528,13 +541,12 @@ pub struct TerminalPane {
     row_timestamps: Arc<TerminalRowTimestampStore>,
     metrics: TerminalMetrics,
     metrics_dirty: bool,
+    metrics_scale_factor_bits: u32,
     selection: Option<TerminalSelection>,
-    pending_paste: Option<Zeroizing<String>>,
-    pending_paste_prefix: Option<Zeroizing<Vec<u8>>>,
     paste_editor: Option<paste::PasteEditor>,
     // The pane observes only its session's capability and never stores the sandbox path.
     kitty_file_transmission: Option<KittyFileTransmissionControl>,
-    kitty_file_transmission_confirm_open: bool,
+    kitty_file_transmission_prompt: Option<KittyFileTransmissionPrompt>,
     // Control-mode prompts stay pane-owned so text never reaches the hosted shell.
     tmux_prompt: Option<TmuxPromptState>,
     dismissed_tmux_message_generation: u64,
@@ -600,7 +612,7 @@ pub struct TerminalPane {
     editor_integration: Option<ActiveTerminalEditorIntegration>,
     pending_editor_clipboard: Option<PendingTerminalEditorClipboard>,
     command_marks: Vec<TerminalCommandMark>,
-    command_marks_render_cache: Arc<[TerminalCommandMark]>,
+    command_marks_render_cache: Arc<[CommandMarkAnnotation]>,
     command_marks_render_cache_dirty: bool,
     selected_command_mark_id: Option<String>,
     command_mark_id_aliases: HashMap<String, String>,
@@ -622,14 +634,20 @@ pub struct TerminalPane {
     recorder: Option<TerminalRecorder>,
     session_log: Option<TerminalSessionLog>,
     last_session_log_path: Option<std::path::PathBuf>,
-    bell_flash: bool,
+    bell_flash_started_at: Option<Instant>,
+    bell_flash_generation: u64,
     terminal_exited: bool,
+    crt_power_off_started_at: Option<Instant>,
     ssh_reconnect_state: SshReconnectState,
     scroll_input_remainder_px: Pixels,
     smooth_scroll_offset_px: Pixels,
     smooth_scroll_animation: Option<SmoothScrollAnimation>,
     smooth_scroll_snapshot_cache: Option<SmoothScrollSnapshotCache>,
     scrollbar_drag: Option<ScrollbarDrag>,
+    scrollbar_visible: bool,
+    scrollbar_hovered: bool,
+    scrollbar_hide_deadline: Option<Instant>,
+    scrollbar_hide_task: Option<gpui::Task<()>>,
     // Horizontal panning belongs to the visual timestamp overlay and never
     // changes the backing PTY grid or remote window size.
     horizontal_scroll_offset_px: Pixels,
@@ -667,7 +685,7 @@ pub struct TerminalPane {
     input_latency_samples_micros: VecDeque<u64>,
     last_latency_sampled_input: Option<Instant>,
     image_cache: ImageRenderCache,
-    layout_cache: Arc<Mutex<TerminalLayoutCache>>,
+    layout_cache: Rc<std::cell::RefCell<TerminalLayoutCache>>,
     background_image_cache: BackgroundImageRenderCache,
     background_image_poll_active: bool,
     bounds: Option<Bounds<Pixels>>,
@@ -675,6 +693,7 @@ pub struct TerminalPane {
     last_pty_resize: Option<(usize, usize, u16, u16)>,
     pending_pty_resize: Option<(usize, usize, u16, u16)>,
     pty_resize_generation: u64,
+    pty_resize_task: Option<gpui::Task<()>>,
     trzsz_state: Arc<TrzszState>,
     trzsz_owner_id: String,
     trzsz_audit_connection_lost: Arc<std::sync::atomic::AtomicBool>,
@@ -697,6 +716,7 @@ pub(crate) struct TerminalContextMenu {
     pub y: f32,
     pub serial_transfer_menu: bool,
     pub trigger: Option<trigger_interaction::TriggerMenu>,
+    pub link: Option<TerminalLinkRange>,
     pub target: TerminalPoint,
     pub has_selection: bool,
     pub reference_line: usize,
@@ -770,24 +790,12 @@ struct PendingTerminalCwd {
     created_at: Instant,
 }
 
-#[derive(Clone, Debug)]
-pub(crate) struct TerminalRowTimestamp {
-    pub(crate) label: String,
-    signature: u64,
-    source_signature: u64,
-}
-
-/// Visual metadata follows the emulator row, independent of viewport coordinates.
-#[derive(Clone, Default)]
-pub(crate) struct TerminalRowTimestampStore {
-    pub(crate) entries: HashMap<u64, TerminalRowTimestamp>,
-}
-
-impl TerminalRowTimestampStore {
-    pub(crate) fn get(&self, identity: u64) -> Option<&TerminalRowTimestamp> {
-        self.entries.get(&identity)
-    }
-}
+pub use oxideterm_gpui_terminal_view::timestamps::{
+    TerminalRowTimestamp, TerminalRowTimestampStore,
+};
+use oxideterm_gpui_terminal_view::timestamps::{
+    record_timestampable_snapshot_rows, trim_row_timestamp_history,
+};
 
 #[derive(Clone)]
 struct TerminalSearchCache {
@@ -835,6 +843,7 @@ impl TerminalSearchCache {
 }
 
 const PTY_RESIZE_DEBOUNCE: Duration = Duration::from_millis(100);
+const THEME_DILATION_SETTLE_ROWS_PER_FRAME: usize = 8;
 const PENDING_CWD_TIMEOUT: Duration = Duration::from_secs(8);
 const MAX_COMMAND_MARKS_PER_PANE: usize = 2000;
 const COMMAND_MARK_DEDUP_WINDOW_MS: u64 = 2000;
@@ -869,27 +878,28 @@ fn assign_initial_snapshot_line_ids(snapshot: &mut TerminalSnapshot, next_line_i
     }
 }
 
-fn reconcile_snapshot_line_ids(
+fn reconcile_snapshot_line_ids_from_sources(
     snapshot: &mut TerminalSnapshot,
-    previous: &TerminalSnapshot,
+    previous_sources: &[&TerminalSnapshot],
     next_line_id: &mut u64,
 ) {
     if snapshot.lines.iter().all(|row| row.line_id != 0) {
         return;
     }
 
-    let previous_by_source = previous
-        .lines
-        .iter()
-        .filter(|row| row.source_id != 0 && row.line_id != 0)
-        .map(|row| (row.source_id, row))
-        .collect::<HashMap<_, _>>();
-    let previous_by_grid_line = previous
-        .lines
-        .iter()
-        .filter(|row| row.line_id != 0)
-        .map(|row| (row.absolute_line, row))
-        .collect::<HashMap<_, _>>();
+    let mut previous_by_source = HashMap::new();
+    let mut previous_by_grid_line = HashMap::new();
+    for previous in previous_sources.iter().rev() {
+        for row in &previous.lines {
+            if row.line_id == 0 {
+                continue;
+            }
+            if row.source_id != 0 {
+                previous_by_source.insert(row.source_id, row);
+            }
+            previous_by_grid_line.insert(row.absolute_line, row);
+        }
+    }
     let mut used_line_ids = snapshot
         .lines
         .iter()
@@ -917,6 +927,15 @@ fn reconcile_snapshot_line_ids(
         row.line_id = inherited_line_id.unwrap_or_else(|| take_snapshot_line_id(next_line_id));
         used_line_ids.insert(row.line_id);
     }
+}
+
+#[cfg(test)]
+fn reconcile_snapshot_line_ids(
+    snapshot: &mut TerminalSnapshot,
+    previous: &TerminalSnapshot,
+    next_line_id: &mut u64,
+) {
+    reconcile_snapshot_line_ids_from_sources(snapshot, &[previous], next_line_id);
 }
 
 include!("app_recording.rs");
@@ -1009,6 +1028,7 @@ impl TerminalPane {
             graphics_options_from_preferences(preferences),
             preferences.terminal_encoding,
             preferences.scrollback_lines,
+            preferences.theme.palette(),
         )))
     }
 
@@ -1178,6 +1198,7 @@ impl TerminalPane {
         let audit_context = terminal.lock().audit_context();
         let focus_handle = cx.focus_handle();
         let metrics = TerminalMetrics::measure_with_preferences(window, &preferences);
+        let metrics_scale_factor_bits = window.scale_factor().to_bits();
         window.focus(&focus_handle, cx);
         terminal.lock().set_focused(true)?;
         let trzsz_owner_id = format!(
@@ -1190,6 +1211,17 @@ impl TerminalPane {
         });
         let focus_out = cx.on_focus_out(&focus_handle, window, |this, _event, _window, cx| {
             this.handle_focus_change(false, cx);
+        });
+
+        // End the drag selection when the window loses activation. Releasing the
+        // left button outside the window never delivers `mouse_up`, so the drag
+        // autoscroll keeps running and only stops once the user comes back.
+        let window_activation = cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() && this.selecting {
+                this.selecting = false;
+                this.selection_autoscroll_position = None;
+                cx.notify();
+            }
         });
 
         // GPUI unit tests use a deterministic single-thread scheduler, so real PTY threads must
@@ -1320,6 +1352,8 @@ impl TerminalPane {
             preferences: preferences.clone(),
             settings: TerminalUiSettings::from_preferences(&preferences),
             theme: preferences.theme.clone(),
+            theme_transition: None,
+            theme_dilation_settle_row: None,
             snapshot,
             render_mode,
             snapshot_dirty: false,
@@ -1331,12 +1365,11 @@ impl TerminalPane {
             row_timestamps: Arc::new(TerminalRowTimestampStore::default()),
             metrics,
             metrics_dirty: false,
+            metrics_scale_factor_bits,
             selection: None,
-            pending_paste: None,
-            pending_paste_prefix: None,
             paste_editor: None,
             kitty_file_transmission,
-            kitty_file_transmission_confirm_open: false,
+            kitty_file_transmission_prompt: None,
             tmux_prompt: None,
             dismissed_tmux_message_generation: 0,
             context_menu: None,
@@ -1420,14 +1453,20 @@ impl TerminalPane {
             recorder: None,
             session_log,
             last_session_log_path: None,
-            bell_flash: false,
+            bell_flash_started_at: None,
+            bell_flash_generation: 0,
             terminal_exited: false,
+            crt_power_off_started_at: None,
             ssh_reconnect_state: SshReconnectState::Idle,
             scroll_input_remainder_px: px(0.0),
             smooth_scroll_offset_px: px(0.0),
             smooth_scroll_animation: None,
             smooth_scroll_snapshot_cache: None,
             scrollbar_drag: None,
+            scrollbar_visible: false,
+            scrollbar_hovered: false,
+            scrollbar_hide_deadline: None,
+            scrollbar_hide_task: None,
             horizontal_scroll_offset_px: px(0.0),
             horizontal_scrollbar_drag: None,
             tmux_separator_drag: None,
@@ -1471,7 +1510,7 @@ impl TerminalPane {
                 cache.set_byte_limit(preferences.render_policy.image_cache_bytes);
                 cache
             },
-            layout_cache: Arc::new(Mutex::new(TerminalLayoutCache::default())),
+            layout_cache: Rc::default(),
             background_image_cache: {
                 let mut cache = BackgroundImageRenderCache::default();
                 cache.set_byte_limit(preferences.render_policy.image_cache_bytes);
@@ -1483,6 +1522,7 @@ impl TerminalPane {
             last_pty_resize: None,
             pending_pty_resize: None,
             pty_resize_generation: 0,
+            pty_resize_task: None,
             trzsz_state: TrzszState::new(),
             trzsz_owner_id,
             trzsz_audit_connection_lost: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -1496,7 +1536,7 @@ impl TerminalPane {
             modem_progress: None,
             modem_transfer: None,
             modem_worker: None,
-            _subscriptions: vec![focus_in, focus_out],
+            _subscriptions: vec![focus_in, focus_out, window_activation],
         };
         pane.sync_terminal_output_events_enabled();
         Ok(pane)
@@ -1585,7 +1625,7 @@ impl TerminalPane {
             cx.notify();
         } else {
             // Protocol pixels and animation clocks survive; display resources can be rebuilt.
-            self.layout_cache.lock().clear();
+            self.layout_cache.borrow_mut().clear();
             let images = self.image_cache.suspend();
             // Defer until the current window is back in App.windows too.
             cx.defer(move |cx| {
@@ -1613,11 +1653,19 @@ impl TerminalPane {
         self.snapshot_deferred_since = None;
         self.sync_selection_from_range(selection);
         let backend_reused_rows = snapshot.lines.iter().any(|row| row.line_id != 0);
-        reconcile_snapshot_line_ids(
-            &mut snapshot,
-            &self.snapshot,
-            &mut self.next_snapshot_line_id,
-        );
+        if let Some(cached) = &self.smooth_scroll_snapshot_cache {
+            reconcile_snapshot_line_ids_from_sources(
+                &mut snapshot,
+                &[&self.snapshot, &cached.snapshot],
+                &mut self.next_snapshot_line_id,
+            );
+        } else {
+            reconcile_snapshot_line_ids_from_sources(
+                &mut snapshot,
+                &[&self.snapshot],
+                &mut self.next_snapshot_line_id,
+            );
+        }
         // Raw backend snapshots are stateless; the pane owns frame generation
         // so future render caches can invalidate without changing backends.
         if !backend_reused_rows {
@@ -1815,7 +1863,7 @@ impl TerminalPane {
             && !self.input_tracker.recovered_from_screen
             && self.input_tracker.value.is_empty()
             && self.marked_text.is_none()
-            && self.pending_paste.is_none()
+            && self.paste_editor.is_none()
             && self.tmux_prompt.is_none()
     }
 
@@ -1863,6 +1911,15 @@ impl TerminalPane {
 
     pub fn command_history(&self) -> SharedTerminalCommandHistory {
         self.command_history.clone()
+    }
+
+    pub fn bind_local_shell_history(
+        &mut self,
+        history: SharedTerminalCommandHistory,
+        cx: &mut Context<Self>,
+    ) {
+        history.adopt_pending_local_commands(&self.command_history);
+        self.set_command_history(history, cx);
     }
 
     pub fn set_command_history(
@@ -1932,7 +1989,7 @@ impl TerminalPane {
                 ))
             || self.marked_text.is_some()
             || self.tmux_prompt.is_some()
-            || self.pending_paste.is_some()
+            || self.paste_editor.is_some()
             || self.context_menu.is_some()
             || self.privilege_prompt_inline_hint.is_some()
             || !cursor_row_is_active_input
@@ -2221,12 +2278,17 @@ impl TerminalPane {
             || self.preferences.font_ligatures != preferences.font_ligatures
             || self.preferences.font_size.to_bits() != preferences.font_size.to_bits()
             || self.preferences.font_weight.to_bits() != preferences.font_weight.to_bits()
+            || self.preferences.character_spacing.to_bits()
+                != preferences.character_spacing.to_bits()
             || self.preferences.line_height.to_bits() != preferences.line_height.to_bits();
         let next_settings = TerminalUiSettings::from_preferences(&preferences);
-        if self.preferences.command_folding_enabled != preferences.command_folding_enabled {
+        let command_folding_changed =
+            self.preferences.command_folding_enabled != preferences.command_folding_enabled;
+        if command_folding_changed {
             // Remove the visual mapping before resizing the grid for the gutter.
             // The underlying output remains available when folding is disabled.
             self.command_folding = command_folding::CommandFolding::default();
+            self.command_marks_render_cache_dirty = true;
             self.clear_smooth_scroll_remainder();
             self.clear_terminal_interactions(cx);
             self.set_selection(None);
@@ -2245,8 +2307,16 @@ impl TerminalPane {
         if !next_settings.smooth_scroll {
             self.clear_smooth_scroll_remainder();
         }
+        if !preferences.crt_effect {
+            self.crt_power_off_started_at = None;
+        }
+        if preferences.bell_style == TerminalBellStyle::Off
+            || preferences.bell_policy == TerminalBellPolicy::Silent
+        {
+            self.bell_flash_started_at = None;
+        }
         self.settings = next_settings;
-        self.theme = preferences.theme.clone();
+        self.apply_theme_transition(preferences.theme.clone(), cx);
         self.command_history = preferences.command_history.clone();
         self.image_cache
             .set_byte_limit(preferences.render_policy.image_cache_bytes);
@@ -2257,12 +2327,28 @@ impl TerminalPane {
         // Font resolution is stable across output frames and changes only with typography
         // preferences, so defer the next measurement until the pane is rendered again.
         self.metrics_dirty |= metrics_changed;
-        self.last_pty_resize = None;
-        self.pending_pty_resize = None;
-        self.viewport_scale_factor_bits = None;
+        if metrics_changed || command_folding_changed {
+            // Appearance-only updates must not clear the acknowledged PTY geometry or
+            // arm a redundant SIGWINCH resize in the middle of a theme transition.
+            self.last_pty_resize = None;
+            self.pending_pty_resize = None;
+            self.pty_resize_task = None;
+            self.viewport_scale_factor_bits = None;
+        }
         self.reset_cursor_blink();
         self.wake_terminal_scheduler();
         cx.notify();
+    }
+
+    /// Starts the 260ms retro CRT beam-collapse animation before closing this pane.
+    /// Returns `true` when freshly started, or `false` if CRT is off or already collapsing.
+    pub fn start_crt_power_off(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.preferences.crt_effect || self.crt_power_off_started_at.is_some() {
+            return false;
+        }
+        self.crt_power_off_started_at = Some(Instant::now());
+        cx.notify();
+        true
     }
 
     pub fn set_appearance(
@@ -2277,11 +2363,67 @@ impl TerminalPane {
             self.terminal.lock().set_palette(palette);
             self.snapshot_dirty = true;
         }
-        self.theme = theme.clone();
+        self.apply_theme_transition(theme.clone(), cx);
         self.preferences.theme = theme;
         self.preferences.background = background;
         self.preferences.transparent_background = transparent_background;
         cx.notify();
+    }
+
+    fn apply_theme_transition(&mut self, next_theme: TerminalUiTheme, cx: &App) {
+        self.theme_dilation_settle_row = None;
+        if !next_theme.tokens.motion.enabled
+            || cx.reduce_motion()
+            || self.theme.visual_colors_eq(&next_theme)
+        {
+            self.theme = next_theme;
+            self.theme_transition = None;
+            return;
+        }
+        let duration = oxideterm_gpui_ui::motion::duration(
+            &next_theme.tokens,
+            oxideterm_gpui_ui::motion::MotionDuration::Overlay,
+        );
+        if duration.is_zero() {
+            self.theme = next_theme;
+            self.theme_transition = None;
+            return;
+        }
+        // Keep `self.theme` at the current visual state and advance via VSync in `render`.
+        self.theme_transition = Some(TerminalThemeTransition {
+            from: self.theme.clone(),
+            to: next_theme,
+            started_at: Instant::now(),
+            duration,
+        });
+    }
+
+    pub(super) fn advance_theme_transition(
+        &mut self,
+        now: Instant,
+    ) -> Option<TerminalTransitionColors> {
+        let transition = self.theme_transition.as_ref()?;
+        let elapsed = now.saturating_duration_since(transition.started_at);
+        let progress = if transition.duration.is_zero() {
+            1.0
+        } else {
+            (elapsed.as_secs_f32() / transition.duration.as_secs_f32()).min(1.0)
+        };
+        if progress >= 1.0 {
+            let transition = self.theme_transition.take()?;
+            self.theme = transition.to;
+            // Spread macOS glyph-dilation cache refreshes over a few settled frames so
+            // finishing a theme fade does not rasterize every row in one spike.
+            self.theme_dilation_settle_row = cfg!(target_os = "macos").then_some(0);
+            return None;
+        }
+        // Match the workspace appearance transition's smoothstep easing.
+        let eased = progress * progress * (3.0 - 2.0 * progress);
+        let interpolated = TerminalUiTheme::interpolate(&transition.from, &transition.to, eased);
+        let transition_colors =
+            TerminalTransitionColors::new(&transition.from, &transition.to, &interpolated, eased);
+        self.theme = interpolated;
+        Some(transition_colors)
     }
 
     pub fn with_preference_overrides(
@@ -3574,6 +3716,9 @@ impl TerminalPane {
     }
 
     fn paste_from_clipboard_after(&mut self, prefix: &[u8], cx: &mut Context<Self>) {
+        if self.paste_editor.is_some() {
+            return;
+        }
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
         };
@@ -3584,10 +3729,7 @@ impl TerminalPane {
             return;
         }
         if self.settings.paste_protection && paste_needs_confirmation(&text) {
-            self.pending_paste = Some(Zeroizing::new(text));
-            self.pending_paste_prefix =
-                (!prefix.is_empty()).then(|| Zeroizing::new(prefix.to_vec()));
-            cx.notify();
+            self.open_paste_editor(Zeroizing::new(text), prefix, cx);
             return;
         }
         if !prefix.is_empty() {
@@ -3596,34 +3738,20 @@ impl TerminalPane {
         self.paste_text(&text, cx);
     }
 
-    pub(crate) fn confirm_pending_paste(&mut self, cx: &mut Context<Self>) {
-        let Some(text) = self.pending_paste.take() else {
+    fn resolve_kitty_file_transmission(
+        &mut self,
+        prompt: &KittyFileTransmissionPrompt,
+        allow: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.terminal_exited || self.kitty_file_transmission_prompt.as_ref() != Some(prompt) {
             return;
-        };
-        if let Some(prefix) = self.pending_paste_prefix.take() {
-            self.send_user_protocol_bytes(&prefix, cx);
         }
-        self.paste_text(&text, cx);
-        cx.notify();
-    }
-
-    pub(crate) fn cancel_pending_paste(&mut self, cx: &mut Context<Self>) {
-        self.pending_paste_prefix = None;
-        if self.pending_paste.take().is_some() {
-            cx.notify();
-        }
-    }
-
-    pub(crate) fn confirm_kitty_file_transmission(&mut self, cx: &mut Context<Self>) {
-        self.kitty_file_transmission_confirm_open = false;
+        self.kitty_file_transmission_prompt = None;
+        let result = prompt.resolve(allow);
         let labels = &self.preferences.kitty_file_transmission_labels;
-        let result = self
-            .kitty_file_transmission
-            .as_ref()
-            .ok_or_else(|| std::io::Error::other("Kitty file transmission is unavailable"))
-            .and_then(KittyFileTransmissionControl::authorize_for_session);
         match result {
-            Ok(()) => {
+            Ok(true) if allow => {
                 self.emit_kitty_file_transmission_notice(
                     labels.allowed_title.clone(),
                     labels.allowed_description.clone(),
@@ -3635,14 +3763,7 @@ impl TerminalPane {
                 labels.failed_description.clone(),
                 TerminalNoticeVariant::Error,
             ),
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn deny_kitty_file_transmission(&mut self, cx: &mut Context<Self>) {
-        self.kitty_file_transmission_confirm_open = false;
-        if let Some(control) = &self.kitty_file_transmission {
-            control.deny_for_session();
+            Ok(_) => {}
         }
         cx.notify();
     }
@@ -3687,6 +3808,12 @@ impl TerminalPane {
         let (report, events, mode) = {
             let mut terminal = self.terminal.lock();
             let report = terminal.read_pending_with_budget(budget);
+            if self.session_kind == TerminalSessionKind::LocalPty
+                && report.drained_bytes > 0
+                && let Some(file) = terminal.take_local_history_file()
+            {
+                cx.emit(TerminalPaneEvent::LocalHistoryFile(file));
+            }
             let events = terminal.take_events();
             let mode = terminal.mode();
             (report, events, mode)
@@ -3710,13 +3837,16 @@ impl TerminalPane {
             false
         };
         let mut needs_notify = event_effect.needs_notify || report.changed;
-        if self
-            .kitty_file_transmission
-            .as_ref()
-            .is_some_and(KittyFileTransmissionControl::take_authorization_request)
-            && !self.kitty_file_transmission_confirm_open
+        // The parser can publish a new request before this pane sees the restart.
+        // Leave it pending in the session until its own prompt is resolved.
+        if !self.terminal_exited
+            && let Some(prompt) = self
+                .kitty_file_transmission
+                .as_ref()
+                .and_then(KittyFileTransmissionControl::pending_authorization_prompt)
+            && self.kitty_file_transmission_prompt.as_ref() != Some(&prompt)
         {
-            self.kitty_file_transmission_confirm_open = true;
+            self.kitty_file_transmission_prompt = Some(prompt);
             needs_notify = true;
         }
         if (self.preferences.show_performance_overlay && render_stats_changed)
@@ -4093,14 +4223,42 @@ impl TerminalPane {
                 TerminalEventEffect::notify()
             }
             TerminalEvent::Bell => {
-                self.bell_flash = true;
+                if self.preferences.bell_policy == TerminalBellPolicy::Silent {
+                    return TerminalEventEffect::default();
+                }
+                if self.preferences.bell_policy == TerminalBellPolicy::TabHighlight {
+                    cx.emit(TerminalPaneEvent::BellActivity);
+                }
+                let style = self.preferences.bell_style;
+                if style == TerminalBellStyle::Off {
+                    return TerminalEventEffect::default();
+                }
+                // Throttle rapid consecutive BEL spam so held keys or CLI loops do not strobe.
+                if self
+                    .bell_flash_started_at
+                    .is_some_and(|started| started.elapsed() < Duration::from_millis(160))
+                {
+                    return TerminalEventEffect::default();
+                }
+                let duration_ms = match style {
+                    TerminalBellStyle::Off => 0,
+                    TerminalBellStyle::SoftFlash => 220,
+                    TerminalBellStyle::EdgeGlow => 260,
+                    TerminalBellStyle::CursorPulse => 320,
+                    TerminalBellStyle::HeaderStrip => 280,
+                };
+                self.bell_flash_started_at = Some(Instant::now());
+                self.bell_flash_generation = self.bell_flash_generation.wrapping_add(1);
+                let generation = self.bell_flash_generation;
                 cx.spawn(async move |weak, cx| {
                     cx.background_executor()
-                        .timer(Duration::from_millis(180))
+                        .timer(Duration::from_millis(duration_ms + 24))
                         .await;
                     let _ = weak.update(cx, |this, cx| {
-                        this.bell_flash = false;
-                        cx.notify();
+                        if this.bell_flash_generation == generation {
+                            this.bell_flash_started_at = None;
+                            cx.notify();
+                        }
                     });
                 })
                 .detach();
@@ -4117,12 +4275,11 @@ impl TerminalPane {
                 TerminalEventEffect::notify()
             }
             TerminalEvent::SessionRestarted => {
+                self.kitty_file_transmission_prompt = None;
                 self.terminal_exited = false;
                 self.ssh_reconnect_state = SshReconnectState::Idle;
                 self.win32_pressed_keys.clear();
                 self.tmux_prompt = None;
-                self.pending_paste = None;
-                self.pending_paste_prefix = None;
                 self.paste_editor = None;
                 self.marked_text = None;
                 self.marked_text_caret_utf16 = None;
@@ -4134,10 +4291,14 @@ impl TerminalPane {
                 cx.emit(TerminalPaneEvent::CurrentDirectoryChanged);
                 self.title = String::new().into();
                 self.last_pty_resize = None;
+                self.pending_pty_resize = None;
+                self.pty_resize_task = None;
+                self.viewport_scale_factor_bits = None;
                 self.snapshot_dirty = true;
                 TerminalEventEffect::notify()
             }
             TerminalEvent::ProcessingFailed => {
+                self.kitty_file_transmission_prompt = None;
                 self.ssh_reconnect_state = SshReconnectState::Idle;
                 self.cancel_pending_tmux_mouse();
                 self.notify_trzsz_connection_lost_if_active();
@@ -4155,6 +4316,7 @@ impl TerminalPane {
                 TerminalEventEffect::notify()
             }
             TerminalEvent::StartupFailed => {
+                self.kitty_file_transmission_prompt = None;
                 self.ssh_reconnect_state = SshReconnectState::Idle;
                 self.command_fact_ledger.interrupt_audit_commands();
                 self.cancel_pending_tmux_mouse();
@@ -4164,6 +4326,7 @@ impl TerminalPane {
                 TerminalEventEffect::notify()
             }
             TerminalEvent::ChildExited(code) => {
+                self.kitty_file_transmission_prompt = None;
                 self.ssh_reconnect_state = SshReconnectState::Idle;
                 self.command_fact_ledger.interrupt_audit_commands();
                 self.cancel_pending_tmux_mouse();
@@ -4901,6 +5064,30 @@ impl TerminalPane {
         }
         self.bounds = Some(bounds);
         self.viewport_scale_factor_bits = Some(scale_factor.to_bits());
+        let resize = self.grid_size_for_viewport(bounds, scale_factor);
+
+        if self.last_pty_resize == Some(resize)
+            && (self.snapshot.cols, self.snapshot.rows) == (resize.0, resize.1)
+        {
+            // Returning to the settled viewport must discard any intermediate animation size.
+            self.pending_pty_resize = None;
+            self.pty_resize_task = None;
+            return;
+        }
+        if self.pending_pty_resize == Some(resize) {
+            return;
+        }
+
+        self.pending_pty_resize = Some(resize);
+        self.pty_resize_generation = self.pty_resize_generation.wrapping_add(1);
+        self.schedule_pty_resize(cx);
+    }
+
+    fn grid_size_for_viewport(
+        &self,
+        bounds: Bounds<Pixels>,
+        scale_factor: f32,
+    ) -> (usize, usize, u16, u16) {
         let cell_width = self.metrics.cell_width_f32();
         let line_height = self.metrics.line_height_f32();
         let width = terminal_grid_span_for_viewport(
@@ -4914,27 +5101,32 @@ impl TerminalPane {
         let rows = whole_cells_in_span(height, line_height).max(2);
         let cell_width_px = (cell_width * scale_factor).ceil().max(1.0) as u16;
         let cell_height_px = (line_height * scale_factor).ceil().max(1.0) as u16;
-        let resize = (cols, rows, cell_width_px, cell_height_px);
+        (cols, rows, cell_width_px, cell_height_px)
+    }
 
-        if self.last_pty_resize == Some(resize) {
-            // Returning to the settled viewport must discard any intermediate animation size.
-            self.pending_pty_resize = None;
-            return;
-        }
-        if self.pending_pty_resize == Some(resize) {
-            return;
-        }
-
-        self.pending_pty_resize = Some(resize);
-        self.pty_resize_generation = self.pty_resize_generation.wrapping_add(1);
+    fn schedule_pty_resize(&mut self, cx: &mut Context<Self>) {
         let generation = self.pty_resize_generation;
-        cx.spawn(async move |weak, cx| {
-            cx.background_executor().timer(PTY_RESIZE_DEBOUNCE).await;
-            let _ = weak.update(cx, |view, cx| {
-                view.flush_pending_pty_resize(generation, cx);
-            });
-        })
-        .detach();
+        // The pane owns this retry/acknowledgement loop. Replacing the target, changing
+        // preferences, or dropping the pane cancels it without touching the shared node.
+        self.pty_resize_task = Some(cx.spawn(async move |weak, cx| {
+            loop {
+                cx.background_executor().timer(PTY_RESIZE_DEBOUNCE).await;
+                let retry = weak.update(cx, |view, cx| {
+                    if generation != view.pty_resize_generation {
+                        return false;
+                    }
+                    if view.terminal_exited {
+                        view.pending_pty_resize = None;
+                        return false;
+                    }
+                    view.flush_pending_pty_resize(generation, cx);
+                    view.pending_pty_resize.is_some()
+                });
+                if !matches!(retry, Ok(true)) {
+                    break;
+                }
+            }
+        }));
     }
 
     pub fn resize_grid(
@@ -4942,7 +5134,7 @@ impl TerminalPane {
         cols: usize,
         rows: usize,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
+    ) -> Result<(usize, usize), String> {
         // Preserve the pane's measured cell size while changing only the requested grid.
         let (_, _, cell_width_px, cell_height_px) = self.last_pty_resize.unwrap_or_else(|| {
             (
@@ -4952,27 +5144,41 @@ impl TerminalPane {
                 self.metrics.line_height_f32().ceil().max(1.0) as u16,
             )
         });
+        // A mounted pane cannot expose rows below its physical viewport through
+        // scrollback. Headless/new panes retain the caller's initial geometry.
+        let (cols, rows) = self.bounds.map_or((cols, rows), |bounds| {
+            let (visible_cols, visible_rows, _, _) = self.grid_size_for_viewport(
+                bounds,
+                self.viewport_scale_factor_bits.map_or(1.0, f32::from_bits),
+            );
+            (cols.min(visible_cols), rows.min(visible_rows))
+        });
         let requested = (cols, rows, cell_width_px, cell_height_px);
-        self.pending_pty_resize = Some(requested);
-        self.pty_resize_generation = self.pty_resize_generation.wrapping_add(1);
+        let previous_pending = self.pending_pty_resize.replace(requested);
         self.flush_pending_pty_resize(self.pty_resize_generation, cx);
-        (self.last_pty_resize == Some(requested))
-            .then_some(())
-            .ok_or_else(|| "The terminal backend rejected the requested grid size.".to_string())
+        if self.last_pty_resize != Some(requested) {
+            // Rejected external requests must not outlive their failure response or
+            // replace a pending layout update. Its existing retry task still owns that target.
+            self.pending_pty_resize = previous_pending;
+            return Err("The terminal backend rejected the requested grid size.".to_string());
+        }
+        self.pty_resize_generation = self.pty_resize_generation.wrapping_add(1);
+        self.pty_resize_task = None;
+        if self.pending_pty_resize.is_some() {
+            self.schedule_pty_resize(cx);
+        }
+        Ok((cols, rows))
     }
 
     fn flush_pending_pty_resize(&mut self, generation: u64, cx: &mut Context<Self>) {
         if generation != self.pty_resize_generation {
             return;
         }
-        let Some((cols, rows, cell_width_px, cell_height_px)) = self.pending_pty_resize.take()
-        else {
+        let Some((cols, rows, cell_width_px, cell_height_px)) = self.pending_pty_resize else {
             return;
         };
         let resize = (cols, rows, cell_width_px, cell_height_px);
-        if self.last_pty_resize == Some(resize) {
-            return;
-        }
+        let submitted = self.last_pty_resize == Some(resize);
         // The displayed snapshot can lag an accepted resize. A cell-metric-only
         // update must not wait for a second reflow event that the backend won't emit.
         let grid_changed = self.last_pty_resize.map_or(
@@ -4980,28 +5186,46 @@ impl TerminalPane {
             |(previous_cols, previous_rows, _, _)| (previous_cols, previous_rows) != (cols, rows),
         );
 
-        let next_snapshot = {
+        let next = {
             let mut terminal = self.terminal.lock();
-            terminal
-                .resize_with_cell_size(cols, rows, cell_width_px, cell_height_px)
-                .is_ok()
-                .then(|| terminal.snapshot())
+            if !submitted
+                && terminal
+                    .request_resize(cols, rows, cell_width_px, cell_height_px)
+                    .is_err()
+            {
+                // Backpressure must not discard the latest measured geometry.
+                return;
+            }
+            // Resize acceptance only queues work for SSH. Never wait for its
+            // parser lock on the UI thread, including on acknowledgement retries.
+            terminal.try_render_snapshot(&self.snapshot, true)
         };
-        if let Some(snapshot) = next_snapshot {
+        if !submitted {
+            // Remember acceptance even if the parser is busy, so retries only
+            // observe the grid instead of enqueueing the same resize again.
             self.last_pty_resize = Some(resize);
             if let Some(recorder) = self.recorder.as_mut() {
                 recorder.record_resize(cols, rows);
             }
-            self.clear_smooth_scroll_remainder();
-            self.snapshot = self.stamp_snapshot(snapshot);
-            self.mark_terminal_content_changed(cx);
             if grid_changed {
                 self.autosuggest_input_start = None;
                 // Keep collapse identities while the parser publishes rebased boundaries.
                 self.command_reflow_pending = true;
             }
-            cx.notify();
         }
+        let Some((snapshot, selection, mode)) = next else {
+            return;
+        };
+        if (snapshot.cols, snapshot.rows) == (cols, rows) {
+            self.pending_pty_resize = None;
+        }
+        // A successful incremental read consumes damage, even if the queued
+        // resize has not run yet. Always retain that frame and its selection.
+        self.clear_smooth_scroll_remainder();
+        self.render_mode = mode;
+        self.snapshot = self.stamp_snapshot_with_selection(snapshot, selection);
+        self.mark_terminal_content_changed(cx);
+        cx.notify();
     }
 
     fn content_origin(&self) -> gpui::Point<Pixels> {
@@ -5109,103 +5333,6 @@ fn terminal_timestamp_label(hour: u32, minute: u32, second: u32, millis: u32) ->
     format!("[{hour:02}:{minute:02}:{second:02}.{millis:03}]")
 }
 
-fn record_timestampable_snapshot_rows(
-    store: &mut TerminalRowTimestampStore,
-    snapshot: &TerminalSnapshot,
-    label: &str,
-) {
-    for row in &snapshot.lines {
-        let key = terminal_row_timestamp_identity(row);
-        if key == 0 {
-            continue;
-        }
-        // The snapshot signature is a cheap invalidation key. Cursor-only changes
-        // still fall through to the content signature comparison below.
-        if store
-            .entries
-            .get(&key)
-            .is_some_and(|timestamp| timestamp.source_signature == row.signature)
-        {
-            continue;
-        }
-
-        if terminal_row_has_timestamp_content(row) {
-            let timestamp_signature = terminal_row_timestamp_signature(row);
-            if let Some(timestamp) = store.entries.get_mut(&key) {
-                if timestamp.signature != timestamp_signature {
-                    timestamp.label = label.to_string();
-                    timestamp.signature = timestamp_signature;
-                }
-                timestamp.source_signature = row.signature;
-            } else {
-                store.entries.insert(
-                    key,
-                    TerminalRowTimestamp {
-                        label: label.to_string(),
-                        signature: timestamp_signature,
-                        source_signature: row.signature,
-                    },
-                );
-            }
-        } else {
-            // Blank viewport rows are recycled later. Removing their metadata
-            // prevents new output from inheriting a stale line-modification time.
-            store.entries.remove(&key);
-        }
-    }
-}
-
-fn trim_row_timestamp_history(
-    row_timestamps: &mut HashMap<u64, TerminalRowTimestamp>,
-    retained_rows: usize,
-) {
-    // IDs are process-wide; other terminals can make them arbitrarily sparse.
-    // Batch pruning bounds memory without scanning the cache on every frame.
-    if row_timestamps.len() <= retained_rows.saturating_add(1024) {
-        return;
-    }
-    let mut identities: Vec<_> = row_timestamps.keys().copied().collect();
-    let remove_count = identities.len() - retained_rows;
-    identities.select_nth_unstable(remove_count);
-    let min_identity = identities[remove_count];
-    row_timestamps.retain(|identity, _| *identity >= min_identity);
-}
-
-fn terminal_row_timestamp_signature(row: &TerminalRow) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    row.wrapped.hash(&mut hasher);
-    // Ignore unstyled trailing padding so a grid resize does not restamp output.
-    // Styled blanks and links remain part of the content signature.
-    let content_end = row.cells.iter().rposition(terminal_cell_has_content);
-    let Some(content_end) = content_end else {
-        return hasher.finish();
-    };
-    for cell in &row.cells[..=content_end] {
-        cell.ch.hash(&mut hasher);
-        cell.zerowidth().hash(&mut hasher);
-        cell.wide.hash(&mut hasher);
-        cell.fg.hash(&mut hasher);
-        cell.bg.hash(&mut hasher);
-        cell.attrs.hash(&mut hasher);
-        cell.hyperlink().hash(&mut hasher);
-    }
-    hasher.finish()
-}
-
-fn terminal_row_has_timestamp_content(row: &TerminalRow) -> bool {
-    row.cells.iter().any(terminal_cell_has_content)
-}
-
-/// Explicit styling and links distinguish meaningful blanks from grid padding.
-fn terminal_cell_has_content(cell: &TerminalCell) -> bool {
-    !cell.ch.is_whitespace()
-        || !cell.zerowidth().is_empty()
-        || cell.style_origin.foreground_explicit()
-        || cell.style_origin.background_explicit()
-        || cell.attrs != Default::default()
-        || cell.hyperlink().is_some()
-}
-
 fn hex_color(color: u32) -> String {
     format!("#{:06x}", color & 0x00ff_ffff)
 }
@@ -5239,15 +5366,10 @@ fn terminal_grid_span_for_viewport(
     cell_width: f32,
     left_gutter_width: f32,
 ) -> f32 {
-    // Browser terminals reserve right-side scrollbar chrome outside the grid.
-    // Keep that gutter stable even before scrollback exists so history growth
-    // does not resize the PTY and push the scrollbar outside the viewport.
+    // Overlay scrollbars never subtract from the PTY grid width.
     // Timestamp labels are a visual overlay and must not change PTY columns;
     // toggling them should never reflow scrollback or restamp old rows.
-    (f32::from(viewport_width)
-        - TERMINAL_CONTENT_PADDING * 2.0
-        - left_gutter_width
-        - SCROLLBAR_RESERVED_WIDTH)
+    (f32::from(viewport_width) - TERMINAL_CONTENT_PADDING * 2.0 - left_gutter_width)
         .max(cell_width * 2.0)
 }
 
@@ -5257,7 +5379,9 @@ mod tests {
     use std::{cell::Cell, collections::HashMap, sync::Arc};
 
     use gpui::{AppContext, IntoElement, Render, TestAppContext, div};
-    use oxideterm_terminal::{TerminalAttrs, TerminalCell, TerminalColor, TerminalCursorShape};
+    use oxideterm_terminal::{
+        TerminalAttrs, TerminalCell, TerminalColor, TerminalCursorShape, TerminalRow,
+    };
 
     #[gpui::test]
     fn plugin_text_action_captures_selection_before_focus_or_output_changes(
@@ -5325,6 +5449,17 @@ mod tests {
             }));
             pane.set_render_cache_visible(false, cx);
             pane.feed_recording_output(b"late", cx);
+            let before = pane.terminal.lock().snapshot().display_offset;
+            let history = pane
+                .shared_session()
+                .lock()
+                .history_capture(false, true, None, 16 * 1024 * 1024, &|| false)
+                .unwrap();
+            assert_eq!(
+                history.rows.as_ref().unwrap().last().unwrap().text.as_str(),
+                "late"
+            );
+            assert_eq!(pane.terminal.lock().snapshot().display_offset, before);
             assert_eq!(pane.selected_text_snapshot().as_deref(), Some("kept"));
             let source = pane.terminal.lock().search_source().unwrap();
             assert_eq!(
@@ -5418,6 +5553,98 @@ mod tests {
         }
     }
 
+    #[gpui::test]
+    fn context_menu_captures_openable_link_at_pointer_and_omits_plain_text(
+        cx: &mut TestAppContext,
+    ) {
+        let (pane, cx) = cx.add_window_view(|window, cx| {
+            TerminalPane::new_recording_playback(80, 24, Default::default(), window, cx).unwrap()
+        });
+        cx.simulate_resize(gpui::size(px(800.0), px(600.0)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        pane.update(cx, |pane, cx| {
+            pane.settings.detect_file_paths_as_links = true;
+            pane.feed_recording_output(
+                b"see https://ubuntu.com/esm and /tmp/archive.tar.gz here\r\n",
+                cx,
+            );
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        pane.update(cx, |pane, cx| {
+            pane.bounds = Some(gpui::Bounds::new(
+                gpui::point(px(0.0), px(0.0)),
+                gpui::size(px(800.0), px(600.0)),
+            ));
+            let origin = pane.content_origin();
+            let padding_x = px(pane.terminal_content_padding_x());
+            let cell_width = pane.metrics.cell_width;
+            let cell_x = |col: usize| origin.x + padding_x + cell_width * (col as f32 + 0.5);
+            let cell_y = origin.y + px(TERMINAL_CONTENT_PADDING) + pane.metrics.line_height * 0.5;
+
+            // Right-clicking a URL exposes it for opening from the context menu.
+            pane.open_terminal_context_menu(
+                &gpui::MouseDownEvent {
+                    position: gpui::point(cell_x(10), cell_y),
+                    button: gpui::MouseButton::Right,
+                    ..Default::default()
+                },
+                cx,
+            );
+            let url_link = pane
+                .context_menu
+                .as_ref()
+                .and_then(|menu| menu.link.clone())
+                .expect("right-clicking a URL must capture an openable link");
+            assert_eq!(url_link.kind, TerminalLinkKind::Url);
+            assert_eq!(url_link.target, "https://ubuntu.com/esm");
+
+            // Right-clicking an openable path link captures it and activates through
+            // the same link-opening path as click activation.
+            pane.open_terminal_context_menu(
+                &gpui::MouseDownEvent {
+                    position: gpui::point(cell_x(35), cell_y),
+                    button: gpui::MouseButton::Right,
+                    ..Default::default()
+                },
+                cx,
+            );
+            let path_link = pane
+                .context_menu
+                .as_ref()
+                .and_then(|menu| menu.link.clone())
+                .expect("right-clicking an archive path must capture an openable link");
+            assert_eq!(path_link.kind, TerminalLinkKind::Path);
+            assert_eq!(path_link.target, "/tmp/archive.tar.gz");
+            pane.activate_terminal_link(&path_link, cx);
+            assert_eq!(
+                pane.context_action_requested,
+                Some(TerminalContextAction::PreviewArchiveCommand)
+            );
+            assert_eq!(
+                pane.archive_path_requested.as_deref().map(String::as_str),
+                Some("/tmp/archive.tar.gz")
+            );
+
+            // Right-clicking ordinary non-link text omits the open-link entry.
+            pane.open_terminal_context_menu(
+                &gpui::MouseDownEvent {
+                    position: gpui::point(cell_x(1), cell_y),
+                    button: gpui::MouseButton::Right,
+                    ..Default::default()
+                },
+                cx,
+            );
+            assert_eq!(
+                pane.context_menu
+                    .as_ref()
+                    .and_then(|menu| menu.link.as_ref()),
+                None
+            );
+        });
+    }
+
     #[cfg(unix)]
     #[test]
     fn local_launch_returns_missing_directory_error_before_creating_a_view() {
@@ -5490,7 +5717,7 @@ mod tests {
         );
     }
 
-    struct TerminalTestRoot;
+    pub(super) struct TerminalTestRoot;
 
     struct TerminalBroadcastRecorder {
         delivered: Vec<(TerminalBroadcastInputKind, Vec<u8>)>,
@@ -5506,6 +5733,7 @@ mod tests {
     fn missing_serial_port_is_reported_before_pane_construction() {
         const MISSING_SERIAL_PORT_PATH: &str = "oxideterm-test-missing-serial-port";
         let config = SerialSessionConfig {
+            pre_connect_command: None,
             port_path: MISSING_SERIAL_PORT_PATH.to_string(),
             baud_rate: 115_200,
             data_bits: 8,
@@ -5621,6 +5849,133 @@ mod tests {
     }
 
     #[gpui::test]
+    fn measured_viewport_wins_over_resize_requests_during_window_changes(cx: &mut TestAppContext) {
+        use gpui::{Entity, ParentElement, Styled};
+
+        struct ResizeSurface {
+            pane: Entity<TerminalPane>,
+            panel_height: f32,
+        }
+        impl Render for ResizeSurface {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(div().flex_1().min_h_0().child(self.pane.clone()))
+                    .child(
+                        oxideterm_gpui_ui::motion::auto_height(
+                            &oxideterm_theme::default_tokens(),
+                            "resize-test-panel",
+                            Some(div().h(px(self.panel_height)).into_any_element()),
+                        )
+                        .target_height(self.panel_height),
+                    )
+            }
+        }
+        let (surface, cx) = cx.add_window_view(|window, cx| ResizeSurface {
+            pane: cx.new(|cx| {
+                TerminalPane::new_recording_playback(80, 24, Default::default(), window, cx)
+                    .unwrap()
+            }),
+            panel_height: 0.0,
+        });
+        let pane = surface.read_with(cx, |surface, _| surface.pane.clone());
+        for (width, height, panel_height) in [
+            (1600.0, 1000.0, 0.0),
+            (1600.0, 1000.0, 280.0),
+            (640.0, 300.0, 80.0),
+            (1600.0, 1000.0, 0.0),
+        ] {
+            surface.update(cx, |surface, cx| {
+                surface.panel_height = panel_height;
+                cx.notify();
+            });
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            // Exercise the same animated height container used by the command sender.
+            for frame in 0..6 {
+                cx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                    if frame < 3 {
+                        pane.update(cx, |pane, cx| {
+                            pane.resize_grid(1000, 1000, cx).unwrap();
+                        });
+                    }
+                    window.simulate_next_frame(cx);
+                });
+                cx.run_until_parked();
+                cx.executor().advance_clock(PTY_RESIZE_DEBOUNCE);
+                cx.run_until_parked();
+            }
+            pane.update(cx, |pane, cx| {
+                let bounds = pane
+                    .bounds
+                    .expect("paint must measure the terminal viewport");
+                assert!(f32::from(bounds.size.height) <= height - panel_height);
+                assert!(f32::from(bounds.size.height) > height - panel_height - 4.0);
+                let available = f32::from(bounds.size.height) - TERMINAL_CONTENT_PADDING * 2.0;
+                let row_height = pane.metrics.line_height_f32();
+                assert!(pane.snapshot.rows as f32 * row_height <= available);
+                assert!((pane.snapshot.rows + 1) as f32 * row_height > available);
+                let expected = (pane.snapshot.cols, pane.snapshot.rows);
+                assert_eq!(pane.pending_pty_resize, None);
+                assert_eq!(pane.resize_grid(1000, 1000, cx).unwrap(), expected);
+                assert_eq!(pane.pending_pty_resize, None);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn viewport_shrink_and_external_resize_keep_the_prompt_visible(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_window, _cx| TerminalTestRoot);
+        let pane = cx.update(|window, cx| {
+            cx.new(|cx| {
+                TerminalPane::new_recording_playback(80, 24, Default::default(), window, cx)
+                    .unwrap()
+            })
+        });
+        let bounds = pane.update(cx, |pane, cx| {
+            pane.feed_recording_output(
+                format!("{}prompt> ", "output\r\n".repeat(40)).as_bytes(),
+                cx,
+            );
+            let bounds = gpui::Bounds::new(
+                gpui::point(px(0.0), px(0.0)),
+                gpui::size(
+                    px(640.0),
+                    pane.metrics.line_height * 8.0 + px(TERMINAL_CONTENT_PADDING * 2.0),
+                ),
+            );
+            pane.apply_viewport_bounds(bounds, 1.0, cx);
+            bounds
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(PTY_RESIZE_DEBOUNCE);
+        cx.run_until_parked();
+        pane.update(cx, |pane, cx| {
+            assert_eq!(pane.snapshot.rows, 8);
+            let (cols, rows) = pane.resize_grid(120, 100, cx).unwrap();
+            assert_eq!(rows, 8);
+            assert_eq!((pane.snapshot.cols, pane.snapshot.rows), (cols, rows));
+            let snapshot = pane.terminal.lock().snapshot();
+            assert_eq!(snapshot.display_offset, 0);
+            assert_eq!(snapshot.cursor_row, 7);
+            assert_eq!(snapshot.cursor_col, 8);
+            assert!(
+                pane.terminal
+                    .lock()
+                    .buffer_text()
+                    .trim_end()
+                    .ends_with("prompt>")
+            );
+            assert!(
+                (snapshot.cursor_row + 1) as f32 * pane.metrics.line_height_f32()
+                    <= f32::from(bounds.size.height) - TERMINAL_CONTENT_PADDING * 2.0
+            );
+        });
+    }
+
+    #[gpui::test]
     fn viewport_returning_to_committed_size_cancels_pending_resize(cx: &mut TestAppContext) {
         let (_, cx) = cx.add_window_view(|_window, _cx| TerminalTestRoot);
         let pane = cx.update(|window, cx| {
@@ -5712,8 +6067,7 @@ mod tests {
                 let line_height = pane.metrics.line_height_f32();
                 // Font advances may round just below an integer cell count.
                 // The resized grid must fit, with less than one cell left over.
-                let available_width =
-                    640.0 - horizontal * 2.0 - cell_width - SCROLLBAR_RESERVED_WIDTH;
+                let available_width = 640.0 - horizontal * 2.0 - cell_width;
                 let available_height = 320.0 - vertical * 2.0;
                 let remaining_width = available_width - pane.snapshot.cols as f32 * cell_width;
                 let remaining_height = available_height - pane.snapshot.rows as f32 * line_height;
@@ -6000,6 +6354,68 @@ mod tests {
                 );
             });
         }
+    }
+
+    #[gpui::test]
+    fn theme_change_animates_visual_colors_across_vsync_frames_and_settles(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, cx) = cx.add_window_view(|_window, _cx| TerminalTestRoot);
+        let dark = TerminalUiTheme::from_tokens(oxideterm_theme::ThemeTokens::from_builtin(
+            oxideterm_theme::theme_by_id("default"),
+        ));
+        let light = TerminalUiTheme::from_tokens(oxideterm_theme::ThemeTokens::from_builtin(
+            oxideterm_theme::theme_by_id("solarized-light"),
+        ));
+        let mut initial_preferences = TerminalUiPreferences::default();
+        initial_preferences.theme = dark.clone();
+        let pane = cx.update(|window, cx| {
+            cx.new(|cx| {
+                TerminalPane::new_recording_playback(
+                    DEFAULT_COLS,
+                    DEFAULT_ROWS,
+                    initial_preferences,
+                    window,
+                    cx,
+                )
+                .unwrap()
+            })
+        });
+
+        pane.update(cx, |pane, cx| {
+            let resize_state = Some((DEFAULT_COLS, DEFAULT_ROWS, 8, 16));
+            pane.last_pty_resize = resize_state;
+            pane.viewport_scale_factor_bits = Some(2.0_f32.to_bits());
+            let mut next_preferences = pane.preferences.clone();
+            next_preferences.theme = light.clone();
+            pane.set_preferences(next_preferences, cx);
+            assert_eq!(pane.last_pty_resize, resize_state);
+            assert_eq!(pane.viewport_scale_factor_bits, Some(2.0_f32.to_bits()));
+            assert_eq!(pane.theme.background, dark.background);
+            assert_eq!(pane.preferences.theme.background, light.background);
+            let transition = pane.theme_transition.as_ref().expect("theme transition");
+            let started = transition.started_at;
+            let duration = transition.duration;
+
+            let mid_colors = pane
+                .advance_theme_transition(started + duration / 2)
+                .expect("mid-transition colors");
+            assert_ne!(pane.theme.background, dark.background);
+            assert_ne!(pane.theme.background, light.background);
+            assert_ne!(pane.theme.tokens.terminal.red, dark.tokens.terminal.red);
+            assert_ne!(pane.theme.tokens.terminal.red, light.tokens.terminal.red);
+            assert_ne!(
+                mid_colors
+                    .map_ansi_color(terminal_color_from_hex(light.tokens.terminal.red))
+                    .unwrap(),
+                terminal_color_to_hsla(terminal_color_from_hex(light.tokens.terminal.red))
+            );
+
+            assert!(pane.advance_theme_transition(started + duration).is_none());
+            assert!(pane.theme_transition.is_none());
+            assert_eq!(pane.theme.background, light.background);
+            assert_eq!(pane.theme.tokens.terminal.red, light.tokens.terminal.red);
+        });
     }
 
     #[gpui::test]
@@ -6306,6 +6722,7 @@ mod tests {
                         return pane;
                     }
                     pane.with_serial_session_config(SerialSessionConfig {
+                        pre_connect_command: None,
                         port_path: "test-serial-console".into(),
                         baud_rate: 115_200,
                         data_bits: 8,
@@ -6817,6 +7234,8 @@ mod tests {
 
     fn timestamp_test_snapshot(row: TerminalRow) -> TerminalSnapshot {
         TerminalSnapshot {
+            row_reuse: None,
+            logical_context: Vec::new(),
             generation: 1,
             cols: row.cells.len().max(1),
             rows: 1,
@@ -6840,6 +7259,8 @@ mod tests {
             row.source_id = 100 + index;
         }
         let previous = TerminalSnapshot {
+            row_reuse: None,
+            logical_context: Vec::new(),
             generation: 1,
             cols: 8,
             rows: 3,
@@ -7044,6 +7465,127 @@ mod tests {
         trim_row_timestamp_history(&mut entries, 50);
         assert_eq!(entries.len(), 50);
         assert!(!entries.contains_key(&1));
+    }
+
+    #[gpui::test]
+    fn enter_requests_reconnect_only_for_an_exited_ssh_pane(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_window, _cx| TerminalTestRoot);
+        let pane = cx.update(|window, cx| {
+            cx.new(|cx| {
+                TerminalPane::new_recording_playback(
+                    DEFAULT_COLS,
+                    DEFAULT_ROWS,
+                    TerminalUiPreferences::default(),
+                    window,
+                    cx,
+                )
+                .expect("test terminal pane")
+            })
+        });
+        let key = |name: &str| gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse(name).expect("valid keystroke"),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        pane.update(cx, |pane, cx| {
+            // The reconnect gesture belongs to SSH panes whose shell has exited.
+            // A live session keeps delivering Enter to the shell.
+            pane.session_kind = TerminalSessionKind::SshPty;
+            pane.test_accepts_input = true;
+            assert!(pane.handle_key(&key("enter"), cx));
+            assert_eq!(pane.take_context_action_request(), None);
+
+            pane.handle_terminal_event(TerminalEvent::ChildExited(None), cx);
+
+            // Shift+Enter stays available to the session path.
+            pane.handle_key(&key("shift-enter"), cx);
+            assert_eq!(pane.take_context_action_request(), None);
+
+            assert!(pane.handle_key(&key("enter"), cx));
+            assert_eq!(
+                pane.take_context_action_request(),
+                Some(TerminalContextAction::Reconnect)
+            );
+            // The workspace consumes the request once.
+            assert_eq!(pane.take_context_action_request(), None);
+        });
+    }
+
+    #[gpui::test]
+    fn session_transitions_close_kitty_file_transmission_prompt(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_window, _cx| TerminalTestRoot);
+        let pane = cx.update(|window, cx| {
+            cx.new(|cx| {
+                TerminalPane::new_recording_playback(
+                    DEFAULT_COLS,
+                    DEFAULT_ROWS,
+                    TerminalUiPreferences::default(),
+                    window,
+                    cx,
+                )
+                .expect("test terminal pane")
+            })
+        });
+        pane.update(cx, |pane, cx| {
+            let control = KittyFileTransmissionControl::new();
+            for (name, event) in [
+                ("processing failed", TerminalEvent::ProcessingFailed),
+                ("startup failed", TerminalEvent::StartupFailed),
+                ("child exited", TerminalEvent::ChildExited(Some(1))),
+                ("session restarted", TerminalEvent::SessionRestarted),
+            ] {
+                pane.kitty_file_transmission_prompt = Some(control.authorization_prompt().unwrap());
+                pane.handle_terminal_event(event, cx);
+                assert!(
+                    pane.kitty_file_transmission_prompt.is_none(),
+                    "{name}: stale confirmation must close"
+                );
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn kitty_request_survives_delayed_session_restart_event(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_window, _cx| TerminalTestRoot);
+        let pane = cx.update(|window, cx| {
+            cx.new(|cx| {
+                TerminalPane::new_recording_playback(
+                    DEFAULT_COLS,
+                    DEFAULT_ROWS,
+                    TerminalUiPreferences::default(),
+                    window,
+                    cx,
+                )
+                .expect("test terminal pane")
+            })
+        });
+        pane.update(cx, |pane, cx| {
+            let control = KittyFileTransmissionControl::new();
+            let new_session_control = KittyFileTransmissionControl::new();
+            pane.kitty_file_transmission = Some(control.clone());
+            let old_prompt = control.authorization_prompt().unwrap();
+            pane.kitty_file_transmission_prompt = Some(old_prompt.clone());
+            pane.handle_terminal_event(TerminalEvent::ChildExited(None), cx);
+            pane.kitty_file_transmission = Some(new_session_control.clone());
+            new_session_control.request_authorization();
+            pane.tick(cx);
+            assert!(pane.kitty_file_transmission_prompt.is_none());
+
+            pane.handle_terminal_event(TerminalEvent::SessionRestarted, cx);
+            pane.tick(cx);
+            let current_prompt = pane
+                .kitty_file_transmission_prompt
+                .clone()
+                .expect("the new session's confirmation");
+            pane.resolve_kitty_file_transmission(&old_prompt, true, cx);
+            assert!(
+                pane.kitty_file_transmission_prompt.as_ref() == Some(&current_prompt),
+                "an old dialog callback must leave the new prompt open"
+            );
+            pane.resolve_kitty_file_transmission(&current_prompt, true, cx);
+            new_session_control.request_authorization();
+            assert!(new_session_control.pending_authorization_prompt().is_none());
+        });
     }
 
     #[gpui::test]

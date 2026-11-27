@@ -1,11 +1,330 @@
 use super::*;
 use gpui::{
-    AvailableSpace, IntoElement, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext, point,
-    size,
+    AppContext, AvailableSpace, IntoElement, MouseButton, MouseDownEvent, MouseUpEvent,
+    TestAppContext, point, size,
 };
+use oxideterm_settings::TerminalRightClickAction;
 
 #[path = "../../../oxideterm-terminal/tests/support/ssh_peer.rs"]
 mod ssh_peer;
+
+#[test]
+fn ssh_first_snapshot_uses_the_requested_theme() {
+    let mut peer = ssh_peer::SshPeer::new();
+    let config = SshSessionConfig::from(peer.config.take().unwrap())
+        .with_runtime(peer.runtime.clone())
+        .with_deferred_pty(true);
+    let preferences = TerminalUiPreferences {
+        theme: TerminalUiTheme::new(0xfdf6e3, 0x657b83, 0x657b83),
+        ..Default::default()
+    };
+    let terminal = TerminalPane::ssh_shared_session(config, &preferences);
+    // Read before mounting a pane or waiting for any worker notification.
+    let snapshot = terminal.lock().snapshot();
+    terminal.lock().shutdown();
+    peer.stop();
+    assert_eq!(
+        snapshot.lines[0].cells[0].bg,
+        oxideterm_terminal::TerminalColor::rgb(0xfd, 0xf6, 0xe3)
+    );
+    assert_eq!(
+        snapshot.lines[0].cells[0].fg,
+        oxideterm_terminal::TerminalColor::rgb(0x65, 0x7b, 0x83)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn bash_redraw_over_ssh_preserves_prompt_after_resize_and_scroll() {
+    use oxideterm_terminal::{LocalCommand, LocalPtyConfig, LocalPtySession, TerminalEncoding};
+
+    let mut peer = ssh_peer::SshPeer::new();
+    let config =
+        SshSessionConfig::from(peer.config.take().unwrap()).with_runtime(peer.runtime.clone());
+    let mut terminal = TerminalSession::ssh(config, 80, 24);
+    let (sender, channel) = peer.ready.recv_timeout(Duration::from_secs(5)).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let mut bash = LocalPtySession::spawn_with_config_graphics_and_encoding(
+        80,
+        24,
+        LocalPtyConfig {
+            command: Some(LocalCommand {
+                program: "/bin/bash".into(),
+                args: zeroize::Zeroizing::new(vec![
+                    "--noprofile".into(),
+                    "--norc".into(),
+                    "-i".into(),
+                ]),
+            }),
+            cwd: Some(directory.path().to_path_buf()),
+            load_profile: false,
+            ..Default::default()
+        },
+        Default::default(),
+        TerminalEncoding::Utf8,
+        100,
+    )
+    .unwrap();
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let captured = output.clone();
+    bash.set_output_processor(Some(Arc::new(move |bytes| {
+        captured.lock().extend_from_slice(bytes);
+        bytes.to_vec()
+    })));
+    terminal
+        .write_input(b"PS1='ready> '; printf 'row%02d\\n' {1..30}\r")
+        .unwrap();
+    let activity = terminal.activity_receiver();
+    let mut batch = 0;
+    let mut previous = terminal.snapshot();
+    for (cols, rows, expected) in [
+        (80, 24, "row30"),
+        (40, 8, "size=8 40"),
+        (100, 20, "size=20 100"),
+    ] {
+        if cols != 80 {
+            // Leave a wrapped input line for Readline to redraw on SIGWINCH.
+            terminal.write_input(b"printf 'abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz'; printf '\\nsize='; stty size").unwrap();
+            let (input, _) = peer.input.recv_timeout(Duration::from_secs(5)).unwrap();
+            bash.write_input(&input).unwrap();
+            terminal.resize_with_cell_size(cols, rows, 8, 16).unwrap();
+            // The SSH startup size can precede this request in the transport queue.
+            loop {
+                let accepted = peer.resize.recv_timeout(Duration::from_secs(5)).unwrap();
+                bash.resize(accepted.0 as usize, accepted.1 as usize)
+                    .unwrap();
+                if accepted == (cols as u32, rows as u32) {
+                    break;
+                }
+            }
+            terminal.write_input(b"\r").unwrap();
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            for (input, _) in peer.input.try_iter() {
+                bash.write_input(&input).unwrap();
+            }
+            bash.drain_output();
+            let mut bytes = std::mem::take(&mut *output.lock());
+            if !bytes.is_empty() {
+                // A completed SSH send does not mean the parser consumed it. A
+                // trailing title marker fences this batch without consuming damage.
+                batch += 1;
+                let marker = format!("resize-probe-{batch}");
+                bytes.extend_from_slice(format!("\x1b]2;{marker}\x07").as_bytes());
+                peer.runtime.block_on(sender.data(channel, bytes)).unwrap();
+                peer.runtime.block_on(async {
+                    tokio::time::timeout(Duration::from_secs(5), async {
+                        while terminal.title().as_deref() != Some(marker.as_str()) {
+                            assert!(activity.notified().await);
+                        }
+                    })
+                    .await
+                    .expect("SSH parser did not consume the output batch");
+                });
+            }
+            let scrolled = terminal.scroll_lines_snapshot_incremental(1, &previous);
+            previous = terminal.scroll_lines_snapshot_incremental(-1, &scrolled);
+            let full = terminal.snapshot();
+            // Readline may still be emitting its resize redraw into the local PTY.
+            // Compare after its final prompt reaches the now-quiescent SSH parser.
+            let text = terminal.buffer_text();
+            if text.lines().any(|line| line.trim_end() == expected)
+                && full
+                    .lines
+                    .get(full.cursor_row)
+                    .is_some_and(|line| line.text().trim_end() == "ready>")
+            {
+                let current = terminal.snapshot_incremental(&previous);
+                assert_eq!(
+                    current
+                        .lines
+                        .iter()
+                        .map(|row| row.text())
+                        .collect::<Vec<_>>(),
+                    full.lines.iter().map(|row| row.text()).collect::<Vec<_>>()
+                );
+                assert_eq!(
+                    (current.cursor_row, current.cursor_col),
+                    (full.cursor_row, 7)
+                );
+                assert!(current.cursor_row < rows);
+                previous = current;
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "Bash did not settle at {cols}x{rows}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    bash.shutdown();
+    terminal.shutdown();
+    peer.stop();
+}
+
+#[gpui::test]
+fn accepted_resize_does_not_wait_for_the_ssh_parser(cx: &mut TestAppContext) {
+    let mut peer = ssh_peer::SshPeer::new();
+    let config =
+        SshSessionConfig::from(peer.config.take().unwrap()).with_runtime(peer.runtime.clone());
+    let (_, cx) = cx.add_window_view(|_, _| super::tests::TerminalTestRoot);
+    let pane = cx.update(|window, cx| {
+        cx.new(|cx| {
+            TerminalPane::new_ssh_with_preferences(config, Default::default(), window, cx).unwrap()
+        })
+    });
+    let (sender, channel) = peer.ready.recv_timeout(Duration::from_secs(5)).unwrap();
+    let terminal = pane.read_with(cx, |pane, _| pane.terminal.clone());
+    let activity = terminal.lock().activity_receiver();
+    let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+    let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
+    let release_rx = std::sync::Mutex::new(Some(release_rx));
+    terminal
+        .lock()
+        .set_output_processor(Some(Arc::new(move |bytes| {
+            if let Some(release) = release_rx.lock().unwrap().take() {
+                entered_tx.send(()).unwrap();
+                release.recv_timeout(Duration::from_secs(10)).unwrap();
+            }
+            bytes.to_vec()
+        })));
+    peer.runtime
+        .block_on(sender.data(channel, b"prompt> ".to_vec()))
+        .unwrap();
+    entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    // Completion must precede releasing the parser lock. The timeout only lets a
+    // blocking regression unwind rather than hanging the test process.
+    let (returned_tx, returned_rx) = std::sync::mpsc::sync_channel(1);
+    let release = std::thread::spawn(move || {
+        let returned = returned_rx.recv_timeout(Duration::from_secs(2)).is_ok();
+        release_tx.send(()).unwrap();
+        returned
+    });
+    let accepted = pane.update(cx, |pane, cx| pane.resize_grid(40, 8, cx));
+    let _ = returned_tx.send(());
+    assert!(release.join().unwrap(), "resize waited for the parser lock");
+    assert_eq!(accepted.unwrap(), (40, 8));
+    peer.runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while terminal.lock().snapshot().rows != 8 {
+                assert!(activity.notified().await);
+            }
+        })
+        .await
+        .unwrap();
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(PTY_RESIZE_DEBOUNCE);
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert_eq!((pane.snapshot.cols, pane.snapshot.rows), (40, 8));
+        assert_eq!(pane.pending_pty_resize, None);
+        assert_eq!(pane.snapshot.lines[0].text().trim_end(), "prompt>");
+    });
+    terminal.lock().shutdown();
+    peer.stop();
+}
+
+#[gpui::test]
+fn viewport_resize_recovers_after_ssh_queue_backpressure(cx: &mut TestAppContext) {
+    let mut peer = ssh_peer::SshPeer::new();
+    let config =
+        SshSessionConfig::from(peer.config.take().unwrap()).with_runtime(peer.runtime.clone());
+    let (_, cx) = cx.add_window_view(|_, _| super::tests::TerminalTestRoot);
+    let pane = cx.update(|window, cx| {
+        cx.new(|cx| {
+            TerminalPane::new_ssh_with_preferences(config, Default::default(), window, cx).unwrap()
+        })
+    });
+    let (sender, channel) = peer.ready.recv_timeout(Duration::from_secs(5)).unwrap();
+    let terminal = pane.read_with(cx, |pane, _| pane.terminal.clone());
+    let activity = terminal.lock().activity_receiver();
+    let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+    let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
+    let release_rx = std::sync::Mutex::new(Some(release_rx));
+    terminal
+        .lock()
+        .set_output_processor(Some(Arc::new(move |bytes| {
+            if let Some(release) = release_rx.lock().unwrap().take() {
+                entered_tx.send(()).unwrap();
+                release.recv_timeout(Duration::from_secs(5)).unwrap();
+            }
+            bytes.to_vec()
+        })));
+    let target = pane.update(cx, |pane, cx| {
+        let bounds = Bounds::new(
+            point(px(0.0), px(0.0)),
+            size(
+                px(640.0),
+                pane.metrics.line_height * 8.0 + px(TERMINAL_CONTENT_PADDING * 2.0),
+            ),
+        );
+        pane.apply_viewport_bounds(bounds, 1.0, cx);
+        pane.pending_pty_resize.unwrap()
+    });
+    peer.runtime
+        .block_on(sender.data(channel, b"output\r\nprompt> ".to_vec()))
+        .unwrap();
+    entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    // Hold the real parser while filling its bounded control queue. No resize
+    // failure hook is needed, and releasing the parser restores the same session.
+    let rejected = (0..1024).any(|_| terminal.lock().set_focused(false).is_err());
+    let pending_after_failure = pane.update(cx, |pane, cx| {
+        pane.flush_pending_pty_resize(pane.pty_resize_generation, cx);
+        let error = pane.resize_grid(20, 4, cx).unwrap_err();
+        assert_eq!(
+            error,
+            "The terminal backend rejected the requested grid size."
+        );
+        pane.pending_pty_resize
+    });
+    release_tx.send(()).unwrap();
+    assert!(
+        rejected,
+        "the control queue must actually apply backpressure"
+    );
+    assert_eq!(pending_after_failure, Some(target));
+    peer.runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while terminal.lock().set_focused(false).is_err() {
+                assert!(activity.notified().await);
+            }
+        })
+        .await
+        .unwrap();
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(PTY_RESIZE_DEBOUNCE);
+    cx.run_until_parked();
+    peer.runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while terminal.lock().snapshot().rows != 8 {
+                assert!(activity.notified().await);
+            }
+        })
+        .await
+        .unwrap();
+    });
+    cx.executor().advance_clock(PTY_RESIZE_DEBOUNCE);
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert_eq!((pane.snapshot.cols, pane.snapshot.rows), (target.0, 8));
+        assert_eq!(pane.pending_pty_resize, None);
+        assert!(pane.snapshot.cursor_row < 8);
+        assert!(
+            terminal
+                .lock()
+                .buffer_text()
+                .trim_end()
+                .ends_with("prompt>")
+        );
+    });
+    terminal.lock().shutdown();
+    peer.stop();
+}
 
 #[gpui::test]
 fn ssh_search_refreshes_during_output(cx: &mut TestAppContext) {
@@ -203,7 +522,7 @@ fn mouse_clipboard_paste_overrides_tracking_and_preserves_confirmation(cx: &mut 
             config,
             TerminalUiPreferences {
                 paste_protection: true,
-                right_click_paste: true,
+                right_click_action: TerminalRightClickAction::PasteAlways,
                 middle_click_paste: true,
                 ..Default::default()
             },
@@ -270,10 +589,10 @@ fn mouse_clipboard_paste_overrides_tracking_and_preserves_confirmation(cx: &mut 
         let (before_confirmation, _) = peer.input.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(before_confirmation, b"before-paste");
 
-        pane.update(cx, |pane, cx| {
-            pane.confirm_pending_paste(cx);
-            pane.send_protocol_bytes(b"after-paste", cx);
-        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let submit = cx.debug_bounds("paste-submit").unwrap().center();
+        cx.simulate_click(submit, gpui::Modifiers::none());
+        pane.update(cx, |pane, cx| pane.send_protocol_bytes(b"after-paste", cx));
         let mut received = Vec::new();
         while !received.ends_with(b"after-paste") {
             let (bytes, _) = peer.input.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -285,26 +604,35 @@ fn mouse_clipboard_paste_overrides_tracking_and_preserves_confirmation(cx: &mut 
         );
         cx.update(|window, cx| window.draw(cx).clear(cx));
     }
-    for (button, enabled, expected) in [
+    for (button, right_click_action, middle_click_paste, expected) in [
         (
             MouseButton::Right,
-            false,
+            TerminalRightClickAction::Menu,
+            true,
+            "\x1b[<2;1;1M\x1b[<34;2;1M\x1b[<2;2;1m",
+        ),
+        (
+            MouseButton::Right,
+            TerminalRightClickAction::PasteWithoutMouseTracking,
+            true,
             "\x1b[<2;1;1M\x1b[<34;2;1M\x1b[<2;2;1m",
         ),
         (
             MouseButton::Middle,
+            TerminalRightClickAction::PasteAlways,
             false,
             "\x1b[<1;1;1M\x1b[<33;2;1M\x1b[<1;2;1m",
         ),
         (
             MouseButton::Left,
+            TerminalRightClickAction::PasteAlways,
             true,
             "\x1b[<0;1;1M\x1b[<32;2;1M\x1b[<0;2;1m",
         ),
     ] {
         pane.update(cx, |pane, cx| {
-            pane.settings.right_click_paste = enabled;
-            pane.settings.middle_click_paste = enabled;
+            pane.settings.right_click_action = right_click_action;
+            pane.settings.middle_click_paste = middle_click_paste;
             cx.notify();
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -341,7 +669,7 @@ fn mouse_clipboard_paste_overrides_tracking_and_preserves_confirmation(cx: &mut 
 
 #[gpui::test]
 fn application_scroll_accumulates_small_deltas_until_remote_input(cx: &mut TestAppContext) {
-    use gpui::{ScrollDelta, ScrollWheelEvent, TouchPhase};
+    use gpui::{ScrollDelta, ScrollEvent, TouchPhase};
 
     let mut peer = ssh_peer::SshPeer::new();
     let config =
@@ -396,7 +724,7 @@ fn application_scroll_accumulates_small_deltas_until_remote_input(cx: &mut TestA
             for (direction, steps) in [(1.0, 3), (-1.0, 4)] {
                 for _ in 0..steps {
                     pane.handle_scroll(
-                        &ScrollWheelEvent {
+                        &ScrollEvent {
                             position: point(px(0.0), px(0.0)),
                             delta: ScrollDelta::Pixels(point(
                                 px(0.0),

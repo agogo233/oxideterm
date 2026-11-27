@@ -1544,7 +1544,12 @@ pub enum StartTransferArgs {
     Upload {
         file_session_ref: FileSessionRef,
         remote_path: String,
-        artifact_ref: ArtifactRef,
+        /// Client-owned artifact ref for bounded uploads; mutually exclusive with `local_path`.
+        #[serde(default)]
+        artifact_ref: Option<ArtifactRef>,
+        /// Absolute host local file or directory path for direct streaming upload without the artifact size limit.
+        #[serde(default)]
+        local_path: Option<String>,
         #[serde(default)]
         overwrite: bool,
         #[serde(default)]
@@ -1553,6 +1558,11 @@ pub enum StartTransferArgs {
     Download {
         file_session_ref: FileSessionRef,
         remote_path: String,
+        /// Optional absolute host local file or directory path for direct streaming download without the artifact size limit.
+        #[serde(default)]
+        local_path: Option<String>,
+        #[serde(default)]
+        overwrite: bool,
         #[serde(default)]
         resume: bool,
     },
@@ -1562,6 +1572,14 @@ impl StartTransferArgs {
     pub fn remote_path(&self) -> &str {
         match self {
             Self::Upload { remote_path, .. } | Self::Download { remote_path, .. } => remote_path,
+        }
+    }
+
+    pub fn local_path(&self) -> Option<&str> {
+        match self {
+            Self::Upload { local_path, .. } | Self::Download { local_path, .. } => {
+                local_path.as_deref()
+            }
         }
     }
 }
@@ -1687,6 +1705,7 @@ pub enum PublicToolCall {
     OpenTerminal(OpenTerminalArgs),
     TerminalState(TerminalHandleArgs),
     ReadTerminal(ReadTerminalArgs),
+    TerminalHistory(crate::history::HistoryArgs),
     FindTerminal(FindTerminalArgs),
     SubmitTerminal(SubmitTerminalArgs),
     ResizeTerminal(ResizeTerminalArgs),
@@ -1781,6 +1800,7 @@ impl PublicToolCall {
             Self::OpenTerminal(_) => "terminals_open",
             Self::TerminalState(_) => "terminals_state",
             Self::ReadTerminal(_) => "terminals_read",
+            Self::TerminalHistory(_) => "terminals_history",
             Self::FindTerminal(_) => "terminals_find",
             Self::SubmitTerminal(_) => "terminals_submit",
             Self::ResizeTerminal(_) => "terminals_resize",
@@ -1873,9 +1893,10 @@ impl PublicToolCall {
             Self::OpenTerminal(_) | Self::ResizeTerminal(_) | Self::CloseTerminal(_) => {
                 ToolGroup::TerminalSession
             }
-            Self::TerminalState(_) | Self::ReadTerminal(_) | Self::FindTerminal(_) => {
-                ToolGroup::TerminalObserve
-            }
+            Self::TerminalState(_)
+            | Self::ReadTerminal(_)
+            | Self::FindTerminal(_)
+            | Self::TerminalHistory(_) => ToolGroup::TerminalObserve,
             Self::SubmitTerminal(_) | Self::ControlTerminal(_) => ToolGroup::TerminalInput,
             Self::RecordingsControl(_) | Self::RecordingsStatus(_) => ToolGroup::RecordingControl,
             Self::RecordingsSearch(_) | Self::RecordingsExport(_) => ToolGroup::RecordingContent,
@@ -1998,6 +2019,10 @@ impl PublicToolCall {
                 | Self::FilesMove(_)
                 | Self::FilesRemove(_)
                 | Self::TransferStart(StartTransferArgs::Upload { .. })
+                | Self::TransferStart(StartTransferArgs::Download {
+                    local_path: Some(_),
+                    ..
+                })
                 | Self::WorkspaceApplyEdits(_)
         )
     }
@@ -2072,6 +2097,7 @@ impl PublicToolCall {
             },
             Self::TerminalState(args) | Self::CloseTerminal(args) => args.terminal_ref.to_string(),
             Self::ReadTerminal(args) => args.terminal_ref.to_string(),
+            Self::TerminalHistory(args) => args.target(),
             Self::FindTerminal(args) => args.terminal_ref.to_string(),
             Self::SubmitTerminal(args) => format!(
                 "{} {} {} bytes append_enter={}",
@@ -2252,16 +2278,32 @@ impl PublicToolCall {
                     file_session_ref,
                     remote_path,
                     artifact_ref,
+                    local_path,
                     overwrite,
                     resume,
-                } => format!(
-                    "{file_session_ref} upload {artifact_ref} to {remote_path} overwrite={overwrite} resume={resume}"
-                ),
+                } => match (artifact_ref, local_path) {
+                    (Some(artifact_ref), _) => format!(
+                        "{file_session_ref} upload {artifact_ref} to {remote_path} overwrite={overwrite} resume={resume}"
+                    ),
+                    (None, Some(local_path)) => format!(
+                        "{file_session_ref} upload local {local_path} to {remote_path} overwrite={overwrite} resume={resume}"
+                    ),
+                    (None, None) => format!(
+                        "{file_session_ref} upload to {remote_path} overwrite={overwrite} resume={resume}"
+                    ),
+                },
                 StartTransferArgs::Download {
                     file_session_ref,
                     remote_path,
+                    local_path,
+                    overwrite,
                     resume,
-                } => format!("{file_session_ref} download {remote_path} resume={resume}"),
+                } => match local_path {
+                    Some(local_path) => format!(
+                        "{file_session_ref} download {remote_path} to local {local_path} overwrite={overwrite} resume={resume}"
+                    ),
+                    None => format!("{file_session_ref} download {remote_path} resume={resume}"),
+                },
             },
             Self::TransferStatus(args) | Self::TransferCancel(args) => {
                 args.transfer_ref.to_string()

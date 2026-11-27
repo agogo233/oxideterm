@@ -574,7 +574,14 @@ impl WorkspaceApp {
         div()
             .size_full()
             .min_h_0()
-            .bg(self.workspace_chrome_background(theme.bg))
+            // The enclosing `tab_canvas_surface` owns the base tint when a
+            // background is active so declarative plugin cards retain their
+            // panel vibrancy step.
+            .bg(if self.background_surface_active("plugin") {
+                rgba(0x00000000)
+            } else {
+                rgb(theme.bg)
+            })
             .text_color(rgb(theme.text))
             .child(
                 div()
@@ -582,7 +589,7 @@ impl WorkspaceApp {
                     .size_full()
                     .min_w_0()
                     .overflow_y_scrollbar()
-                    .on_scroll_wheel(cx.listener(|this, _event, _window, cx| {
+                    .on_scroll(cx.listener(|this, _event, _window, cx| {
                         this.close_native_plugin_select(cx);
                     }))
                     .child(
@@ -637,7 +644,7 @@ impl WorkspaceApp {
             .min_h_0()
             .w_full()
             .overflow_y_scrollbar()
-            .on_scroll_wheel(cx.listener(|this, _event, _window, cx| {
+            .on_scroll(cx.listener(|this, _event, _window, cx| {
                 this.close_native_plugin_select(cx);
             }))
             .px_2()
@@ -1462,7 +1469,13 @@ impl WorkspaceApp {
                                 px(self.tokens.metrics.settings_select_popup_gap),
                             ))
                             .position_mode(AnchoredPositionMode::Window)
-                            .child(overlay_content_boundary(popup)),
+                            .child(oxideterm_gpui_ui::motion::popover_zoom_enter(
+                                &self.tokens,
+                                "native-plugin-select-popup",
+                                div().child(overlay_content_boundary(popup)),
+                                -4.0,
+                                point(0.5, 0.0),
+                            )),
                     )
                     .with_priority(oxideterm_gpui_ui::modal::TAURI_POPOVER_LAYER_PRIORITY),
                 )

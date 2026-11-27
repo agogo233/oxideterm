@@ -27,28 +27,35 @@ chrono.workspace = true
 fs2.workspace = true
 gpui.workspace = true
 image.workspace = true
-oxideterm-backend-classification = { path = "../oxideterm-backend-classification" }
 oxideterm-ai = { path = "../oxideterm-ai" }
+oxideterm-gpui-ai = { path = "../oxideterm-gpui-ai" }
 oxideterm-ai-tasks = { path = "../oxideterm-ai-tasks" }
-oxideterm-acp-host-tools = { path = "../oxideterm-acp-host-tools" }
 oxideterm-atomic-file = { path = "../oxideterm-atomic-file" }
 oxideterm-ble = { path = "../oxideterm-ble" }
 oxideterm-app-lock = { path = "../oxideterm-app-lock" }
 oxideterm-cloud-sync = { path = "../oxideterm-cloud-sync" }
 oxideterm-connection-monitor = { path = "../oxideterm-connection-monitor" }
 oxideterm-connections = { path = "../oxideterm-connections" }
-oxideterm-secret-store = { path = "../oxideterm-secret-store" }
 oxideterm-desktop-presence = { path = "../oxideterm-desktop-presence" }
 oxideterm-editor-core = { path = "../oxideterm-editor-core" }
 oxideterm-forwarding = { path = "../oxideterm-forwarding" }
 oxideterm-gpui-cloud-sync = { path = "../oxideterm-gpui-cloud-sync" }
+oxideterm-gpui-audit = { path = "../oxideterm-gpui-audit" }
+oxideterm-gpui-connections = { path = "../oxideterm-gpui-connections" }
+oxideterm-gpui-forwards = { path = "../oxideterm-gpui-forwards" }
 oxideterm-gpui-editor = { path = "../oxideterm-gpui-editor" }
+oxideterm-gpui-host-tools = { path = "../oxideterm-gpui-host-tools" }
 oxideterm-gpui-ide = { path = "../oxideterm-gpui-ide" }
 oxideterm-gpui-markdown = { path = "../oxideterm-gpui-markdown" }
+oxideterm-gpui-file-manager = { path = "../oxideterm-gpui-file-manager" }
+oxideterm-gpui-sftp = { path = "../oxideterm-gpui-sftp" }
+oxideterm-gpui-onboarding = { path = "../oxideterm-gpui-onboarding" }
+oxideterm-gpui-quick-commands = { path = "../oxideterm-gpui-quick-commands" }
 oxideterm-gpui-platform = { path = "../oxideterm-gpui-platform" }
 oxideterm-gpui-remote-desktop = { path = "../oxideterm-gpui-remote-desktop" }
 oxideterm-gpui-settings-view = { path = "../oxideterm-gpui-settings-view" }
 oxideterm-gpui-terminal = { path = "../oxideterm-gpui-terminal" }
+oxideterm-gpui-shell = { path = "../oxideterm-gpui-shell" }
 oxideterm-gpui-ui = { path = "../oxideterm-gpui-ui" }
 oxideterm-editor-syntax = { path = "../oxideterm-editor-syntax" }
 oxideterm-environment = { path = "../oxideterm-environment" }
@@ -66,6 +73,7 @@ oxideterm-plugin-registry = { path = "../oxideterm-plugin-registry" }
 oxideterm-portable-runtime = { path = "../oxideterm-portable-runtime" }
 oxideterm-preview = { path = "../oxideterm-preview" }
 oxideterm-public-mcp = { path = "../oxideterm-public-mcp" }
+oxideterm-public-mcp-host = { path = "../oxideterm-public-mcp-host" }
 oxideterm-quick-commands = { path = "../oxideterm-quick-commands" }
 oxideterm-remote-desktop = { path = "../oxideterm-remote-desktop" }
 oxideterm-render-policy = { path = "../oxideterm-render-policy" }
@@ -77,7 +85,6 @@ oxideterm-sftp = { path = "../oxideterm-sftp" }
 oxideterm-ssh-launch = { path = "../oxideterm-ssh-launch" }
 oxideterm-ssh = { path = "../oxideterm-ssh" }
 oxideterm-terminal = { path = "../oxideterm-terminal" }
-oxideterm-terminal-semantic = { path = "../oxideterm-terminal-semantic", default-features = false }
 oxideterm-terminal-triggers = { path = "../oxideterm-terminal-triggers" }
 oxideterm-terminal-recording = { path = "../oxideterm-terminal-recording" }
 oxideterm-theme = { path = "../oxideterm-theme" }
@@ -85,8 +92,6 @@ oxideterm-topology = { path = "../oxideterm-topology" }
 oxideterm-workspace = { path = "../oxideterm-workspace" }
 oxideterm-wsl-graphics = { path = "../oxideterm-wsl-graphics" }
 parking_lot.workspace = true
-regex.workspace = true
-redb = "2.1"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -98,7 +103,6 @@ tracing-appender.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
 url.workspace = true
-walkdir = "2"
 whoami.workspace = true
 zeroize.workspace = true
 zstd = "0.13"
@@ -108,6 +112,8 @@ embed-resource = "3.0.9"
 zstd = "0.13"
 
 [dev-dependencies]
+rand10.workspace = true
+russh.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 ttf-parser = "0.25"
 
@@ -117,19 +123,10 @@ libc.workspace = true
 [target.'cfg(target_os = "windows")'.dependencies]
 raw-window-handle.workspace = true
 windows = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging"] }
-windows-core.workspace = true
-
-[target.'cfg(target_os = "linux")'.dependencies]
-gstreamer = "0.24.5"
-gstreamer-video = "0.24.5"
-raw-window-handle.workspace = true
-x11-dl = "2.21.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.4"
 objc2-app-kit = "0.3.2"
-objc2-av-foundation = "0.3.2"
-objc2-av-kit = "0.3.2"
 objc2-foundation = "0.3.2"
 raw-window-handle.workspace = true
 

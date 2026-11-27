@@ -1,5 +1,6 @@
 use super::*;
 use oxideterm_connections::SavedUpstreamProxyPolicy;
+use oxideterm_gpui_connections::ble::BleConnectionClues;
 mod persistence;
 use crate::workspace::new_connection::{
     BleOpenRequest, BleStandaloneTarget, BleTraceTarget, MoshConnectionOptions,
@@ -18,22 +19,6 @@ pub(super) enum StandaloneConnectionKind {
     Ble,
     Rdp,
     Vnc,
-}
-
-/// Device identity carried by a BLE session record.
-///
-/// A BLE peripheral handle is assigned by the OS at scan time and cannot be
-/// restored, so the record keeps the discovery clues the resolver matches
-/// against instead of the runtime id.
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-pub(super) struct BleConnectionClues {
-    pub adapter_mac: Option<String>,
-    pub device_mac: Option<String>,
-    pub device_name: Option<String>,
-    /// Platform-local identity for the cache-based direct connect; sync and
-    /// restarts carry it as host-local metadata.
-    pub platform_identifier: Option<String>,
-    pub service_uuid: String,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -167,6 +152,7 @@ impl WorkspaceApp {
         } else {
             // Pending asynchronous launches observe this state before mounting a surface.
             self.standalone_connections.mark_disconnected(connection_id);
+            self.sync_session_retention(cx);
             cx.notify();
         }
     }
@@ -183,15 +169,13 @@ impl WorkspaceApp {
         let Some((title, surface, plan)) = self.standalone_reconnect_plan(connection_id) else {
             return;
         };
+        let Some(connection_attempt_id) = self.begin_standalone_reconnect(connection_id, cx) else {
+            return;
+        };
         if let Some(surface) = surface {
             // A reconnect always receives a new pane or desktop tab identity.
             self.close_standalone_connection_surface(surface, window, cx);
         }
-        let Some(connection_attempt_id) =
-            self.standalone_connections.begin_reconnect(connection_id)
-        else {
-            return;
-        };
 
         let result = match plan {
             StandaloneReconnectPlan::Serial {
@@ -291,6 +275,9 @@ impl WorkspaceApp {
                         write_without_response: saved_profile
                             .map(|profile| profile.write_without_response)
                             .unwrap_or(true),
+                        pre_connect_command: saved_profile
+                            .and_then(|profile| profile.pre_connect_command.clone())
+                            .or_else(|| clues.pre_connect_command.clone()),
                         profile_id: saved_profile_id,
                         form_id: None,
                         standalone: BleStandaloneTarget::Reconnect {
@@ -380,6 +367,7 @@ impl WorkspaceApp {
         }
         self.expanded_standalone_connections.remove(connection_id);
         self.standalone_connections.remove(connection_id);
+        self.sync_session_retention(cx);
         cx.notify();
     }
 
@@ -433,6 +421,7 @@ impl WorkspaceApp {
                     config: current_profile.map_or_else(
                         || config.clone(),
                         |profile| SerialSessionConfig {
+                            pre_connect_command: profile.pre_connect_command.clone(),
                             port_path: profile.port_path.clone(),
                             baud_rate: profile.baud_rate,
                             data_bits: profile.data_bits,
@@ -485,6 +474,7 @@ impl WorkspaceApp {
                     config: current_profile.map_or_else(
                         || config.clone(),
                         |profile| TelnetSessionConfig {
+                            pre_connect_command: profile.pre_connect_command.clone(),
                             line_endings: new_connection::terminal_telnet_line_endings_from_profile(
                                 profile,
                             ),
@@ -528,6 +518,7 @@ impl WorkspaceApp {
                             device_name: profile.device_name.clone(),
                             platform_identifier: profile.platform_identifier.clone(),
                             service_uuid: profile.service_uuid.clone(),
+                            pre_connect_command: profile.pre_connect_command.clone(),
                         },
                     ),
                     terminal_options: current_profile.map_or_else(
@@ -578,6 +569,7 @@ mod tests {
     fn serial_launch() -> StandaloneConnectionLaunch {
         StandaloneConnectionLaunch::Serial {
             config: SerialSessionConfig {
+                pre_connect_command: None,
                 port_path: "/dev/tty.test".to_string(),
                 baud_rate: 115_200,
                 data_bits: 8,
@@ -641,6 +633,7 @@ mod tests {
                 device_name: Some("test-nus".to_string()),
                 platform_identifier: None,
                 service_uuid: "6e400001-b5a3-f393-e0a9-e50e24dcca9e".to_string(),
+                pre_connect_command: None,
             },
             terminal_options: ConnectionTerminalOptions::default(),
         }
@@ -752,6 +745,14 @@ mod tests {
 }
 
 impl StandaloneConnectionRegistry {
+    pub(super) fn closed_records(&self) -> impl Iterator<Item = &StandaloneConnectionRecord> {
+        self.records.iter().filter(|record| {
+            record.readiness == ActiveSessionReadiness::Disconnected
+                && record.surface.is_none()
+                && record.pending_ble.is_none()
+        })
+    }
+
     pub(super) fn records(&self) -> &[StandaloneConnectionRecord] {
         &self.records
     }
@@ -980,6 +981,11 @@ impl StandaloneConnectionRegistry {
             self.records.remove(index);
             self.persist();
         }
+    }
+
+    pub(super) fn remove_closed_records(&mut self, ids: &HashSet<String>) {
+        self.records.retain(|record| !ids.contains(&record.id));
+        self.persist();
     }
 
     pub(super) fn remove(&mut self, id: &str) -> Option<StandaloneConnectionRecord> {

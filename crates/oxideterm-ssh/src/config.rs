@@ -64,6 +64,30 @@ fn authentication_key_suffix(auth: &AuthMethod) -> String {
     format!(":gssapi={digest:x}:delegate={delegate_credentials}")
 }
 
+fn host_key_policy_suffix(
+    strict: bool,
+    trust: Option<bool>,
+    fingerprint: Option<&str>,
+    replacement: Option<&crate::HostKeyReplacement>,
+) -> String {
+    if !strict && trust.is_none() && fingerprint.is_none() && replacement.is_none() {
+        return String::new();
+    }
+    // A different approval must run its own handshake, including any known_hosts write.
+    // Hash the framed public metadata so it cannot introduce delimiters in a route key.
+    let replacement = replacement.map(|change| {
+        (
+            change.host.as_str(),
+            change.port,
+            change.key_type.as_str(),
+            change.previous_fingerprint.as_str(),
+            change.fingerprint.as_str(),
+        )
+    });
+    let policy = format!("{strict}:{trust:?}:{fingerprint:?}:{replacement:?}");
+    format!(":host-key={:x}", Sha256::digest(policy.as_bytes()))
+}
+
 fn algorithm_preferences_key_suffix(preferences: &SshAlgorithmPreferences) -> String {
     if preferences.is_default() {
         return String::new();
@@ -99,6 +123,10 @@ pub struct SshConfig {
     pub auth: AuthMethod,
     #[serde(default = "default_timeout")]
     pub timeout_secs: u64,
+    #[serde(default = "default_keep_alive_interval_secs")]
+    pub keep_alive_interval_secs: u32,
+    #[serde(default = "default_keep_alive_count_max")]
+    pub keep_alive_count_max: u32,
     #[serde(default = "default_cols")]
     pub cols: u32,
     #[serde(default = "default_rows")]
@@ -135,6 +163,12 @@ pub struct SshConfig {
     pub x11_forwarding: Option<X11ForwardPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub post_connect_command: Option<String>,
+    /// Local command that must succeed before this attempt opens a transport.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_connect_command: Option<String>,
+    /// True only while a caller already ran that command for this attempt.
+    #[serde(skip)]
+    pub pre_connect_completed: bool,
 }
 
 impl fmt::Debug for SshConfig {
@@ -146,6 +180,8 @@ impl fmt::Debug for SshConfig {
             .field("username", &self.username)
             .field("auth", &self.auth)
             .field("timeout_secs", &self.timeout_secs)
+            .field("keep_alive_interval_secs", &self.keep_alive_interval_secs)
+            .field("keep_alive_count_max", &self.keep_alive_count_max)
             .field("cols", &self.cols)
             .field("rows", &self.rows)
             .field("proxy_chain", &self.proxy_chain)
@@ -182,6 +218,10 @@ impl fmt::Debug for SshConfig {
             .field(
                 "post_connect_command_configured",
                 &self.post_connect_command.is_some(),
+            )
+            .field(
+                "pre_connect_command_configured",
+                &self.pre_connect_command.is_some(),
             )
             .finish()
     }
@@ -292,8 +332,14 @@ impl SshConfig {
                         totp_key_suffix(hop.totp.as_ref())
                     );
                     let algorithm_suffix = algorithm_preferences_key_suffix(&hop.ssh_algorithms);
+                    let host_key_suffix = host_key_policy_suffix(
+                        hop.strict_host_key_checking,
+                        hop.trust_host_key,
+                        hop.expected_host_key_fingerprint.as_deref(),
+                        None,
+                    );
                     format!(
-                        "{}@{}:{}{}{}{}{}{}{}",
+                        "{}@{}:{}{}{}{}{}{}{}{host_key_suffix}",
                         hop.username,
                         hop.host,
                         hop.port,
@@ -352,13 +398,29 @@ impl SshConfig {
             totp_key_suffix(self.totp.as_ref())
         );
         let algorithm_key = algorithm_preferences_key_suffix(&self.ssh_algorithms);
+        let host_key_suffix = host_key_policy_suffix(
+            self.strict_host_key_checking,
+            self.trust_host_key,
+            self.expected_host_key_fingerprint.as_deref(),
+            self.host_key_replacement.as_ref(),
+        );
         let channel_strategy_key = if self.ssh_channel_strategy.requires_dedicated_consumers() {
             "|channel_strategy=dedicated_per_consumer"
         } else {
             ""
         };
+        let keep_alive_key = if self.keep_alive_interval_secs != default_keep_alive_interval_secs()
+            || self.keep_alive_count_max != default_keep_alive_count_max()
+        {
+            format!(
+                "|keepalive={}:{}",
+                self.keep_alive_interval_secs, self.keep_alive_count_max
+            )
+        } else {
+            String::new()
+        };
         format!(
-            "{}@{}:{}|{}{}{}{}{}{}{}{}{}{}",
+            "{}@{}:{}|{}{}{}{}{}{}{}{}{}{}{keep_alive_key}{host_key_suffix}",
             self.username,
             self.host,
             self.port,
@@ -613,6 +675,8 @@ impl Default for SshConfig {
             username: String::new(),
             auth: AuthMethod::password(""),
             timeout_secs: default_timeout(),
+            keep_alive_interval_secs: default_keep_alive_interval_secs(),
+            keep_alive_count_max: default_keep_alive_count_max(),
             cols: default_cols(),
             rows: default_rows(),
             proxy_chain: None,
@@ -630,6 +694,8 @@ impl Default for SshConfig {
             ssh_algorithms: SshAlgorithmPreferences::default(),
             x11_forwarding: None,
             post_connect_command: None,
+            pre_connect_command: None,
+            pre_connect_completed: false,
         }
     }
 }
@@ -640,6 +706,14 @@ const fn default_port() -> u16 {
 
 const fn default_timeout() -> u64 {
     30
+}
+
+const fn default_keep_alive_interval_secs() -> u32 {
+    oxideterm_connections::DEFAULT_SSH_KEEP_ALIVE_INTERVAL_SECONDS
+}
+
+const fn default_keep_alive_count_max() -> u32 {
+    oxideterm_connections::DEFAULT_SSH_KEEP_ALIVE_COUNT_MAX
 }
 
 const fn default_cols() -> u32 {
@@ -724,11 +798,14 @@ mod tests {
     fn post_connect_command_is_redacted_from_runtime_debug_output() {
         let mut config = SshConfig::password("target", 22, "operator", "pw");
         config.post_connect_command = Some("command-with-private-token".to_string());
+        config.pre_connect_command = Some("local-command-with-private-token".to_string());
 
         let debug = format!("{config:?}");
 
         assert!(!debug.contains("command-with-private-token"));
+        assert!(!debug.contains("local-command-with-private-token"));
         assert!(debug.contains("post_connect_command_configured: true"));
+        assert!(debug.contains("pre_connect_command_configured: true"));
     }
 
     #[test]

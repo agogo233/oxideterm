@@ -11,6 +11,7 @@ SSH · Mosh · Telnet · série · RDP/VNC · SFTP · redirection de ports · é
 Sans compte. Sans abonnement. Sans télémétrie. Sans Electron.
 
 [![Dernière version](https://img.shields.io/github/v/release/AnalyseDeCircuit/oxideterm?label=release)](https://github.com/AnalyseDeCircuit/oxideterm/releases/latest)
+[![Téléchargements](https://img.shields.io/github/downloads/AnalyseDeCircuit/oxideterm/total)](https://github.com/AnalyseDeCircuit/oxideterm/releases)
 [![Plateformes](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-blue)](#install)
 [![Licence](https://img.shields.io/badge/license-GPL--3.0-blue)](../../LICENSE)
 [![Étoiles](https://img.shields.io/github/stars/AnalyseDeCircuit/oxideterm?style=social)](https://github.com/AnalyseDeCircuit/oxideterm/stargazers)
@@ -19,7 +20,8 @@ Sans compte. Sans abonnement. Sans télémétrie. Sans Electron.
 [**Documentation**](https://oxideterm.app) ·
 [**Journal des modifications**](../../.github/release-notes/stable-changelog.md) ·
 [**Signaler un problème**](https://github.com/AnalyseDeCircuit/oxideterm/issues) ·
-[**Groupe WeChat**](https://github.com/AnalyseDeCircuit/oxideterm/issues/752)
+[**Groupe WeChat**](https://github.com/AnalyseDeCircuit/oxideterm/issues/752) ·
+[**Communauté LINUX DO**](https://linux.do/)
 
 [English](../../README.md) | [简体中文](README.zh-Hans.md) | [繁體中文](README.zh-Hant.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Español](README.es.md) | [Italiano](README.it.md) | [Português](README.pt-BR.md) | [Tiếng Việt](README.vi.md)
 
@@ -57,17 +59,31 @@ Mémoire au repos avant et après le passage de Tauri (1.x) à GPUI natif (2.0).
 
 ## Captures d’écran
 
+Les connexions, les ports en écoute, les fichiers et le contenu de l’éditeur présentés dans les captures sont des exemples.
+
+### Écran d’accueil
+
+Rouvrez une connexion enregistrée, ouvrez un terminal local ou importez des connexions depuis l’écran d’accueil.
+
+![Écran d’accueil d’OxideTerm avec les connexions enregistrées et les actions rapides](../../docs/screenshots/welcome.png)
+
 ### Espace de travail mixte
 
 Un terminal SSH, un terminal local, des notes Markdown et SFTP réunis dans un même onglet. Combinez les pages de plusieurs serveurs et de votre machine dans un maximum de 16 volets.
 
 ![Espace de travail à quatre volets réunissant SSH, un terminal local, des notes et SFTP](../../docs/screenshots/mixed-workspace.png)
 
+### Gestionnaire de sessions
+
+Organisez les connexions enregistrées en groupes et importez-les depuis la configuration SSH ou d’autres clients.
+
+![Gestionnaire de sessions avec des connexions de démonstration regroupées](../../docs/screenshots/session-manager.png)
+
 ### Terminal
 
 Une session SSH. La barre latérale présente les outils disponibles sur ce serveur : terminaux supplémentaires, SFTP, IDE et redirection de ports.
 
-![Terminal SSH avec les outils du serveur dans la barre latérale](../../docs/screenshots/terminal/SSHTERMINAL.png)
+![Terminal SSH avec une sortie en couleur et des actions de connexion dans la barre latérale](../../docs/screenshots/terminal/SSHTERMINAL.png)
 
 ### Fichiers
 
@@ -85,14 +101,30 @@ Ouvrez un projet distant et modifiez ses fichiers dans des onglets.
 
 OxideTerm répertorie les ports en écoute sur le serveur. Redirigez-les en un clic ou utilisez une redirection rapide pour des outils comme Jupyter.
 
-![Page des redirections avec les ports détectés sur le serveur](../../docs/screenshots/PORTFORWARD/PORTFORWARD.png)
+![Écran de redirection avec des raccourcis et la liste des ports en écoute sur le serveur](../../docs/screenshots/PORTFORWARD/PORTFORWARD.png)
+
+### Bureau à distance
+
+Ouvrez un bureau RDP dans un onglet. Les commandes en dessous permettent d’ajuster l’affichage ou de se reconnecter.
+
+![Bureau RDP ouvert dans l’espace de travail OxideTerm](../../docs/screenshots/rdp-desktop.png)
+
+### Gestionnaire d’extensions
+
+Gérez les extensions installées et parcourez le catalogue.
+
+![Gestionnaire d’extensions avec la liste des extensions installées et des filtres par catégorie](../../docs/screenshots/plugin-manager.png)
+
+### Synchronisation dans le cloud
+
+Consultez l’état et l’historique de la synchronisation chiffrée sur votre propre serveur.
+
+![Vue d’ensemble de la synchronisation avec des informations de version et un historique de démonstration](../../docs/screenshots/cloud-sync.png)
 
 <details>
-<summary><b>Voyez OxideSens ouvrir un terminal à partir d’une demande en langage naturel</b></summary>
+<summary><b>Voyez comment modifier un fichier dans un conteneur Docker</b></summary>
 
-<a href="../../docs/media/ai-terminal-demo.mp4">
-  <img src="../../docs/media/ai-terminal-demo.gif" alt="OxideSens ouvre un terminal dans OxideTerm" width="720">
-</a>
+![Modification et enregistrement d’un fichier dans un conteneur Docker avec OxideTerm](../../docs/media/container-file-edit.gif)
 
 </details>
 
@@ -106,7 +138,7 @@ Les éléments marqués *(plugin)* s’installent depuis le catalogue de plugins
 
 - Gestionnaire de sessions : recherche, tri, groupes, import et export des connexions, groupes imbriqués, étiquettes, couleurs, icônes et notes
 - Import de `~/.ssh/config`, avec blocs `Match`, chaînes `ProxyJump` et `RemoteCommand` ; les hôtes importés restent synchronisés
-- Import depuis SecureCRT, Xshell, Termius, MobaXterm, WindTerm, Electerm et FinalShell, avec aperçu avant enregistrement
+- Import depuis SecureCRT, Xshell, Termius, MobaXterm, WindTerm, Electerm, FinalShell et XTerminal (SSH), avec aperçu avant enregistrement
 - Filtrage des onglets : tous, pages globales, terminaux locaux ou un serveur ; les sessions masquées continuent de fonctionner
 - Jusqu’à 16 volets par onglet, mêlant terminaux, SFTP, IDE, redirections, notes, paramètres et bureaux distants
 - Fenêtres détachées : déplacer un onglet dans une autre fenêtre puis le ramener sans interrompre ses sessions
@@ -122,7 +154,7 @@ Les éléments marqués *(plugin)* s’installent depuis le catalogue de plugins
 - Recherche par expressions régulières, respect de la casse et requêtes multilignes, indépendante dans chaque volet
 - Intégration de Bash, Zsh, Fish, Nushell et PowerShell : répertoire courant, codes de sortie et repères de commandes ; installation sur les serveurs depuis l’application
 - Repli des commandes terminées avec conservation de leur état de sortie
-- Barre de commandes avec saisie multiligne, historique, suggestions de chemins, complétion et commandes rapides
+- Barre de commandes avec saisie multiligne, historique, complétion de commandes intégrée et personnalisée, et commandes rapides
 - Suggestions approximatives depuis l’historique, et historique persistant par connexion en option
 - Mode de saisie libre pour modifier la commande courante avec la souris
 - Modification des collages multilignes avant envoi, avec annulation et retrait des délimiteurs de blocs de code
@@ -285,14 +317,18 @@ Téléchargez OxideTerm depuis la [dernière version](https://github.com/Analyse
 | Système | x64 | ARM64 |
 |---|---|---|
 | **macOS** | DMG (Intel) | DMG (Apple Silicon) |
-| **Windows** | Installateur (`.exe`) | Installateur (`.exe`) |
+| **Windows** | Installateur (`.exe`) · Portable (`.zip`) | Installateur (`.exe`) · Portable (`.zip`) |
 | **Linux** | AppImage · `.deb` · `.rpm` | AppImage · `.deb` · `.rpm` |
 
 La page de version propose aussi des archives portables, signatures et un fichier `sha256sums.txt` pour vérifier le téléchargement.
 
 ### macOS
 
-Si Gatekeeper bloque l’application, supprimez l’attribut de quarantaine :
+```bash
+brew install --cask AnalyseDeCircuit/tap/oxideterm
+```
+
+Si vous installez le DMG manuellement et que Gatekeeper bloque l’application, supprimez l’attribut de quarantaine :
 
 ```bash
 xattr -cr /Applications/OxideTerm.app
@@ -300,7 +336,12 @@ xattr -cr /Applications/OxideTerm.app
 
 ### Windows
 
-Si SmartScreen affiche un avertissement, choisissez **Informations complémentaires → Exécuter quand même**.
+```powershell
+scoop bucket add extras
+scoop install oxideterm
+```
+
+Si vous lancez l’installateur `.exe` manuellement et que SmartScreen affiche un avertissement, choisissez **Informations complémentaires → Exécuter quand même**.
 
 ### Linux
 
@@ -313,6 +354,9 @@ sudo dpkg -i OxideTerm_*_linux_*.deb && sudo apt-get install -f
 
 # Fedora / RHEL-compatible
 sudo dnf install ./OxideTerm_*_linux_*.rpm
+
+# Arch Linux (AUR)
+yay -S oxideterm-bin
 
 # Nix; updates are managed by Nix
 nix run github:AnalyseDeCircuit/oxideterm
@@ -366,15 +410,19 @@ Avec Nix : `nix build .#oxideterm`, `nix run .#oxideterm` ou `nix develop`. Le b
 
 ### Organisation
 
-Interface, terminaux et SSH partagent un processus Rust. L’agent distant facultatif et les auxiliaires de plateforme sont séparés. Les sorties SSH ou PTY local entrent directement dans `TerminalState`, dessiné par GPUI, sans WebView, pont JSON ni xterm.js.
+Sur ordinateur, l’interface, les sessions de terminal et SSH s’exécutent dans un même processus Rust. L’agent distant facultatif et les utilitaires de la plateforme s’exécutent séparément. L’émulateur traite la sortie du PTY ou du canal SSH, puis GPUI l’affiche. La version pour navigateur réutilise l’émulateur, la surface de rendu et l’interface de l’espace de travail, avec ses propres moyens de connexion.
 
 `NodeRouter` distribue les connexions du pool `SshConnectionRegistry` basé sur DashMap. Terminaux, SFTP, redirections et éditeur partagent ainsi une connexion par serveur, sauf terminal configuré pour une connexion dédiée. Les états sont `connecting → active → idle → link_down → reconnecting`. Une panne de l’hôte de rebond place les serveurs en aval en `link_down`. Chaque règle de redirection a son écouteur. Après reconnexion, les sessions SFTP sont réacquises ; une opération de l’ancienne connexion n’est jamais transférée silencieusement.
 
 ```text
 crates/
-├── oxideterm-gpui-app/        # Desktop app: windows, workspace, settings
-├── oxideterm-gpui-terminal/   # Terminal panes: input, selection, overlays
-├── oxideterm-terminal/        # Terminal model and escape-sequence parsing
+├── oxideterm-gpui-app/        # Desktop windows and runtime integration
+├── oxideterm-gpui-web/        # Browser workspace and transports
+├── oxideterm-gpui-shell/      # Shared workspace frame, tabs and pane layout
+├── oxideterm-gpui-terminal/   # Desktop terminal panes and session integration
+├── oxideterm-gpui-terminal-view/ # Shared canvas, input and standalone TerminalView
+├── oxideterm-terminal-emulator/  # Grid, escape-sequence parsing and snapshots
+├── oxideterm-terminal/        # Native sessions and transport I/O
 ├── oxideterm-ssh/             # SSH connections, NodeRouter, jump hosts
 ├── oxideterm-sftp/            # SFTP sessions and transfers
 ├── oxideterm-forwarding/      # Port forwarding runtime
@@ -382,7 +430,7 @@ crates/
 ├── oxideterm-ai/              # OxideSens: providers, MCP, RAG
 ├── oxideterm-cli/             # The oxideterm command
 ├── oxideterm-i18n/            # Locale catalogs for the 11 interface languages
-└── gpui-ce/                   # Patched copy of GPUI
+└── gpui-pre/                   # Patched copy of GPUI
 ```
 
 À lire (anglais) : [guide de développement](../../docs/development/README.md), [carte des crates](../../docs/development/crate-map.md) et [architecture](../../docs/user-guide/en/architecture.md).
@@ -424,6 +472,12 @@ OxideTerm repose sur ces projets open source :
 - [Tokio](https://tokio.rs) : exécution asynchrone
 - [Wasmtime](https://wasmtime.dev/) : exécution des plugins WASM
 - [tree-sitter](https://tree-sitter.github.io/) : coloration syntaxique de l’éditeur
+
+---
+
+## Liens
+
+- [LINUX DO](https://linux.do/)
 
 ---
 

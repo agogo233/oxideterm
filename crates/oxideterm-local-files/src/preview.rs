@@ -5,9 +5,11 @@ use std::{
 
 use crate::{LocalPreview, LocalPreviewChunk, LocalPreviewMetadata, list_local_archive_contents};
 
-pub const MAX_PREVIEW_SIZE: u64 = 10 * 1024 * 1024;
+use crate::preview_format::{
+    MAX_PREVIEW_SIZE, STREAM_PREVIEW_THRESHOLD, local_file_extension, mime_type_for_extension,
+};
+
 const MAX_PDF_PREVIEW_SIZE: u64 = 100 * 1024 * 1024;
-pub const STREAM_PREVIEW_THRESHOLD: u64 = 256 * 1024;
 
 pub fn read_local_preview(path: &str) -> LocalPreview {
     let path_ref = Path::new(path);
@@ -218,17 +220,6 @@ pub fn local_preview_metadata(path: &str) -> Option<LocalPreviewMetadata> {
     })
 }
 
-pub fn local_file_extension(file_name: &str) -> String {
-    if file_name.starts_with('.') && !file_name[1..].contains('.') {
-        return String::new();
-    }
-    Path::new(file_name)
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .map(|ext| ext.to_lowercase())
-        .unwrap_or_default()
-}
-
 fn looks_binary(bytes: &[u8]) -> bool {
     let sample = &bytes[..bytes.len().min(4096)];
     if sample.iter().filter(|byte| **byte == 0).count() > 10 {
@@ -370,62 +361,6 @@ fn language_for_extension(ext: &str, file_name: &str) -> Option<String> {
     Some(language.to_string())
 }
 
-pub fn mime_type_for_extension(ext: &str) -> String {
-    match ext {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "svg" => "image/svg+xml",
-        "ico" => "image/x-icon",
-        "bmp" => "image/bmp",
-        "mp4" | "m4v" => "video/mp4",
-        "webm" => "video/webm",
-        "ogv" => "video/ogg",
-        "mkv" => "video/x-matroska",
-        "avi" => "video/x-msvideo",
-        "mov" => "video/quicktime",
-        "mp3" => "audio/mpeg",
-        "wav" => "audio/wav",
-        "ogg" | "opus" => "audio/ogg",
-        "flac" => "audio/flac",
-        "m4a" | "aac" => "audio/mp4",
-        "wma" => "audio/x-ms-wma",
-        "ttf" => "font/ttf",
-        "otf" => "font/otf",
-        "woff" => "font/woff",
-        "woff2" => "font/woff2",
-        "pdf" => "application/pdf",
-        "sqlite" | "sqlite3" | "db" | "db3" => "application/vnd.sqlite3",
-        "doc" => "application/msword",
-        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        "xls" => "application/vnd.ms-excel",
-        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        "ppt" => "application/vnd.ms-powerpoint",
-        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        "zip" | "jar" | "war" | "ear" | "apk" | "xpi" | "crx" | "epub" => "application/zip",
-        "js" => "text/javascript",
-        "ts" => "text/typescript",
-        "json" => "application/json",
-        "xml" => "application/xml",
-        "html" | "htm" => "text/html",
-        "css" => "text/css",
-        "md" | "markdown" | "mdx" => "text/markdown",
-        "txt" | "log" | "ini" | "conf" | "cfg" | "env" => "text/plain",
-        "py" => "text/x-python",
-        "rs" => "text/x-rust",
-        "go" => "text/x-go",
-        "java" => "text/x-java",
-        "c" | "h" => "text/x-c",
-        "cpp" | "hpp" | "cc" => "text/x-c++",
-        "sh" | "bash" | "zsh" => "text/x-shellscript",
-        "yaml" | "yml" => "text/yaml",
-        "toml" => "text/x-toml",
-        _ => "application/octet-stream",
-    }
-    .to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -529,4 +464,29 @@ mod tests {
             "application/octet-stream"
         );
     }
+}
+
+pub fn local_inspection_preview(
+    path: &str,
+    detect: impl FnOnce(&str, &[u8]) -> Option<&'static str>,
+) -> Option<LocalPreview> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut header = zeroize::Zeroizing::new([0; 64]);
+    let count = file.read(&mut header[..]).ok()?;
+    let extension = std::path::Path::new(path)
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let mime = detect(&extension, &header[..count])?;
+    let size = file.metadata().ok()?.len();
+    Some(if size > MAX_PREVIEW_SIZE {
+        LocalPreview::TooLarge { size }
+    } else {
+        LocalPreview::Document {
+            path: path.into(),
+            mime_type: mime.into(),
+        }
+    })
 }

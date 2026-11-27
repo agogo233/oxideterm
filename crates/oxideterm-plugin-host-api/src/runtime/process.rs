@@ -12,6 +12,13 @@ const PROCESS_OUTPUT_QUEUE_CAPACITY: usize = 32;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
+fn build_process_command(executable: &Path) -> Result<tokio::process::Command, PluginError> {
+    #[cfg(windows)]
+    let executable = oxideterm_local_command::windows_batch_launch_path(executable)
+        .map_err(|error| PluginError::runtime("process_spawn_failed", error.to_string()))?;
+    Ok(tokio::process::Command::new(executable.as_os_str()))
+}
+
 pub struct NativeProcessPluginRuntime {
     plugin_dir: PathBuf,
     entry: String,
@@ -101,7 +108,7 @@ impl NativeProcessPluginRuntime {
             // Process plugins communicate over host-owned stdio. Do not inherit
             // workspace stdio, because plugin logs/results must be captured and
             // classified by the runtime bridge instead of leaking to the app.
-            let mut command = tokio::process::Command::new(executable);
+            let mut command = build_process_command(&executable)?;
             command
                 .current_dir(&self.plugin_dir)
                 .stdin(Stdio::piped())

@@ -3,7 +3,7 @@
 
 use anyhow::{Context, Result};
 use serde_json::{Map, Value, json};
-use std::time::{SystemTime, UNIX_EPOCH};
+use web_time::{SystemTime, UNIX_EPOCH};
 
 use crate::{
     ParsedTerminalSessionLogTemplate, TerminalSessionLogTemplateError, model::*,
@@ -661,6 +661,59 @@ fn derive_backend_hot_lines(scrollback: i64) -> i64 {
     clamp_backend_hot_lines(clamp_terminal_scrollback(scrollback) * 2)
 }
 
+/// Converts pre-v4 em-relative `terminal.lineHeight` values into the natural
+/// font-height scale so existing profiles keep their visual row density.
+pub(crate) fn migrate_legacy_terminal_line_height(
+    settings: &mut Value,
+    fallback_font_family: FontFamily,
+) -> bool {
+    let Some(old_line_height) = settings
+        .pointer("/terminal/lineHeight")
+        .and_then(Value::as_f64)
+    else {
+        return false;
+    };
+    if !old_line_height.is_finite() {
+        return false;
+    }
+
+    let font_family = settings
+        .pointer("/terminal/fontFamily")
+        .and_then(|value| serde_json::from_value::<FontFamily>(value.clone()).ok())
+        .unwrap_or(fallback_font_family);
+    let converted = ((old_line_height / font_family.reference_natural_line_height_ratio()) * 100.0)
+        .round()
+        / 100.0;
+
+    let Some(terminal) = settings.get_mut("terminal").and_then(Value::as_object_mut) else {
+        return false;
+    };
+    terminal.insert("lineHeight".to_string(), json!(converted));
+    true
+}
+
+/// Converts pre-v4 raw-advance `terminal.characterSpacing` values into the
+/// compact 0.93 baseline scale so existing profiles keep their cell width.
+pub(crate) fn migrate_legacy_terminal_character_spacing(settings: &mut Value) -> bool {
+    let Some(old_spacing) = settings
+        .pointer("/terminal/characterSpacing")
+        .and_then(Value::as_f64)
+    else {
+        return false;
+    };
+    if !old_spacing.is_finite() {
+        return false;
+    }
+
+    let converted =
+        ((old_spacing / TERMINAL_CHARACTER_SPACING_BASELINE_SCALE) * 100.0).round() / 100.0;
+    let Some(terminal) = settings.get_mut("terminal").and_then(Value::as_object_mut) else {
+        return false;
+    };
+    terminal.insert("characterSpacing".to_string(), json!(converted));
+    true
+}
+
 pub fn sanitize_settings_value(raw: Value) -> Result<SanitizedSettings> {
     let saved_version = raw.get("version").and_then(Value::as_u64).unwrap_or(0);
     if saved_version > u64::from(SETTINGS_SCHEMA_VERSION) {
@@ -711,6 +764,21 @@ pub fn sanitize_settings_value(raw: Value) -> Result<SanitizedSettings> {
         );
     }
 
+    if saved_version < 4
+        && raw.pointer("/terminal/lineHeight").is_some()
+        && migrate_legacy_terminal_line_height(&mut settings, FontFamily::default())
+    {
+        migration_warnings
+            .push("Migrated legacy terminal.lineHeight to font-metrics scale".to_string());
+    }
+    if saved_version < 4
+        && raw.pointer("/terminal/characterSpacing").is_some()
+        && migrate_legacy_terminal_character_spacing(&mut settings)
+    {
+        migration_warnings
+            .push("Migrated legacy terminal.characterSpacing to compact 0.93 baseline".to_string());
+    }
+
     for (path, fallback, min, max) in [
         (
             "terminal.scrollback",
@@ -748,6 +816,12 @@ pub fn sanitize_settings_value(raw: Value) -> Result<SanitizedSettings> {
         ("appearance.borderRadius", 6, 0, 16),
         ("appearance.uiFontSize", DEFAULT_UI_FONT_SIZE, 11, 20),
         ("connectionDefaults.port", 22, 1, 65_535),
+        (
+            "sidebarUI.closedSessionRetentionSecs",
+            NO_TIMEOUT_SECS,
+            NO_TIMEOUT_SECS,
+            86_400,
+        ),
         ("sidebarUI.width", 300, 200, 600),
         ("sidebarUI.aiSidebarWidth", 340, 280, 500),
         (
@@ -762,7 +836,6 @@ pub fn sanitize_settings_value(raw: Value) -> Result<SanitizedSettings> {
         ("reconnect.maxAttempts", 5, 1, 20),
         ("reconnect.baseDelayMs", 1000, 500, 10_000),
         ("reconnect.maxDelayMs", 15_000, 5_000, 60_000),
-        ("connectionPool.idleTimeoutSecs", 1800, 0, 86_400),
         (
             "ai.toolUse.maxRounds",
             DEFAULT_AI_TOOL_MAX_ROUNDS,
@@ -795,6 +868,20 @@ pub fn sanitize_settings_value(raw: Value) -> Result<SanitizedSettings> {
         if let Some(value) = get_path_mut(&mut settings, &segments) {
             clamp_i64(value, fallback, min, max, path, &mut validation_warnings);
         }
+    }
+
+    if let Some(value) = settings.pointer_mut("/connectionPool/idleTimeoutSecs")
+        && value.as_i64() != Some(ConnectionPoolSettings::DISCONNECT_IMMEDIATELY_SECS)
+    {
+        // Invalid values must not be rounded or clamped into immediate disconnect.
+        clamp_i64(
+            value,
+            ConnectionPoolSettings::default().idle_timeout_secs,
+            0,
+            86_400,
+            "connectionPool.idleTimeoutSecs",
+            &mut validation_warnings,
+        );
     }
 
     for (path, fallback, validator) in [
@@ -844,7 +931,18 @@ pub fn sanitize_settings_value(raw: Value) -> Result<SanitizedSettings> {
     }
 
     for (path, fallback, min, max) in [
-        ("terminal.lineHeight", 1.2, 0.8, 3.0),
+        (
+            "terminal.characterSpacing",
+            DEFAULT_TERMINAL_CHARACTER_SPACING,
+            MIN_TERMINAL_CHARACTER_SPACING,
+            MAX_TERMINAL_CHARACTER_SPACING,
+        ),
+        (
+            "terminal.lineHeight",
+            DEFAULT_TERMINAL_LINE_HEIGHT,
+            MIN_TERMINAL_LINE_HEIGHT,
+            MAX_TERMINAL_LINE_HEIGHT,
+        ),
         (
             "terminal.backgroundOpacity",
             DEFAULT_TERMINAL_BACKGROUND_OPACITY,
@@ -1734,5 +1832,59 @@ mod tests {
             first.get("id").and_then(Value::as_str)
         );
         assert_eq!(sanitized.settings.ai.active_model, None);
+    }
+
+    #[test]
+    fn migrates_pre_v4_terminal_line_height_preserving_density() {
+        let legacy_jetbrains = sanitize_settings_value(json!({
+            "version": 3,
+            "terminal": {
+                "fontFamily": "jetbrains",
+                "characterSpacing": 1.0,
+                "lineHeight": 1.2
+            }
+        }))
+        .expect("sanitize v3 jetbrains settings");
+        assert_eq!(legacy_jetbrains.settings.terminal.character_spacing, 1.08);
+        assert_eq!(legacy_jetbrains.settings.terminal.line_height, 0.91);
+        assert!(
+            legacy_jetbrains
+                .migration_warnings
+                .iter()
+                .any(|warning| warning.contains("lineHeight"))
+        );
+        assert!(
+            legacy_jetbrains
+                .migration_warnings
+                .iter()
+                .any(|warning| warning.contains("characterSpacing"))
+        );
+
+        let legacy_menlo = sanitize_settings_value(json!({
+            "version": 3,
+            "terminal": {
+                "fontFamily": "menlo",
+                "characterSpacing": 0.93,
+                "lineHeight": 1.2
+            }
+        }))
+        .expect("sanitize v3 menlo settings");
+        assert_eq!(legacy_menlo.settings.terminal.character_spacing, 1.0);
+        assert_eq!(legacy_menlo.settings.terminal.line_height, 1.03);
+
+        let v4_explicit = sanitize_settings_value(json!({
+            "version": 4,
+            "terminal": {
+                "fontFamily": "jetbrains",
+                "characterSpacing": 3.5,
+                "lineHeight": 0.95
+            }
+        }))
+        .expect("sanitize v4 settings");
+        assert_eq!(
+            v4_explicit.settings.terminal.character_spacing,
+            MAX_TERMINAL_CHARACTER_SPACING
+        );
+        assert_eq!(v4_explicit.settings.terminal.line_height, 0.95);
     }
 }

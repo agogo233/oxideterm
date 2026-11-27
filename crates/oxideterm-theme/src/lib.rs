@@ -25,6 +25,38 @@ pub struct TerminalTheme {
     pub bright_white: u32,
 }
 
+impl TerminalTheme {
+    pub fn interpolate(self, target: Self, progress: f32) -> Self {
+        let blend = |from, to| mix(to, from, progress.clamp(0.0, 1.0));
+        Self {
+            background: blend(self.background, target.background),
+            foreground: blend(self.foreground, target.foreground),
+            cursor: blend(self.cursor, target.cursor),
+            selection_background: if progress >= 0.5 {
+                target.selection_background
+            } else {
+                self.selection_background
+            },
+            black: blend(self.black, target.black),
+            red: blend(self.red, target.red),
+            green: blend(self.green, target.green),
+            yellow: blend(self.yellow, target.yellow),
+            blue: blend(self.blue, target.blue),
+            magenta: blend(self.magenta, target.magenta),
+            cyan: blend(self.cyan, target.cyan),
+            white: blend(self.white, target.white),
+            bright_black: blend(self.bright_black, target.bright_black),
+            bright_red: blend(self.bright_red, target.bright_red),
+            bright_green: blend(self.bright_green, target.bright_green),
+            bright_yellow: blend(self.bright_yellow, target.bright_yellow),
+            bright_blue: blend(self.bright_blue, target.bright_blue),
+            bright_magenta: blend(self.bright_magenta, target.bright_magenta),
+            bright_cyan: blend(self.bright_cyan, target.bright_cyan),
+            bright_white: blend(self.bright_white, target.bright_white),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppUiColors {
@@ -54,6 +86,44 @@ pub struct AppUiColors {
 }
 
 impl AppUiColors {
+    pub fn is_light(&self) -> bool {
+        color_relative_luminance(self.bg) >= 0.55
+    }
+
+    pub fn shell_bg(&self) -> u32 {
+        if !self.is_light() {
+            // Dark themes keep shell chrome distinct from the terminal/workspace canvas
+            // via their panel surface, avoiding near-black-on-black collapse.
+            return if self.bg_panel != self.bg {
+                self.bg_panel
+            } else {
+                self.bg_sunken
+            };
+        }
+        // Light themes step peripheral bars and sidebars slightly below the
+        // primary canvas so workspace chrome frames content without heavy borders.
+        if color_relative_luminance(self.bg_panel) < color_relative_luminance(self.bg) {
+            self.bg_panel
+        } else {
+            self.bg_sunken
+        }
+    }
+
+    pub fn shell_active_bg(&self) -> u32 {
+        let shell_bg = self.shell_bg();
+        if color_relative_luminance(self.bg_elevated) > color_relative_luminance(shell_bg) {
+            self.bg_elevated
+        } else if self.bg != shell_bg {
+            self.bg
+        } else {
+            self.bg_hover
+        }
+    }
+
+    pub fn shell_active_tab_bg(&self) -> u32 {
+        self.bg
+    }
+
     pub fn interpolate(self, target: Self, progress: f32) -> Self {
         let blend = |from, to| mix(to, from, progress.clamp(0.0, 1.0));
         Self {
@@ -146,6 +216,7 @@ pub struct UiMetrics {
     pub empty_sidebar_padding_x: f32,
     pub empty_workspace_padding_x: f32,
     pub empty_workspace_padding_y: f32,
+    pub welcome_wordmark_font_size: f32,
     pub titlebar_label_extra_offset: f32,
     pub modal_width: f32,
     pub modal_max_viewport_height_ratio: f32,
@@ -174,6 +245,7 @@ pub struct UiMetrics {
     pub form_caret_width: f32,
     pub form_caret_height: f32,
     pub form_selection_padding_x: f32,
+    pub ui_text_2xs: f32,
     pub ui_text_xs: f32,
     pub ui_text_sm: f32,
     pub ui_text_base: f32,
@@ -285,7 +357,7 @@ impl UiMetrics {
             // Tauri declares the main window minimum size as 800x600.
             window_min_width: 800.0,
             window_min_height: 600.0,
-            tabbar_height: 36.0,
+            tabbar_height: 34.0,
             tabbar_leading_offset: 0.0,
             tab_min_width: 120.0,
             tab_max_width: 240.0,
@@ -297,22 +369,22 @@ impl UiMetrics {
             tab_close_button_size: 16.0,
             tab_close_icon_size: 12.0,
             tab_active_accent_height: 2.0,
-            new_tab_button_width: 36.0,
-            new_tab_button_height: 36.0,
-            activity_bar_width: 48.0,
-            activity_icon_size: 34.0,
-            activity_icon_glyph_size: 19.0,
+            new_tab_button_width: 34.0,
+            new_tab_button_height: 34.0,
+            activity_bar_width: 42.0,
+            activity_icon_size: 30.0,
+            activity_icon_glyph_size: 18.0,
             activity_icon_gap: 4.0,
             sidebar_default_width: 300.0,
             sidebar_min_width: 200.0,
             sidebar_max_width: 600.0,
-            sidebar_header_height: 44.0,
+            sidebar_header_height: 34.0,
             sidebar_resize_handle_width: 4.0,
             sidebar_action_size: 24.0,
             sidebar_action_icon_size: 12.0,
             sidebar_collapse_icon_size: 16.0,
             sidebar_title_font_size: 12.0,
-            divider_width: 24.0,
+            divider_width: 16.0,
             divider_height: 1.0,
             split_handle_size: 5.0,
             min_pane_width: 80.0,
@@ -329,6 +401,7 @@ impl UiMetrics {
             empty_sidebar_padding_x: 16.0,
             empty_workspace_padding_x: 16.0,
             empty_workspace_padding_y: 8.0,
+            welcome_wordmark_font_size: 28.0,
             titlebar_label_extra_offset: 18.0,
             modal_width: 512.0,
             modal_max_viewport_height_ratio: 0.9,
@@ -338,18 +411,18 @@ impl UiMetrics {
             modal_body_gap: 24.0,
             modal_section_gap: 16.0,
             modal_field_gap: 8.0,
-            modal_footer_height: 60.0,
+            modal_footer_height: 52.0,
             modal_footer_padding_x: 16.0,
-            form_input_height: 36.0,
+            form_input_height: 32.0,
             form_input_padding_x: 12.0,
-            form_button_height: 36.0,
+            form_button_height: 32.0,
             form_button_padding_x: 16.0,
-            auth_tab_height: 36.0,
+            auth_tab_height: 32.0,
             auth_tab_padding: 4.0,
             form_port_width: 108.0,
             form_host_port_gap: 16.0,
-            form_label_font_size: 14.0,
-            form_text_font_size: 14.0,
+            form_label_font_size: 13.0,
+            form_text_font_size: 13.0,
             modal_title_font_size: 14.0,
             modal_description_font_size: 14.0,
             form_checkbox_size: 16.0,
@@ -357,24 +430,25 @@ impl UiMetrics {
             form_caret_width: 1.0,
             form_caret_height: 20.0,
             form_selection_padding_x: 2.0,
+            ui_text_2xs: 11.0,
             ui_text_xs: 12.0,
             ui_text_sm: 14.0,
             ui_text_base: 16.0,
             ui_text_2xl: 24.0,
-            ui_button_sm_height: 32.0,
-            ui_button_default_height: 36.0,
+            ui_button_sm_height: 28.0,
+            ui_button_default_height: 32.0,
             ui_button_lg_height: 40.0,
-            ui_button_icon_size: 36.0,
+            ui_button_icon_size: 32.0,
             ui_button_sm_padding_x: 12.0,
             ui_button_default_padding_x: 16.0,
             ui_button_lg_padding_x: 32.0,
-            ui_control_height: 36.0,
-            ui_control_padding_x: 12.0,
+            ui_control_height: 32.0,
+            ui_control_padding_x: 10.0,
             ui_checkbox_size: 16.0,
             ui_checkbox_icon_size: 12.0,
             ui_radio_size: 16.0,
             ui_radio_dot_size: 10.0,
-            ui_tabs_list_height: 36.0,
+            ui_tabs_list_height: 32.0,
             ui_tabs_list_padding: 4.0,
             ui_tabs_trigger_padding_x: 12.0,
             ui_tabs_trigger_padding_y: 6.0,
@@ -405,11 +479,12 @@ impl UiMetrics {
             settings_content_padding: 40.0,
             settings_content_max_width: 896.0,
             settings_content_wide_max_width: 1280.0,
-            settings_nav_width: 224.0,
-            settings_row_gap: 24.0,
-            settings_page_gap: 32.0,
-            settings_card_padding: 20.0,
-            settings_card_gap: 20.0,
+            // Wide enough for longer European category names (e.g. German/Italian) without truncation.
+            settings_nav_width: 228.0,
+            settings_row_gap: 16.0,
+            settings_page_gap: 20.0,
+            settings_card_padding: 16.0,
+            settings_card_gap: 12.0,
             settings_card_title_nudge_y: -4.0,
             settings_select_width: 200.0,
             settings_select_narrow_width: 160.0,
@@ -527,9 +602,9 @@ impl UiMotion {
         Self {
             enabled: true,
             spatial_enabled: true,
-            short_duration_ms: 120,
-            normal_duration_ms: 200,
-            long_duration_ms: 300,
+            short_duration_ms: 90,
+            normal_duration_ms: 150,
+            long_duration_ms: 220,
         }
     }
 
@@ -553,9 +628,9 @@ impl UiMotion {
             UiMotionProfile::Fast => Self {
                 enabled: true,
                 spatial_enabled: true,
-                short_duration_ms: 70,
-                normal_duration_ms: 110,
-                long_duration_ms: 160,
+                short_duration_ms: 75,
+                normal_duration_ms: 120,
+                long_duration_ms: 175,
             },
         }
     }
@@ -677,6 +752,14 @@ impl ThemeTokens {
         };
     }
 
+    /// Override the base panel/surface opacity used over background media while
+    /// preserving a proportional elevation step for cards and floating panels.
+    pub fn apply_surface_opacity(&mut self, opacity: f32) {
+        let base = opacity.clamp(0.0, 1.0);
+        self.metrics.sidebar_vibrancy_alpha = base;
+        self.metrics.panel_vibrancy_alpha = (base + (1.0 - base) * 0.42).clamp(0.0, 1.0);
+    }
+
     pub fn apply_density(&mut self, density: UiDensityProfile) {
         let scale = match density {
             UiDensityProfile::Compact => 0.82,
@@ -703,10 +786,12 @@ impl ThemeTokens {
             &mut self.metrics.searchbar_font_size,
             &mut self.metrics.empty_sidebar_title_font_size,
             &mut self.metrics.empty_sidebar_subtitle_font_size,
+            &mut self.metrics.welcome_wordmark_font_size,
             &mut self.metrics.form_label_font_size,
             &mut self.metrics.form_text_font_size,
             &mut self.metrics.modal_title_font_size,
             &mut self.metrics.modal_description_font_size,
+            &mut self.metrics.ui_text_2xs,
             &mut self.metrics.ui_text_xs,
             &mut self.metrics.ui_text_sm,
             &mut self.metrics.ui_text_base,
@@ -799,30 +884,62 @@ pub fn default_tokens() -> ThemeTokens {
 }
 
 pub fn derive_ui_colors_from_terminal(theme: TerminalTheme) -> AppUiColors {
-    AppUiColors {
-        bg: theme.background,
-        bg_panel: shift(theme.background, 15),
-        bg_card: shift(theme.background, 20),
-        bg_hover: shift(theme.background, 30),
-        bg_active: shift(theme.background, 40),
-        bg_secondary: shift(theme.background, 10),
-        bg_elevated: shift(theme.background, 22),
-        bg_sunken: shift(theme.background, -10),
-        text: theme.foreground,
-        text_muted: theme.bright_black,
-        text_secondary: mix(theme.foreground, theme.bright_black, 0.5),
-        text_heading: shift(theme.foreground, 8),
-        border: shift(theme.background, 30),
-        border_strong: mix(theme.cursor, theme.foreground, 0.6),
-        divider: shift(theme.background, 20),
-        accent: theme.cursor,
-        accent_hover: shift(theme.cursor, -20),
-        accent_text: mix(theme.cursor, theme.background, 0.7),
-        accent_secondary: theme.bright_black,
-        success: theme.green,
-        warning: theme.yellow,
-        error: theme.red,
-        info: theme.blue,
+    let is_light = color_relative_luminance(theme.background) >= 0.55;
+    let accent = theme.cursor;
+    if is_light {
+        // Light backgrounds saturate to white when shifted positively, so step
+        // auxiliary surfaces downward along the neutral ramp instead.
+        AppUiColors {
+            bg: theme.background,
+            bg_panel: shift(theme.background, -8),
+            bg_card: shift(theme.background, -3),
+            bg_hover: shift(theme.background, -14),
+            bg_active: shift(theme.background, -22),
+            bg_secondary: shift(theme.background, -6),
+            bg_elevated: shift(theme.background, 6),
+            bg_sunken: shift(theme.background, -12),
+            text: theme.foreground,
+            text_muted: ensure_minimum_contrast(theme.bright_black, theme.background, 4.5),
+            text_secondary: mix(theme.foreground, theme.bright_black, 0.5),
+            text_heading: shift(theme.foreground, -10),
+            border: shift(theme.background, -28),
+            border_strong: mix(accent, theme.foreground, 0.45),
+            divider: shift(theme.background, -18),
+            accent,
+            accent_hover: shift(accent, -18),
+            accent_text: highest_contrast_across([accent], [0x111111, 0xffffff]),
+            accent_secondary: theme.bright_black,
+            success: theme.green,
+            warning: theme.yellow,
+            error: theme.red,
+            info: theme.blue,
+        }
+    } else {
+        AppUiColors {
+            bg: theme.background,
+            bg_panel: shift(theme.background, 8),
+            bg_card: shift(theme.background, 13),
+            bg_hover: shift(theme.background, 20),
+            bg_active: shift(theme.background, 28),
+            bg_secondary: shift(theme.background, 6),
+            bg_elevated: shift(theme.background, 18),
+            bg_sunken: shift(theme.background, -7),
+            text: theme.foreground,
+            text_muted: ensure_minimum_contrast(theme.bright_black, theme.background, 3.2),
+            text_secondary: mix(theme.foreground, theme.bright_black, 0.55),
+            text_heading: shift(theme.foreground, 10),
+            border: mix(theme.background, theme.foreground, 0.14),
+            border_strong: mix(accent, theme.foreground, 0.45),
+            divider: mix(theme.background, theme.foreground, 0.08),
+            accent,
+            accent_hover: shift(accent, -16),
+            accent_text: highest_contrast_across([accent], [0x111111, 0xffffff]),
+            accent_secondary: theme.bright_black,
+            success: theme.green,
+            warning: theme.yellow,
+            error: theme.red,
+            info: theme.blue,
+        }
     }
 }
 
@@ -1056,5 +1173,81 @@ mod tests {
         tokens.apply_motion(UiMotionProfile::Fast);
         assert!(tokens.motion.spatial_enabled);
         assert!(tokens.motion.scaled_duration_ms(840) < 840);
+    }
+
+    #[test]
+    fn light_terminal_derivation_preserves_distinct_surface_and_border_steps() {
+        let mut terminal = DEFAULT_THEME.terminal;
+        terminal.background = 0xffffff;
+        terminal.foreground = 0x1f2328;
+        terminal.cursor = 0x0969da;
+        terminal.bright_black = 0x8c959f;
+
+        let derived = derive_ui_colors_from_terminal(terminal);
+        assert_ne!(derived.bg, derived.bg_sunken);
+        assert_ne!(derived.bg, derived.bg_panel);
+        assert_ne!(derived.bg_panel, derived.bg_hover);
+        assert_ne!(derived.bg_hover, derived.bg_active);
+        assert_ne!(derived.bg, derived.border);
+        assert!(color_contrast_ratio(derived.text_muted, derived.bg) >= 4.5);
+        assert!(color_contrast_ratio(derived.accent_text, derived.accent) >= 4.5);
+
+        let mut tokens = default_tokens();
+        let base_2xs = tokens.metrics.ui_text_2xs;
+        tokens.apply_ui_font_scale(18.0 / 14.0);
+        assert!(tokens.metrics.ui_text_2xs > base_2xs);
+
+        let dark = theme_by_id("default").terminal;
+        let light = theme_by_id("solarized-light").terminal;
+        let mid = dark.interpolate(light, 0.5);
+        assert_ne!(mid.background, dark.background);
+        assert_ne!(mid.background, light.background);
+        assert_ne!(mid.red, dark.red);
+        assert_ne!(mid.red, light.red);
+        assert_eq!(dark.interpolate(light, 1.0).background, light.background);
+    }
+
+    #[test]
+    fn builtin_themes_separate_shell_chrome_from_workspace_canvas() {
+        for theme in BUILT_IN_THEMES {
+            let ui = ThemeTokens::from_builtin(*theme).ui;
+            assert_ne!(
+                ui.shell_bg(),
+                ui.bg,
+                "{} shell_bg {:06x} must step away from canvas {:06x}",
+                theme.id,
+                ui.shell_bg(),
+                ui.bg
+            );
+            assert!(
+                color_relative_luminance(ui.shell_active_bg())
+                    > color_relative_luminance(ui.shell_bg()),
+                "{} shell_active_bg {:06x} must lift above shell_bg {:06x}",
+                theme.id,
+                ui.shell_active_bg(),
+                ui.shell_bg()
+            );
+            assert_eq!(ui.shell_active_tab_bg(), ui.bg, "{} active tab", theme.id);
+            assert_ne!(
+                ui.shell_active_tab_bg(),
+                ui.shell_bg(),
+                "{} active tab must stay distinct from tab strip",
+                theme.id
+            );
+            assert!(
+                color_contrast_ratio(ui.text, ui.shell_bg()) >= 4.0,
+                "{} text/shell_bg contrast must stay readable",
+                theme.id
+            );
+            if ui.is_light() {
+                assert!(
+                    color_relative_luminance(ui.shell_bg()) < color_relative_luminance(ui.bg),
+                    "{} light shell_bg {:06x} must step below canvas {:06x}",
+                    theme.id,
+                    ui.shell_bg(),
+                    ui.bg
+                );
+            }
+        }
     }
 }

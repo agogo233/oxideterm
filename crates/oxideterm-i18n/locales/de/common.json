@@ -95,7 +95,6 @@
   "layout": {
     "empty": {
       "title": "OxideTerm",
-      "subtitle": "Remote-Verbindungen, Terminals und Betrieb in einem nativen Arbeitsbereich",
       "new_connection": "Neue Verbindung",
       "new_connection_hint": "Eine neue Remote-Verbindung erstellen und speichern",
       "new_local_terminal": "Lokales Terminal",
@@ -1344,9 +1343,28 @@
     "knowledge_base": "Wissensbasis und Speicher",
     "knowledge_base_desc": "Indexieren Sie Markdown- oder Textsammlungen für semantische Suche, Embeddings und OxideSens-Kontext.",
     "external_import": "Externer Verbindungsimport",
-    "external_import_desc": "Importieren Sie Hosts aus SSH-Konfigurationen und unterstützten Terminal-Managern mit Vorschau und Duplikatbehandlung."
+    "external_import_desc": "Importieren Sie Hosts aus SSH-Konfigurationen und unterstützten Terminal-Managern mit Vorschau und Duplikatbehandlung.",
+    "step_overview": "Überblick",
+    "step_disclaimer": "Hinweise",
+    "badge_open_source": "Kostenlos & Open Source · GPL-3.0",
+    "badge_pure_rust": "Reines natives Rust",
+    "badge_no_webview": "Kein WebView · GPUI",
+    "overview_intro": "Ein kostenloser Open-Source-Arbeitsbereich in reinem Rust mit GPUI – ganz ohne WebView-Ballast. Vereint Terminals, Dateiübertragung, Tunnel, Host-Tools und KI in einem Fenster.",
+    "cat_connections": "Verbindungen & Protokolle",
+    "cat_files_dev": "Dateien & Remote-IDE",
+    "cat_ops_ai": "Host-Betrieb & KI",
+    "cat_security_ext": "Sicherheit, Sync & Erweiterungen"
+  },
+  "connection": {
+    "pre_connect": {
+      "too_long": "Der Befehl vor dem Verbinden ist zu lang (max. {limit} Bytes)",
+      "spawn_failed": "Der Befehl vor dem Verbinden konnte nicht gestartet werden",
+      "timeout": "Zeitüberschreitung beim Befehl vor dem Verbinden nach {seconds} Sekunden",
+      "exit_code": "Der Befehl vor dem Verbinden ist mit Rückgabecode {code} fehlgeschlagen"
+    }
   },
   "zen_mode": {
+    "exit": "Zen-Modus beenden",
     "hint": "Zen-Modus — Zum Beenden {{shortcut}} drücken",
     "hint_unbound": "Zen-Modus — Über die Befehlspalette beenden"
   },
@@ -1357,12 +1375,15 @@
     "workspace": "Arbeitsbereich",
     "merge_into_horizontal": "Mit „{{title}}“ zusammenführen (nebeneinander)",
     "merge_into_vertical": "Mit „{{title}}“ zusammenführen (übereinander)",
+    "merge_side_by_side_into": "Nebeneinander zusammenführen mit",
+    "merge_stacked_into": "Übereinander zusammenführen mit",
     "move_pane_to_tab": "In neuen Tab verschieben",
     "move_pane_to_window": "In neues Fenster verschieben",
     "offline": "Offline",
     "cancel_reconnect": "Wiederverbindung abbrechen",
     "reconnect": "Erneut verbinden",
     "rename_tab": "Tab umbenennen",
+    "edit_connection": "Verbindung bearbeiten",
     "rename_tab_description": "Geben Sie einen Namen ein, um diesen Terminal-Tab zu erkennen.",
     "rename_tab_placeholder": "Tab-Name",
     "rename_tab_action": "Umbenennen",
@@ -1373,6 +1394,7 @@
     "copy_title": "Titel kopieren",
     "detach_to_window": "In neues Fenster verschieben",
     "return_to_main_window": "Ins Hauptfenster zurückholen",
+    "switch_to_sidebar": "In Seitenleiste anzeigen",
     "split_into_active_horizontal": "In aktiven Tab einfügen (nebeneinander)",
     "split_into_active_vertical": "In aktiven Tab einfügen (übereinander)",
     "detached_tab_closed": "Dieser Tab wurde geschlossen.",

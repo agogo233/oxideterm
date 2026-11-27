@@ -95,7 +95,6 @@
   "layout": {
     "empty": {
       "title": "OxideTerm",
-      "subtitle": "Connessioni remote, terminali e operazioni in un unico spazio di lavoro nativo",
       "new_connection": "Nuova Connessione",
       "new_connection_hint": "Crea e salva una connessione remota",
       "new_local_terminal": "Terminale locale",
@@ -1344,9 +1343,28 @@
     "knowledge_base": "Base di conoscenza e memoria",
     "knowledge_base_desc": "Indicizza raccolte Markdown o testo per ricerca semantica, embedding e contesto OxideSens.",
     "external_import": "Importazione connessioni esterne",
-    "external_import_desc": "Importa host da configurazioni SSH e gestori terminale supportati con anteprima e gestione duplicati."
+    "external_import_desc": "Importa host da configurazioni SSH e gestori terminale supportati con anteprima e gestione duplicati.",
+    "step_overview": "Panoramica",
+    "step_disclaimer": "Informativa",
+    "badge_open_source": "Gratuito e open source · GPL-3.0",
+    "badge_pure_rust": "Nativo in puro Rust",
+    "badge_no_webview": "Senza WebView · GPUI",
+    "overview_intro": "Uno spazio di lavoro gratuito e open source in puro Rust con GPUI, senza WebView. Riunisci terminali, trasferimenti file, tunnel, strumenti host e IA in una sola finestra.",
+    "cat_connections": "Connessioni e protocolli",
+    "cat_files_dev": "File e sviluppo remoto",
+    "cat_ops_ai": "Gestione host e IA",
+    "cat_security_ext": "Sicurezza, sincronizzazione ed estensioni"
+  },
+  "connection": {
+    "pre_connect": {
+      "too_long": "Il comando pre-connessione è troppo lungo (massimo {limit} byte)",
+      "spawn_failed": "Impossibile avviare il comando pre-connessione",
+      "timeout": "Il comando pre-connessione è scaduto dopo {seconds} secondi",
+      "exit_code": "Il comando pre-connessione non è riuscito (codice di uscita {code})"
+    }
   },
   "zen_mode": {
+    "exit": "Esci dalla modalità Zen",
     "hint": "Modalità Zen — Premi {{shortcut}} per uscire",
     "hint_unbound": "Modalità Zen — Esci dalla tavolozza dei comandi"
   },
@@ -1357,12 +1375,15 @@
     "workspace": "Area di lavoro",
     "merge_into_horizontal": "Unisci a «{{title}}» (affiancati)",
     "merge_into_vertical": "Unisci a «{{title}}» (sovrapposti)",
+    "merge_side_by_side_into": "Unisci affiancati con",
+    "merge_stacked_into": "Unisci sovrapposti con",
     "move_pane_to_tab": "Sposta in una nuova scheda",
     "move_pane_to_window": "Sposta in una nuova finestra",
     "offline": "Offline",
     "cancel_reconnect": "Annulla riconnessione",
     "reconnect": "Riconnetti",
     "rename_tab": "Rinomina scheda",
+    "edit_connection": "Modifica connessione",
     "rename_tab_description": "Inserisci un nome per identificare questa scheda del terminale.",
     "rename_tab_placeholder": "Nome scheda",
     "rename_tab_action": "Rinomina",
@@ -1373,6 +1394,7 @@
     "copy_title": "Copia titolo",
     "detach_to_window": "Sposta in nuova finestra",
     "return_to_main_window": "Riporta alla finestra principale",
+    "switch_to_sidebar": "Mostra nella barra laterale",
     "split_into_active_horizontal": "Unisci alla scheda attiva (affiancate)",
     "split_into_active_vertical": "Unisci alla scheda attiva (sovrapposte)",
     "detached_tab_closed": "Questa scheda è stata chiusa.",

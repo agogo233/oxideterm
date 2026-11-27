@@ -1,18 +1,19 @@
 use std::{path::PathBuf, sync::Arc, time::Instant};
 
 use gpui::{
-    Anchor, AnchoredPositionMode, AnyElement, App, ClipboardItem, Context, ExternalPaths,
-    FocusHandle, Focusable, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Render, SharedString, Window, anchored, deferred, div, point, prelude::*, px, rgb, rgba,
+    Anchor, AnchoredPositionMode, AnyElement, App, BoxShadow, ClipboardItem, Context,
+    ExternalPaths, FocusHandle, Focusable, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Render, SharedString, Window, anchored, deferred, div, point, prelude::*, px,
+    relative, rgb, rgba,
 };
 use oxideterm_gpui_ui::button::{
     ButtonRadius, ContextChipOptions, IconButtonOptions, context_chip, icon_button,
 };
 use oxideterm_gpui_ui::confirm::{ConfirmDialogVariant, ConfirmDialogView, confirm_dialog};
 use oxideterm_gpui_ui::context_menu::{
-    ContextMenuItemKind, context_menu_action, context_menu_backdrop, context_menu_content,
-    context_menu_event_boundary, context_menu_item, context_menu_item_with_shortcut,
-    context_menu_separator,
+    context_menu_action, context_menu_backdrop, context_menu_content, context_menu_event_boundary,
+    context_menu_item_with_icon, context_menu_item_with_icon_and_shortcut, context_menu_separator,
+    context_menu_shortcut,
 };
 use oxideterm_gpui_ui::menu::menu_content;
 use oxideterm_gpui_ui::modal::{TAURI_POPOVER_LAYER_PRIORITY, overlay_content_boundary};
@@ -20,17 +21,18 @@ use oxideterm_gpui_ui::progress::progress;
 use oxideterm_gpui_ui::scroll::ScrollableElement;
 use oxideterm_gpui_ui::separator::{SeparatorOrientation, separator};
 use oxideterm_terminal::{
-    BleConnectionStatus, DetectedModemProtocol, ModemTransferDirection, SerialControlLine,
-    SerialDisplayMode, SerialFlowControl, SerialLineEnding, SerialParity, SerialRuntimeOptions,
-    SerialSendMode, SerialSessionConfig, TermMode, TerminalCommandMark, TerminalCursorShape,
-    TerminalLifecycle, TerminalSessionKind, TerminalSnapshot, TmuxAction, TmuxUiState,
+    BleConnectionStatus, DetectedModemProtocol, KittyFileTransmissionControl,
+    KittyFileTransmissionPrompt, ModemTransferDirection, SerialControlLine, SerialDisplayMode,
+    SerialFlowControl, SerialLineEnding, SerialParity, SerialRuntimeOptions, SerialSendMode,
+    SerialSessionConfig, TermMode, TerminalCommandMark, TerminalCursorShape, TerminalLifecycle,
+    TerminalSessionKind, TerminalSnapshot, TmuxAction, TmuxUiState,
 };
 
 use super::{
     BACKGROUND_IMAGE_COMPLETION_POLL_INTERVAL, ImageRenderCache, ModemProgressState,
     SmoothScrollSnapshotCache, TerminalBleStatus, TerminalCommandNavigationDirection,
     TerminalContextAction, TerminalContextMenu, TerminalPane, TerminalPaneEvent, TmuxPromptKind,
-    TmuxPromptState, command_mark_ui_available,
+    TmuxPromptState, command_mark_ui_available, reconcile_snapshot_line_ids_from_sources,
 };
 use crate::background_cache::background_display_target;
 use crate::terminal_ui::*;
@@ -39,7 +41,7 @@ use crate::terminal_view::*;
 // Bound stale frames under continuous output when the parser repeatedly wins the lock.
 const MAX_SNAPSHOT_DEFER_DURATION: std::time::Duration = std::time::Duration::from_millis(32);
 
-const TERMINAL_CONTEXT_MENU_WIDTH: f32 = 220.0;
+const TERMINAL_CONTEXT_MENU_WIDTH: f32 = 228.0;
 const TERMINAL_CONTROL_ROW_HEIGHT: f32 = 34.0;
 const SERIAL_CONTROL_BUTTON_RADIUS: f32 = 999.0;
 // Keep diagnostic chrome away from the prompt and command text at the left edge.
@@ -180,7 +182,7 @@ fn external_paths_for_local_terminal(paths: &[PathBuf]) -> Option<String> {
     Some(input)
 }
 
-const TERMINAL_VISUAL_BELL_OVERLAY_ALPHA: u8 = 0x66;
+const TERMINAL_VISUAL_BELL_MAX_SOFT_ALPHA: f32 = 112.0;
 
 fn terminal_pane_base_is_transparent(has_window_background: bool) -> bool {
     // Content-scoped images paint inside the pane above its fallback color.
@@ -189,8 +191,22 @@ fn terminal_pane_base_is_transparent(has_window_background: bool) -> bool {
     has_window_background
 }
 
-fn terminal_visual_bell_overlay_color(bell_background: u32) -> u32 {
-    serial_color_alpha(bell_background, TERMINAL_VISUAL_BELL_OVERLAY_ALPHA)
+fn terminal_visual_bell_duration_ms(style: TerminalBellStyle) -> u64 {
+    match style {
+        TerminalBellStyle::Off => 0,
+        TerminalBellStyle::SoftFlash => 220,
+        TerminalBellStyle::EdgeGlow => 260,
+        TerminalBellStyle::CursorPulse => 320,
+        TerminalBellStyle::HeaderStrip => 280,
+    }
+}
+
+fn terminal_visual_bell_soft_flash_color(bell_background: u32, progress: f32) -> u32 {
+    let alpha = ((progress * std::f32::consts::PI).sin().max(0.0)
+        * TERMINAL_VISUAL_BELL_MAX_SOFT_ALPHA)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    serial_color_alpha(bell_background, alpha)
 }
 
 fn terminal_cursor_shape_for_render(
@@ -214,8 +230,10 @@ impl Focusable for TerminalPane {
 
 impl Render for TerminalPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.metrics_dirty {
+        let current_scale_bits = window.scale_factor().to_bits();
+        if self.metrics_dirty || self.metrics_scale_factor_bits != current_scale_bits {
             self.metrics = TerminalMetrics::measure_with_preferences(window, &self.preferences);
+            self.metrics_scale_factor_bits = current_scale_bits;
             self.metrics_dirty = false;
         }
         if self.snapshot_dirty {
@@ -272,7 +290,7 @@ impl Render for TerminalPane {
         if self.preferences.show_performance_overlay {
             // Element timings are published after prepaint and paint, so the pane displays the
             // most recently completed frame without scheduling an extra diagnostic repaint.
-            let performance = self.layout_cache.lock().performance();
+            let performance = self.layout_cache.borrow().performance();
             self.render_stats.layout_micros = performance.layout_micros;
             self.render_stats.paint_micros = performance.paint_micros;
             self.render_stats.layout_cache_hit_percent = performance.cache_hit_percent;
@@ -296,6 +314,13 @@ impl Render for TerminalPane {
             self.clear_terminal_hover(cx);
         }
         self.refresh_command_folding();
+        let now = Instant::now();
+        let _ = self.advance_smooth_scroll_animation(now);
+        let fold_animating = self.advance_command_fold_animations(now);
+        let theme_transition_colors = self.advance_theme_transition(now);
+        let dilation_settle_row = self
+            .theme_dilation_settle_row
+            .filter(|_| theme_transition_colors.is_none());
         let scrollbar_display_offset = self.smooth_scroll_display_offset();
         if self
             .context_menu
@@ -307,7 +332,27 @@ impl Render for TerminalPane {
         }
         let (mut snapshot, smooth_scroll_y_offset, viewport_rows) =
             self.render_snapshot_for_smooth_scroll();
-        if self.snapshot_dirty {
+        if let Some(settled) = dilation_settle_row {
+            let next = settled.saturating_add(super::THEME_DILATION_SETTLE_ROWS_PER_FRAME);
+            self.theme_dilation_settle_row = (next < viewport_rows).then_some(next);
+        }
+        let bell_duration_ms = terminal_visual_bell_duration_ms(self.preferences.bell_style);
+        let bell_progress = if bell_duration_ms == 0 {
+            None
+        } else {
+            self.bell_flash_started_at.and_then(|started| {
+                let elapsed_secs = now.saturating_duration_since(started).as_secs_f32();
+                let progress = elapsed_secs / (bell_duration_ms as f32 / 1000.0);
+                (progress < 1.0).then_some(progress.clamp(0.0, 1.0))
+            })
+        };
+        if self.snapshot_dirty
+            || self.smooth_scroll_animation.is_some()
+            || fold_animating
+            || theme_transition_colors.is_some()
+            || self.theme_dilation_settle_row.is_some()
+            || bell_progress.is_some()
+        {
             window.request_animation_frame();
         }
         snapshot.cursor_shape =
@@ -400,25 +445,163 @@ impl Render for TerminalPane {
         self.ensure_background_image_completion_poll(cx);
         let transparent_pane_base =
             terminal_pane_base_is_transparent(self.preferences.transparent_background);
-        let bell_flash_layer = self.bell_flash.then(|| {
-            // Keep the flash above image backgrounds but below terminal text.
-            // This preserves visual feedback without replacing the background.
+        let background_scrim = (transparent_pane_base || background_layer.is_some()).then(|| {
+            // Keep terminal imagery behind the same uniform canvas tint used by
+            // non-terminal tabs and sidebars so bright backgrounds never expose raw pixels.
+            let alpha = (self
+                .theme
+                .tokens
+                .metrics
+                .sidebar_vibrancy_alpha
+                .clamp(0.0, 1.0)
+                * 255.0)
+                .round() as u32;
             div()
                 .absolute()
-                .top_0()
-                .right_0()
-                .bottom_0()
-                .left_0()
-                .bg(rgba(terminal_visual_bell_overlay_color(
-                    self.theme.bell_background,
-                )))
+                .inset_0()
+                .bg(rgba((self.theme.background << 8) | alpha))
+        });
+        let bell_style = self.preferences.bell_style;
+        let bell_accent = self.theme.tokens.ui.accent;
+        let bell_flash_layer = bell_progress.and_then(|progress| {
+            (bell_style == TerminalBellStyle::SoftFlash).then(|| {
+                // Keep the soft flash above image backgrounds but below terminal text.
+                div()
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .bottom_0()
+                    .left_0()
+                    .bg(rgba(terminal_visual_bell_soft_flash_color(
+                        self.theme.bell_background,
+                        progress,
+                    )))
+            })
+        });
+        let bell_overlay_layer = bell_progress.and_then(|progress| match bell_style {
+            TerminalBellStyle::EdgeGlow => {
+                let decay = (1.0 - progress).powi(2);
+                let border_alpha = (decay * 210.0).round().clamp(0.0, 255.0) as u8;
+                let glow_alpha = (decay * 130.0).round().clamp(0.0, 255.0) as u8;
+                Some(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .right_0()
+                        .bottom_0()
+                        .left_0()
+                        .border_2()
+                        .border_color(rgba(serial_color_alpha(bell_accent, border_alpha)))
+                        .shadow(vec![BoxShadow {
+                            color: rgba(serial_color_alpha(bell_accent, glow_alpha)).into(),
+                            offset: point(px(0.0), px(0.0)),
+                            blur_radius: px(22.0),
+                            spread_radius: px(4.0),
+                            inset: true,
+                        }]),
+                )
+            }
+            TerminalBellStyle::HeaderStrip => {
+                let ease_out = 1.0 - (1.0 - progress).powi(3);
+                let span = (0.16 + 0.84 * ease_out).min(1.0);
+                let fade = (1.0 - progress).powf(1.4);
+                let bar_alpha = (fade * 240.0).round().clamp(0.0, 255.0) as u8;
+                let glow_alpha = (fade * 150.0).round().clamp(0.0, 255.0) as u8;
+                Some(
+                    div()
+                        .absolute()
+                        .top(px(terminal_top))
+                        .left_0()
+                        .right_0()
+                        .h(px(3.0))
+                        .child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left(relative((0.5 - span * 0.5).max(0.0)))
+                                .w(relative(span))
+                                .h(px(2.5))
+                                .rounded_full()
+                                .bg(rgba(serial_color_alpha(bell_accent, bar_alpha)))
+                                .shadow(vec![BoxShadow {
+                                    color: rgba(serial_color_alpha(bell_accent, glow_alpha)).into(),
+                                    offset: point(px(0.0), px(2.0)),
+                                    blur_radius: px(12.0),
+                                    spread_radius: px(1.0),
+                                    inset: false,
+                                }]),
+                        ),
+                )
+            }
+            _ => None,
+        });
+        let cursor_bell_layer = bell_progress.and_then(|progress| {
+            (bell_style == TerminalBellStyle::CursorPulse).then(|| {
+                let ease_out = 1.0 - (1.0 - progress).powi(3);
+                let diameter = 18.0 + 102.0 * ease_out;
+                let radius = diameter * 0.5;
+                let fade = (1.0 - progress).powi(2);
+                let ring_alpha = (fade * 230.0).round().clamp(0.0, 255.0) as u8;
+                let fill_alpha = (fade * 48.0).round().clamp(0.0, 255.0) as u8;
+                let glow_alpha = (fade * 140.0).round().clamp(0.0, 255.0) as u8;
+                let (center_x, center_y) = if snapshot.display_offset == 0
+                    && snapshot.cursor_row < viewport_rows
+                    && snapshot.cursor_shape != TerminalCursorShape::Hidden
+                {
+                    let cell_w = f32::from(self.metrics.cell_width);
+                    let line_h = self.metrics.line_height_f32();
+                    let text_left =
+                        self.timestamp_gutter_width() + self.command_mark_gutter_width();
+                    (
+                        text_left + (snapshot.cursor_col as f32 + 0.5) * cell_w
+                            - f32::from(self.horizontal_scroll_offset_px),
+                        (snapshot.cursor_row as f32 + 0.5) * line_h
+                            + f32::from(smooth_scroll_y_offset),
+                    )
+                } else if let Some(bounds) = self.bounds {
+                    (
+                        f32::from(bounds.size.width) * 0.5,
+                        f32::from(bounds.size.height) * 0.5,
+                    )
+                } else {
+                    (120.0, 80.0)
+                };
+                div()
+                    .absolute()
+                    .left(px(center_x - radius))
+                    .top(px(center_y - radius))
+                    .size(px(diameter))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(rgba(serial_color_alpha(bell_accent, ring_alpha)))
+                    .bg(rgba(serial_color_alpha(bell_accent, fill_alpha)))
+                    .shadow(vec![BoxShadow {
+                        color: rgba(serial_color_alpha(bell_accent, glow_alpha)).into(),
+                        offset: point(px(0.0), px(0.0)),
+                        blur_radius: px(16.0),
+                        spread_radius: px(2.0),
+                        inset: false,
+                    }])
+            })
         });
         let command_mark_ui_visible =
             command_mark_ui_available(self.settings.command_marks_enabled, terminal_mode)
                 && self.command_actions_available(terminal_mode);
         let command_actions_visible = self.command_actions_available(terminal_mode);
         if self.command_marks_render_cache_dirty {
-            self.command_marks_render_cache = Arc::from(self.command_marks.clone());
+            // Keep a stable mark snapshot while only the viewport or animation changes.
+            self.command_marks_render_cache = if self.folding_active() {
+                self.command_marks
+                    .iter()
+                    .cloned()
+                    .map(|mark| command_mark_annotation(&self.displayed_command_mark(mark)))
+                    .collect()
+            } else {
+                self.command_marks
+                    .iter()
+                    .map(command_mark_annotation)
+                    .collect()
+            };
             self.command_marks_render_cache_dirty = false;
         }
         let selected_command_mark_id = if command_actions_visible {
@@ -461,27 +644,25 @@ impl Render for TerminalPane {
             }),
         )
         .marked_text_caret(self.marked_text_caret_utf16)
+        .theme_transition_colors(theme_transition_colors)
+        .dilation_settle_row(dilation_settle_row)
         .detect_file_paths_as_links(self.settings.detect_file_paths_as_links)
         .precomputed_search_matches()
         .selection_highlight_query(selection_highlight_query)
-        .command_marks(
+        .command_annotations(
             if command_actions_visible {
-                if self.folding_active() {
-                    self.command_marks
-                        .iter()
-                        .cloned()
-                        .map(|mark| self.displayed_command_mark(mark))
-                        .collect()
-                } else {
-                    self.command_marks_render_cache.clone()
-                }
+                self.command_marks_render_cache.clone()
             } else {
                 Arc::from([])
             },
             selected_command_mark_id,
             hovered_command_mark_id,
         )
-        .command_folding(self.collapsed_command_ids(), command_mark_ui_visible)
+        .command_folding(
+            self.collapsed_command_ids(),
+            command_mark_ui_visible,
+            self.command_fold_marker_rotations(now),
+        )
         .highlight_rules(self.preferences.highlight_rules.clone())
         .transient_command_highlight(
             self.command_context_highlighting_enabled
@@ -507,6 +688,8 @@ impl Render for TerminalPane {
         .ghost_text(self.terminal_ghost_text())
         .viewport_rows(viewport_rows)
         .scrollbar_display_offset(scrollbar_display_offset)
+        .scrollbar_visible(self.scrollbar_visible)
+        .scrollbar_active(self.scrollbar_hovered || self.scrollbar_drag.is_some())
         .scroll_y_offset(smooth_scroll_y_offset)
         .scroll_x_offset(self.horizontal_scroll_offset_px)
         .performance_metrics_enabled(performance_metrics_enabled)
@@ -516,11 +699,47 @@ impl Render for TerminalPane {
             cfg!(target_os = "macos") && self.session_kind() == TerminalSessionKind::LocalPty;
         let accepts_ssh_path_drop = self.session_kind() == TerminalSessionKind::SshPty;
         let accepts_external_path_drop = accepts_local_path_drop || accepts_ssh_path_drop;
+        let crt_collapse = if let Some(started) = self.crt_power_off_started_at {
+            let progress = (started.elapsed().as_secs_f32() / 0.26).clamp(0.0, 1.0);
+            if progress < 1.0 {
+                window.request_animation_frame();
+            }
+            progress
+        } else {
+            0.0
+        };
+        let optical_bloom = self.preferences.optical_bloom;
+        let crt_effect = self.preferences.crt_effect;
+        let post_process = (optical_bloom || crt_effect || crt_collapse > 0.0).then(|| {
+            gpui::TerminalPostProcessFilter {
+                bloom: if optical_bloom {
+                    0.42
+                } else if crt_effect {
+                    // Subtle phosphor bloom pairs naturally with CRT scanlines without blurring text.
+                    0.22
+                } else {
+                    0.0
+                },
+                bloom_radius: px(if optical_bloom { 9.0 } else { 6.5 }),
+                crt_curvature: if crt_effect { 0.026 } else { 0.0 },
+                crt_scanlines: if crt_effect { 1.0 } else { 0.0 },
+                crt_collapse,
+            }
+        });
         div()
             .id("terminal-pane")
             .size_full()
             .relative()
-            .cursor(gpui::CursorStyle::IBeam)
+            .when_some(post_process, |pane, filter| {
+                pane.terminal_post_process(filter)
+            })
+            .cursor(if self.scrollbar_drag.is_some() {
+                gpui::CursorStyle::ClosedHand
+            } else if self.scrollbar_hovered {
+                gpui::CursorStyle::OpenHand
+            } else {
+                gpui::CursorStyle::IBeam
+            })
             .bg(if transparent_pane_base {
                 rgba(0x00000000)
             } else {
@@ -531,6 +750,20 @@ impl Render for TerminalPane {
             .text_size(self.metrics.font_size)
             .line_height(self.metrics.line_height)
             .track_focus(&self.focus_handle)
+            // Releasing the left button outside the pane (or the window) ends the
+            // drag and stops the autoscroll. A `mouse_up` outside the window never
+            // reaches the pane's `on_mouse_up`, so this is the only place that can
+            // catch it; otherwise dragging past the window edge keeps scrolling.
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _event, _window, cx| {
+                    if this.selecting {
+                        this.selecting = false;
+                        this.selection_autoscroll_position = None;
+                        cx.notify();
+                    }
+                }),
+            )
             .when(accepts_ssh_path_drop, |pane| {
                 let accent = self.theme.tokens.ui.accent;
                 pane.drag_over::<ExternalPaths>(move |style, _paths, _window, _cx| {
@@ -582,7 +815,7 @@ impl Render for TerminalPane {
                     this.clear_terminal_hover(cx);
                     window.focus(&this.focus_handle, cx);
                     let mode = this.terminal.lock().mode();
-                    if this.right_click_paste_requested(event.modifiers) {
+                    if this.right_click_paste_requested(mode, event.modifiers) {
                         window.prevent_default();
                         this.handle_mouse_down(event, cx);
                     } else if mouse_mode(mode, event.modifiers.shift) {
@@ -599,6 +832,7 @@ impl Render for TerminalPane {
             .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
                 if !*hovered {
                     this.clear_terminal_hover(cx);
+                    this.set_scrollbar_hovered(false, cx);
                 }
             }))
             .on_mouse_up(
@@ -630,10 +864,15 @@ impl Render for TerminalPane {
             .on_key_up(cx.listener(|this, event, _window, cx| {
                 this.handle_key_up(event, cx);
             }))
-            .on_scroll_wheel(cx.listener(|this, event, _window, cx| {
+            .on_scroll(cx.listener(|this, event, _window, cx| {
                 this.handle_scroll(event, cx);
             }))
+            .when(
+                self.scrollbar_drag.is_some() || self.horizontal_scrollbar_drag.is_some(),
+                |pane| pane.child(self.render_scrollbar_drag_capture(cx)),
+            )
             .when_some(background_layer, |pane, background| pane.child(background))
+            .when_some(background_scrim, |pane, scrim| pane.child(scrim))
             .when_some(bell_flash_layer, |pane, flash| pane.child(flash))
             .child(
                 div()
@@ -645,9 +884,11 @@ impl Render for TerminalPane {
                     .bottom(px(self.preferences.padding_vertical))
                     .overflow_hidden()
                     .child(terminal_element)
+                    .when_some(cursor_bell_layer, |inner, pulse| inner.child(pulse))
                     .children(self.render_command_gutter_controls(cx))
                     .children(self.render_fold_summaries(cx)),
             )
+            .when_some(bell_overlay_layer, |pane, overlay| pane.child(overlay))
             .when(self.is_serial_transport(), |pane| {
                 pane.child(self.render_serial_control_bar(cx))
             })
@@ -733,12 +974,14 @@ impl Render for TerminalPane {
             .when_some(self.tmux_prompt.clone(), |pane, prompt| {
                 pane.child(self.render_tmux_prompt_overlay(&prompt, cx))
             })
-            .when(self.pending_paste.is_some(), |pane| {
-                pane.child(self.render_paste_overlay(window, cx))
+            .when_some(self.render_paste_overlay(window, cx), |pane, overlay| {
+                pane.child(overlay)
             })
-            .when(
-                self.kitty_file_transmission_confirm_open && self.pending_paste.is_none(),
-                |pane| pane.child(self.render_kitty_file_transmission_confirm(cx)),
+            .when_some(
+                self.kitty_file_transmission_prompt
+                    .clone()
+                    .filter(|_| self.paste_editor.is_none()),
+                |pane, prompt| pane.child(self.render_kitty_file_transmission_confirm(prompt, cx)),
             )
             .when_some(self.modem_progress.clone(), |pane, transfer| {
                 pane.child(self.render_modem_progress_overlay(transfer, cx))
@@ -763,6 +1006,73 @@ impl Render for TerminalPane {
 }
 
 impl TerminalPane {
+    fn render_scrollbar_drag_capture(&self, cx: &Context<Self>) -> AnyElement {
+        let owner = cx.entity().downgrade();
+        // The initiating pane owns the drag until release, including over adjacent panes.
+        gpui::canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                window.set_window_cursor_style(gpui::CursorStyle::ClosedHand);
+                let move_owner = owner.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase != gpui::DispatchPhase::Capture {
+                        return;
+                    }
+                    let handled = move_owner
+                        .update(cx, |pane, cx| {
+                            if pane.scrollbar_drag.is_none()
+                                && pane.horizontal_scrollbar_drag.is_none()
+                            {
+                                return false;
+                            }
+                            if event.pressed_button == Some(MouseButton::Left) {
+                                pane.handle_mouse_move(event, cx);
+                            } else {
+                                // Recover if the native release happened outside the window.
+                                pane.handle_mouse_up(
+                                    &MouseUpEvent {
+                                        button: MouseButton::Left,
+                                        position: event.position,
+                                        modifiers: event.modifiers,
+                                        ..Default::default()
+                                    },
+                                    cx,
+                                );
+                            }
+                            true
+                        })
+                        .unwrap_or(false);
+                    if handled {
+                        cx.stop_propagation();
+                    }
+                });
+                let up_owner = owner.clone();
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                    if phase != gpui::DispatchPhase::Capture || event.button != MouseButton::Left {
+                        return;
+                    }
+                    let handled = up_owner
+                        .update(cx, |pane, cx| {
+                            if pane.scrollbar_drag.is_none()
+                                && pane.horizontal_scrollbar_drag.is_none()
+                            {
+                                return false;
+                            }
+                            pane.handle_mouse_up(event, cx);
+                            true
+                        })
+                        .unwrap_or(false);
+                    if handled {
+                        cx.stop_propagation();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full()
+        .into_any_element()
+    }
+
     fn render_terminal_autosuggest_overlay(
         &self,
         candidates: Vec<crate::command_facts::TerminalAutosuggestCandidate>,
@@ -773,6 +1083,7 @@ impl TerminalPane {
             return div().into_any_element();
         };
         let tokens = &self.theme.tokens;
+        let mono_font = self.metrics.font.family.clone();
         let labels = &self.preferences.autosuggest_labels;
         let (navigation_hint, dismiss_hint) =
             terminal_autosuggest_hints(labels, cfg!(target_os = "macos"));
@@ -874,10 +1185,15 @@ impl TerminalPane {
                             .text_color(rgb(tokens.ui.text_muted)),
                     )
                     .child(
-                        div().flex_1().min_w_0().truncate().child(
-                            gpui::StyledText::new(candidate.command.clone())
-                                .with_highlights(highlights),
-                        ),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(mono_font.clone())
+                            .child(
+                                gpui::StyledText::new(candidate.command.clone())
+                                    .with_highlights(highlights),
+                            ),
                     )
                     .child(
                         div()
@@ -920,7 +1236,7 @@ impl TerminalPane {
             .flex()
             .flex_col()
             .line_height(px(18.0))
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .h(px(header_height))
@@ -953,6 +1269,7 @@ impl TerminalPane {
                         .border_color(rgb(tokens.ui.border))
                         .px(px(12.0))
                         .py(px(6.0))
+                        .font_family(mono_font.clone())
                         .text_size(px(tokens.metrics.ui_text_xs))
                         .whitespace_normal()
                         .child(div().w_full().child(command)),
@@ -2130,7 +2447,9 @@ impl TerminalPane {
         .detach();
     }
 
-    fn render_snapshot_for_smooth_scroll(&mut self) -> (TerminalSnapshot, gpui::Pixels, usize) {
+    pub(super) fn render_snapshot_for_smooth_scroll(
+        &mut self,
+    ) -> (TerminalSnapshot, gpui::Pixels, usize) {
         let snapshot = self.displayed_snapshot().clone();
         let viewport_rows = snapshot.rows;
         if !self.settings.smooth_scroll {
@@ -2154,8 +2473,21 @@ impl TerminalPane {
         // one overscan row per pending line. Only the fractional leading row needs clipping.
         let requested_rows = viewport_rows.saturating_add(usize::from(needs_overscan));
         if self.folding_active() {
+            if let Some(cached) = &self.smooth_scroll_snapshot_cache
+                && cached.source_generation == self.snapshot.generation
+                && cached.display_offset == base_display_offset
+                && cached.rows == requested_rows
+            {
+                return (cached.snapshot.clone(), y_offset, viewport_rows);
+            }
             return if let Some(snapshot) = self.folded_snapshot(base_display_offset, requested_rows)
             {
+                self.smooth_scroll_snapshot_cache = Some(SmoothScrollSnapshotCache {
+                    source_generation: self.snapshot.generation,
+                    display_offset: base_display_offset,
+                    rows: requested_rows,
+                    snapshot: snapshot.clone(),
+                });
                 (snapshot, y_offset, viewport_rows)
             } else {
                 self.snapshot_dirty = true;
@@ -2181,10 +2513,31 @@ impl TerminalPane {
             return cached.snapshot.clone();
         }
         let snapshot_started = self.preferences.show_performance_overlay.then(Instant::now);
-        let snapshot = self
-            .terminal
-            .lock()
-            .snapshot_with_display_offset(display_offset, rows);
+        let mut snapshot = self.terminal.lock().snapshot_with_display_offset(
+            display_offset,
+            rows,
+            Some(
+                self.smooth_scroll_snapshot_cache
+                    .as_ref()
+                    .map_or(&self.snapshot, |cached| &cached.snapshot),
+            ),
+        );
+        // Preserve `line_id` across smooth-scroll overscan frames and `self.snapshot` so
+        // `TerminalLayoutCache` and `TerminalTextRunCache` stay warm while scrolling.
+        if let Some(cached) = &self.smooth_scroll_snapshot_cache {
+            reconcile_snapshot_line_ids_from_sources(
+                &mut snapshot,
+                &[&self.snapshot, &cached.snapshot],
+                &mut self.next_snapshot_line_id,
+            );
+        } else {
+            reconcile_snapshot_line_ids_from_sources(
+                &mut snapshot,
+                &[&self.snapshot],
+                &mut self.next_snapshot_line_id,
+            );
+        }
+        snapshot.reuse_unchanged_rows_from(&self.snapshot);
         if let Some(snapshot_started) = snapshot_started {
             // Count only cache misses because cached overscan snapshots do not rebuild terminal
             // rows and therefore do not represent smooth-scroll snapshot work.
@@ -2214,6 +2567,7 @@ impl TerminalPane {
         // Preserve the pointer as the anchor. GPUI fits the measured menu to the
         // window; pre-clamping an estimated height makes it flip a second time.
         let position = origin + point(px(menu.x), px(menu.y));
+        let open_link_label = self.preferences.command_selection_labels.open_link.clone();
         let copy_label = self.preferences.command_selection_labels.copy.clone();
         let copy_command_label = self
             .preferences
@@ -2290,11 +2644,19 @@ impl TerminalPane {
             self.context_menu_presence.phase() == oxideterm_gpui_ui::motion::ExitPhase::Visible;
         let telnet_line_endings = self.terminal.lock().telnet_line_endings();
         let popup = if let Some(trigger) = menu.trigger.as_ref() {
+            let trigger_menu_width = oxideterm_gpui_ui::estimate_menu_width(
+                tokens,
+                TERMINAL_CONTEXT_MENU_WIDTH,
+                360.0,
+                true,
+                trigger.labels.iter().map(|label| label.as_str()),
+            );
             context_menu_event_boundary(
                 context_menu_content(tokens)
-                    .w(px(TERMINAL_CONTEXT_MENU_WIDTH))
+                    .w(px(trigger_menu_width))
                     .children(trigger.labels.iter().enumerate().map(|(index, label)| {
                         self.render_terminal_context_menu_item(
+                            "lucide/zap.svg",
                             label.to_string(),
                             !menu_visible,
                             move |this, _, _, cx| {
@@ -2307,11 +2669,76 @@ impl TerminalPane {
         } else if menu.serial_transfer_menu {
             self.render_serial_transfer_menu(cx)
         } else {
+            let mut label_rows: Vec<(&str, Option<&str>)> = vec![
+                (copy_label.as_str(), None),
+                (copy_command_label.as_str(), None),
+                (paste_label.as_str(), None),
+                (self.preferences.paste_labels.edit_title.as_str(), None),
+                (insert_selection_label.as_str(), None),
+                (replace_command_label.as_str(), None),
+                (send_to_ai_label.as_str(), None),
+                (fill_command_bar_label.as_str(), None),
+                (find_label.as_str(), None),
+                (manage_triggers_label.as_str(), None),
+                (select_command_label.as_str(), None),
+                (previous_command_label.as_str(), None),
+                (next_command_label.as_str(), None),
+                (
+                    clear_screen_label.as_str(),
+                    clear_screen_shortcut.as_deref(),
+                ),
+            ];
+            if menu.link.is_some() {
+                label_rows.push((open_link_label.as_str(), None));
+            }
+            if self.session_kind == TerminalSessionKind::SshPty {
+                label_rows.push((
+                    self.preferences.command_selection_labels.shell_ide.as_str(),
+                    None,
+                ));
+            }
+            if self.kitty_file_transmission.is_some() {
+                label_rows.push((
+                    self.preferences
+                        .kitty_file_transmission_labels
+                        .title
+                        .as_str(),
+                    None,
+                ));
+            }
+            if let Some((_, fold_label)) = fold_action.as_ref() {
+                label_rows.push((fold_label.as_str(), None));
+            }
+            for action in &self.plugin_text_actions {
+                label_rows.push((action.label.as_str(), None));
+            }
+            let menu_width = oxideterm_gpui_ui::estimate_menu_width_with_shortcuts(
+                tokens,
+                TERMINAL_CONTEXT_MENU_WIDTH,
+                360.0,
+                true,
+                label_rows,
+            );
             context_menu_event_boundary(
                 context_menu_content(tokens)
-                    .w(px(TERMINAL_CONTEXT_MENU_WIDTH))
+                    .w(px(menu_width))
+                    .when_some(menu.link.clone(), |menu_el, link| {
+                        menu_el
+                            .child(self.render_terminal_context_menu_item(
+                                "lucide/external-link.svg",
+                                open_link_label.clone(),
+                                false,
+                                move |this, _, _, cx| {
+                                    this.dismiss_terminal_context_menu(cx);
+                                    this.activate_terminal_link(&link, cx);
+                                },
+                                cx,
+                            ))
+                            .child(context_menu_separator(tokens))
+                    })
                     .children(self.plugin_text_actions.iter().cloned().map(|action| {
                         self.render_terminal_context_menu_item(
+                            "lucide/puzzle.svg",
                             action.label.clone(),
                             !menu.has_selection,
                             move |this, _, _, cx| {
@@ -2322,6 +2749,7 @@ impl TerminalPane {
                     }))
                     .when(self.session_kind == TerminalSessionKind::SshPty, |menu| {
                         menu.child(self.render_terminal_context_menu_item(
+                            "lucide/code-2.svg",
                             self.preferences.command_selection_labels.shell_ide.clone(),
                             self.terminal_exited,
                             |this, _, _, cx| {
@@ -2335,6 +2763,7 @@ impl TerminalPane {
                         ))
                     })
                     .child(self.render_terminal_context_menu_item(
+                        "lucide/copy.svg",
                         copy_label,
                         !menu.has_selection,
                         |this, _event, _window, cx| {
@@ -2343,6 +2772,7 @@ impl TerminalPane {
                         cx,
                     ))
                     .child(self.render_terminal_context_menu_item(
+                        "lucide/terminal.svg",
                         copy_command_label,
                         !has_command_text,
                         move |this, _event, _window, cx| {
@@ -2355,6 +2785,7 @@ impl TerminalPane {
                         cx,
                     ))
                     .child(self.render_terminal_context_menu_item(
+                        "lucide/file-text.svg",
                         paste_label,
                         false,
                         |this, _event, _window, cx| {
@@ -2364,14 +2795,16 @@ impl TerminalPane {
                         cx,
                     ))
                     .child(self.render_terminal_context_menu_item(
+                        "lucide/pencil.svg",
                         self.preferences.paste_labels.edit_title.clone(),
                         false,
-                        |this, _, window, cx| this.edit_clipboard_paste(window, cx),
+                        |this, _, _, cx| this.edit_clipboard_paste(cx),
                         cx,
                     ))
                     .when(self.kitty_file_transmission.is_some(), |menu| {
                         menu.child(
                             self.render_terminal_context_menu_item(
+                                "lucide/upload.svg",
                                 self.preferences
                                     .kitty_file_transmission_labels
                                     .title
@@ -2379,14 +2812,20 @@ impl TerminalPane {
                                 self.terminal_exited,
                                 |this, _, _, cx| {
                                     this.dismiss_terminal_context_menu(cx);
-                                    this.kitty_file_transmission_confirm_open = true;
-                                    cx.notify();
+                                    if !this.terminal_exited {
+                                        this.kitty_file_transmission_prompt =
+                                            this.kitty_file_transmission.as_ref().and_then(
+                                                KittyFileTransmissionControl::authorization_prompt,
+                                            );
+                                        cx.notify();
+                                    }
                                 },
                                 cx,
                             ),
                         )
                     })
                     .child(self.render_terminal_context_menu_item(
+                        "lucide/corner-down-left.svg",
                         insert_selection_label,
                         !free_type_insert_selection_available,
                         move |this, _event, _window, cx| {
@@ -2400,6 +2839,7 @@ impl TerminalPane {
                         cx,
                     ))
                     .child(self.render_terminal_context_menu_item(
+                        "lucide/refresh-cw.svg",
                         replace_command_label,
                         !free_type_replace_command_available,
                         move |this, _event, _window, cx| {
@@ -2414,6 +2854,7 @@ impl TerminalPane {
                     ))
                     .child(context_menu_separator(tokens))
                     .child(self.render_terminal_context_menu_item(
+                        "lucide/sparkles.svg",
                         send_to_ai_label,
                         !menu.has_selection,
                         |this, _event, _window, cx| {
@@ -2426,6 +2867,7 @@ impl TerminalPane {
                         cx,
                     ))
                     .child(self.render_terminal_context_menu_item(
+                        "lucide/terminal.svg",
                         fill_command_bar_label,
                         !menu.has_selection,
                         |this, _event, _window, cx| {
@@ -2438,6 +2880,7 @@ impl TerminalPane {
                         cx,
                     ))
                     .child(self.render_terminal_context_menu_item(
+                        "lucide/search.svg",
                         find_label,
                         false,
                         |this, _event, _window, cx| {
@@ -2450,6 +2893,7 @@ impl TerminalPane {
                         cx,
                     ))
                     .child(self.render_terminal_context_menu_item(
+                        "lucide/zap.svg",
                         manage_triggers_label,
                         false,
                         |this, _event, _window, cx| {
@@ -2463,6 +2907,7 @@ impl TerminalPane {
                     ))
                     .child(context_menu_separator(tokens))
                     .child(self.render_terminal_context_menu_item(
+                        "lucide/check-square.svg",
                         select_command_label,
                         !has_command_mark,
                         move |this, _event, _window, cx| {
@@ -2473,6 +2918,7 @@ impl TerminalPane {
                     ))
                     .when_some(fold_action, |menu, (id, label)| {
                         menu.child(self.render_terminal_context_menu_item(
+                            "lucide/layers.svg",
                             label,
                             false,
                             move |this, _, _, cx| {
@@ -2483,6 +2929,7 @@ impl TerminalPane {
                         ))
                     })
                     .child(self.render_terminal_context_menu_item(
+                        "lucide/arrow-up.svg",
                         previous_command_label,
                         !menu.has_previous_command,
                         move |this, _event, _window, cx| {
@@ -2496,6 +2943,7 @@ impl TerminalPane {
                         cx,
                     ))
                     .child(self.render_terminal_context_menu_item(
+                        "lucide/arrow-down.svg",
                         next_command_label,
                         !menu.has_next_command,
                         move |this, _event, _window, cx| {
@@ -2510,6 +2958,7 @@ impl TerminalPane {
                     ))
                     .child(context_menu_separator(tokens))
                     .child(self.render_terminal_context_menu_item_with_shortcut(
+                        "lucide/rotate-ccw.svg",
                         clear_screen_label,
                         clear_screen_shortcut,
                         false,
@@ -2529,6 +2978,7 @@ impl TerminalPane {
                             .into_iter()
                             .map(|(output, label, value)| {
                                 self.render_terminal_context_menu_item(
+                                    "lucide/corner-down-left.svg",
                                     format!(
                                         "{}: {}",
                                         label,
@@ -2567,10 +3017,13 @@ impl TerminalPane {
                         .anchor(Anchor::TopLeft)
                         .position(position)
                         .position_mode(AnchoredPositionMode::Window)
-                        .child(oxideterm_gpui_ui::motion::fade(
+                        .child(oxideterm_gpui_ui::motion::zoom_fade_y(
                             tokens,
                             "terminal-context-menu-presence",
-                            overlay_content_boundary(popup),
+                            div().child(overlay_content_boundary(popup)),
+                            0.0,
+                            0.95,
+                            gpui::point(0.0, 0.0),
                             oxideterm_gpui_ui::motion::MotionDuration::Micro,
                             menu_visible,
                         )),
@@ -2583,9 +3036,23 @@ impl TerminalPane {
     fn render_serial_transfer_menu(&self, cx: &mut Context<Self>) -> gpui::Div {
         let tokens = &self.theme.tokens;
         let modem_labels = self.preferences.modem_labels.clone();
+        let menu_width = oxideterm_gpui_ui::estimate_menu_width(
+            tokens,
+            TERMINAL_CONTEXT_MENU_WIDTH,
+            340.0,
+            true,
+            [
+                modem_labels.xmodem_upload.as_str(),
+                modem_labels.xmodem_receive.as_str(),
+                modem_labels.ymodem_upload.as_str(),
+                modem_labels.ymodem_receive.as_str(),
+                modem_labels.zmodem_upload.as_str(),
+                modem_labels.zmodem_receive.as_str(),
+            ],
+        );
         context_menu_event_boundary(
             context_menu_content(tokens)
-                .w(px(TERMINAL_CONTEXT_MENU_WIDTH))
+                .w(px(menu_width))
                 .child(self.render_terminal_modem_context_menu_item(
                     modem_labels.xmodem_upload,
                     DetectedModemProtocol::Xmodem,
@@ -2717,6 +3184,7 @@ impl TerminalPane {
 
     fn render_terminal_context_menu_item_with_shortcut(
         &self,
+        icon_path: &'static str,
         label: String,
         shortcut: Option<String>,
         disabled: bool,
@@ -2726,22 +3194,16 @@ impl TerminalPane {
         let disabled = disabled
             || self.context_menu_presence.phase() == oxideterm_gpui_ui::motion::ExitPhase::Exiting;
         let item = if let Some(shortcut) = shortcut {
-            context_menu_item_with_shortcut(
+            context_menu_item_with_icon_and_shortcut(
                 &self.theme.tokens,
+                icon_path,
                 label,
-                div()
-                    .text_size(px(self.theme.tokens.metrics.ui_text_xs))
-                    .text_color(rgb(self.theme.tokens.ui.text_muted))
-                    .child(shortcut),
-            )
-        } else {
-            context_menu_item(
-                &self.theme.tokens,
-                label,
-                ContextMenuItemKind::Plain,
+                context_menu_shortcut(&self.theme.tokens, shortcut),
                 false,
                 disabled,
             )
+        } else {
+            context_menu_item_with_icon(&self.theme.tokens, icon_path, label, false, disabled)
         }
         .w_full();
 
@@ -2761,6 +3223,7 @@ impl TerminalPane {
 
     fn render_terminal_context_menu_item(
         &self,
+        icon_path: &'static str,
         label: String,
         disabled: bool,
         listener: impl Fn(&mut Self, &MouseDownEvent, &mut Window, &mut Context<Self>) + 'static,
@@ -2768,14 +3231,9 @@ impl TerminalPane {
     ) -> AnyElement {
         let disabled = disabled
             || self.context_menu_presence.phase() == oxideterm_gpui_ui::motion::ExitPhase::Exiting;
-        let item = context_menu_item(
-            &self.theme.tokens,
-            label,
-            ContextMenuItemKind::Plain,
-            false,
-            disabled,
-        )
-        .w_full();
+        let item =
+            context_menu_item_with_icon(&self.theme.tokens, icon_path, label, false, disabled)
+                .w_full();
 
         context_menu_action(
             item,
@@ -2798,7 +3256,12 @@ impl TerminalPane {
         direction: ModemTransferDirection,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let icon_path = match direction {
+            ModemTransferDirection::Upload => "lucide/upload.svg",
+            ModemTransferDirection::Download => "lucide/download.svg",
+        };
         self.render_terminal_context_menu_item(
+            icon_path,
             label,
             false,
             move |this, _event, _window, cx| {
@@ -2850,7 +3313,7 @@ impl TerminalPane {
         let Some(generation) = self.context_menu_presence.begin_exit() else {
             return;
         };
-        let delay = oxideterm_gpui_ui::motion::duration(
+        let delay = oxideterm_gpui_ui::motion::exit_settle_duration(
             &self.theme.tokens,
             oxideterm_gpui_ui::motion::MotionDuration::Micro,
         );
@@ -2910,6 +3373,7 @@ impl TerminalPane {
             .border_color(rgba(0xffffff33))
             .bg(rgba(0x0d0f12dd))
             .text_size(px(10.0))
+            .font_features(oxideterm_gpui_ui::tabular_nums_features())
             .font_family(SharedString::from(self.preferences.font_family.clone()))
             .child(
                 div()
@@ -3068,8 +3532,13 @@ impl TerminalPane {
         cx.write_to_clipboard(ClipboardItem::new_string(output));
     }
 
-    fn render_kitty_file_transmission_confirm(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_kitty_file_transmission_confirm(
+        &self,
+        prompt: KittyFileTransmissionPrompt,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let labels = &self.preferences.kitty_file_transmission_labels;
+        let cancel = prompt.clone();
         confirm_dialog(
             &self.theme.tokens,
             ConfirmDialogView {
@@ -3079,12 +3548,12 @@ impl TerminalPane {
                 cancel_label: div().child(labels.cancel.clone()).into_any_element(),
                 confirm_label: div().child(labels.allow.clone()).into_any_element(),
             },
-            cx.listener(|this, _event, _window, cx| {
-                this.deny_kitty_file_transmission(cx);
+            cx.listener(move |this, _event, _window, cx| {
+                this.resolve_kitty_file_transmission(&cancel, false, cx);
                 cx.stop_propagation();
             }),
-            cx.listener(|this, _event, _window, cx| {
-                this.confirm_kitty_file_transmission(cx);
+            cx.listener(move |this, _event, _window, cx| {
+                this.resolve_kitty_file_transmission(&prompt, true, cx);
                 cx.stop_propagation();
             }),
         )
@@ -3119,13 +3588,108 @@ mod tests {
     }
 
     #[gpui::test]
-    fn terminal_viewport_uses_text_mouse_cursor(cx: &mut gpui::TestAppContext) {
-        let (_, cx) = cx.add_window_view(|window, cx| {
+    fn smooth_scroll_context_refreshes_with_the_source_snapshot(cx: &mut gpui::TestAppContext) {
+        let (pane, cx) = cx.add_window_view(|window, cx| {
+            super::TerminalPane::new_recording_playback(10, 4, Default::default(), window, cx)
+                .unwrap()
+        });
+        pane.update(cx, |pane, _| {
+            let snapshot = {
+                let mut terminal = pane.terminal.lock();
+                terminal.feed_recording_output(b"'abcdefghijklmnopqrstuvwx'\r\nDONE");
+                terminal.snapshot()
+            };
+            pane.snapshot = pane.stamp_snapshot(snapshot);
+            let before = pane.smooth_scroll_overscan_snapshot(0, 5);
+            assert_eq!(
+                before.logical_context_for_row(0).unwrap().text.trim_end(),
+                "'abcdefghijklmnopqrstuvwx'"
+            );
+            let changed_overscan = pane.smooth_scroll_overscan_snapshot(0, 4);
+            assert!(std::sync::Arc::ptr_eq(
+                &before.logical_context[0].text,
+                &changed_overscan.logical_context[0].text,
+            ));
+            let snapshot = {
+                let mut terminal = pane.terminal.lock();
+                terminal.feed_recording_output(b"\x1b[3;1HZ\x1b[4;1H");
+                terminal.snapshot()
+            };
+            pane.snapshot = pane.stamp_snapshot(snapshot);
+            let after = pane.smooth_scroll_overscan_snapshot(0, 4);
+            assert_eq!(after.lines[0].text(), before.lines[0].text());
+            assert_eq!(
+                after.logical_context_for_row(0).unwrap().text.trim_end(),
+                "'abcdefghijklmnopqrsZuvwx'"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn smooth_scroll_overscan_preserves_line_ids_across_scroll_boundaries(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (pane, cx) = cx.add_window_view(|window, cx| {
+            super::TerminalPane::new_recording_playback(12, 4, Default::default(), window, cx)
+                .unwrap()
+        });
+        pane.update(cx, |pane, _| {
+            let initial = {
+                let mut terminal = pane.terminal.lock();
+                terminal
+                    .feed_recording_output(b"line1\r\nline2\r\nline3\r\nline4\r\nline5\r\nline6");
+                terminal.snapshot()
+            };
+            pane.snapshot = pane.stamp_snapshot(initial);
+            let bottom_ids = pane
+                .snapshot
+                .lines
+                .iter()
+                .map(|row| row.line_id)
+                .collect::<Vec<_>>();
+            assert!(bottom_ids.iter().all(|id| *id != 0));
+
+            let overscan = pane.smooth_scroll_overscan_snapshot(1, 5);
+            assert!(overscan.lines.iter().all(|row| row.line_id != 0));
+            assert_eq!(
+                overscan
+                    .lines
+                    .iter()
+                    .skip(1)
+                    .map(|row| row.line_id)
+                    .collect::<Vec<_>>(),
+                bottom_ids
+            );
+            let revealed_id = overscan.lines[0].line_id;
+
+            let scrolled = pane
+                .terminal
+                .lock()
+                .scroll_lines_snapshot_incremental(1, &pane.snapshot);
+            let stamped = pane.stamp_snapshot(scrolled);
+            assert_eq!(stamped.lines[0].line_id, revealed_id);
+            assert_eq!(
+                stamped
+                    .lines
+                    .iter()
+                    .skip(1)
+                    .map(|row| row.line_id)
+                    .collect::<Vec<_>>(),
+                bottom_ids[..3]
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn terminal_viewport_cursor_distinguishes_text_and_scrollbar(cx: &mut gpui::TestAppContext) {
+        let (pane, cx) = cx.add_window_view(|window, cx| {
             super::TerminalPane::new_recording_playback(80, 24, Default::default(), window, cx)
                 .unwrap()
         });
         cx.simulate_resize(gpui::size(gpui::px(800.0), gpui::px(400.0)));
         cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
         for (x, y) in [(4.0, 4.0), (200.0, 100.0)] {
             cx.simulate_mouse_move(
                 gpui::point(gpui::px(x), gpui::px(y)),
@@ -3137,6 +3701,170 @@ mod tests {
                 assert_eq!(window.cursor_style_for_test(), gpui::CursorStyle::IBeam);
             });
         }
+        pane.update(cx, |pane, cx| {
+            pane.flush_pending_pty_resize(pane.pty_resize_generation, cx);
+            let snapshot = {
+                let mut terminal = pane.terminal.lock();
+                let mut line = vec![b'A'; pane.snapshot.cols];
+                line.extend_from_slice(b"\r\n");
+                terminal.feed_recording_output(&line.repeat(80));
+                terminal.snapshot()
+            };
+            pane.snapshot = pane.stamp_snapshot(snapshot);
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let (right_text, position) = pane.read_with(cx, |pane, _| {
+            let bounds = pane.bounds.unwrap();
+            assert!(pane.snapshot.scrollback_lines >= 40);
+            assert!(!pane.scrollbar_visible);
+            let text_x = bounds.right() - gpui::px(14.0);
+            let grid_right = bounds.origin.x + pane.metrics.cell_width * pane.snapshot.cols as f32;
+            assert!(text_x < grid_right, "the click must land on terminal text");
+            let grid_bottom =
+                bounds.origin.y + pane.metrics.line_height * pane.snapshot.rows as f32;
+            (
+                gpui::point(text_x, bounds.origin.y + gpui::px(8.0)),
+                gpui::point(bounds.right() - gpui::px(6.0), grid_bottom - gpui::px(4.0)),
+            )
+        });
+        cx.simulate_mouse_move(right_text, None, gpui::Modifiers::default());
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(window.cursor_style_for_test(), gpui::CursorStyle::IBeam);
+        });
+        cx.simulate_mouse_move(position, None, gpui::Modifiers::default());
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(window.cursor_style_for_test(), gpui::CursorStyle::OpenHand);
+        });
+        cx.simulate_mouse_down(
+            position,
+            gpui::MouseButton::Left,
+            gpui::Modifiers::default(),
+        );
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                window.cursor_style_for_test(),
+                gpui::CursorStyle::ClosedHand
+            );
+        });
+        cx.simulate_mouse_up(
+            position,
+            gpui::MouseButton::Left,
+            gpui::Modifiers::default(),
+        );
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(window.cursor_style_for_test(), gpui::CursorStyle::OpenHand);
+        });
+        // The thumb is still visible after release, but cannot grab text above it.
+        cx.simulate_mouse_move(right_text, None, gpui::Modifiers::default());
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(window.cursor_style_for_test(), gpui::CursorStyle::IBeam);
+        });
+        pane.read_with(cx, |pane, _| assert!(pane.scrollbar_visible));
+        cx.simulate_mouse_down(
+            right_text,
+            gpui::MouseButton::Left,
+            gpui::Modifiers::default(),
+        );
+        pane.read_with(cx, |pane, _| {
+            assert!(
+                pane.selection.is_some(),
+                "rightmost text must be selectable"
+            );
+            assert_eq!(pane.snapshot.display_offset, 0, "click must not scroll");
+        });
+        cx.simulate_mouse_up(
+            right_text,
+            gpui::MouseButton::Left,
+            gpui::Modifiers::default(),
+        );
+    }
+
+    #[gpui::test]
+    fn scrollbar_drag_continues_across_split_and_releases_outside(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, MouseButton, div, point, prelude::*, px};
+        struct Split {
+            left: gpui::Entity<super::TerminalPane>,
+            right: gpui::Entity<super::TerminalPane>,
+        }
+        impl gpui::Render for Split {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .flex()
+                    .child(div().w(px(400.0)).h_full().child(self.left.clone()))
+                    .child(div().flex_1().h_full().child(self.right.clone()))
+            }
+        }
+        let (split, cx) = cx.add_window_view(|window, cx| Split {
+            left: cx.new(|cx| {
+                super::TerminalPane::new_recording_playback(40, 24, Default::default(), window, cx)
+                    .unwrap()
+            }),
+            right: cx.new(|cx| {
+                super::TerminalPane::new_recording_playback(40, 24, Default::default(), window, cx)
+                    .unwrap()
+            }),
+        });
+        let (left, right) =
+            split.read_with(cx, |split, _| (split.left.clone(), split.right.clone()));
+        cx.simulate_resize(gpui::size(px(800.0), px(400.0)));
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+        });
+        cx.run_until_parked();
+        left.update(cx, |pane, cx| {
+            pane.flush_pending_pty_resize(pane.pty_resize_generation, cx);
+            pane.feed_recording_output(&b"line\r\n".repeat(100), cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let start = left.read_with(cx, |pane, _| {
+            let bounds = pane.bounds.unwrap();
+            let grid_bottom =
+                bounds.origin.y + pane.metrics.line_height * pane.snapshot.rows as f32;
+            point(bounds.right() - px(6.0), grid_bottom - px(4.0))
+        });
+        cx.simulate_mouse_move(start, None, Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let initial_offset = left.read_with(cx, |pane, _| {
+            assert!(pane.scrollbar_drag.is_some(), "press must grab the source scrollbar: bounds={:?}, rows={}, history={}, start={:?}", pane.bounds, pane.snapshot.rows, pane.snapshot.scrollback_lines, start);
+            pane.snapshot.display_offset
+        });
+        let outside = point(px(500.0), px(40.0));
+        cx.simulate_mouse_move(outside, Some(MouseButton::Left), Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let offset = left.read_with(cx, |pane, _| {
+            assert!(
+                pane.snapshot.display_offset > initial_offset,
+                "drag must scroll across the split boundary"
+            );
+            assert!(pane.scrollbar_drag.is_some());
+            pane.snapshot.display_offset
+        });
+        cx.simulate_mouse_up(outside, MouseButton::Left, Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        left.read_with(cx, |pane, _| assert!(pane.scrollbar_drag.is_none()));
+        cx.simulate_mouse_move(point(px(500.0), px(300.0)), None, Modifiers::default());
+        left.read_with(cx, |pane, _| {
+            assert_eq!(pane.snapshot.display_offset, offset)
+        });
+        right.read_with(cx, |pane, _| {
+            assert_eq!(pane.snapshot.display_offset, 0);
+            assert!(!pane.selecting);
+            assert!(pane.scrollbar_drag.is_none());
+        });
     }
 
     #[gpui::test]

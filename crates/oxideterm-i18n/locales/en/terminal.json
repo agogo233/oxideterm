@@ -191,14 +191,10 @@
     "typeLocal": "Local",
     "typeSsh": "SSH",
     "paste": {
-      "edit": "Edit",
       "edit_title": "Edit before pasting",
       "strip_fence": "Remove code block markers",
       "undo": "Undo",
       "redo": "Redo",
-      "title": "Multiple lines detected ({{count}} lines)",
-      "more_lines": "... {{count}} more lines",
-      "confirm": "Confirm",
       "cancel": "Cancel",
       "paste": "Paste"
     },
@@ -217,6 +213,7 @@
       "copy": "Copy",
       "copy_title": "Copy command output",
       "copy_command": "Copy command",
+      "open_link": "Open link",
       "send_to_ai": "Send to OxideSens",
       "fill_command_bar": "Fill command bar",
       "insert_selection_into_command": "Insert selection here",

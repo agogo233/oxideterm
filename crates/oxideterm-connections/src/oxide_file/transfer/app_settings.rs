@@ -130,6 +130,7 @@ fn build_sectioned_app_settings_sections(
                     "copyOnSelect",
                     "middleClickPaste",
                     "rightClickPaste",
+                    "rightClickPasteRespectsMouseTracking",
                     "openLinksWithModifier",
                     "selectionRequiresShift",
                 ],
@@ -169,6 +170,12 @@ fn build_sectioned_app_settings_sections(
                     settings.get("connectionPool").and_then(Value::as_object),
                     &["idleTimeoutSecs"],
                     Some("connectionPool"),
+                    &mut field_values,
+                );
+                add_preview_fields(
+                    settings.get("sidebarUI").and_then(Value::as_object),
+                    &["closedSessionRetentionSecs"],
+                    Some("sidebarUI"),
                     &mut field_values,
                 );
             }

@@ -9,9 +9,8 @@ use rmcp::{
     ErrorData as McpError, RoleServer, ServerHandler,
     model::{
         CacheScope, CallToolRequestParams, CallToolResponse, CallToolResult, CustomRequest,
-        CustomResult, ErrorCode, Implementation, JsonObject, ListToolsResult,
-        PaginatedRequestParams, ProtocolVersion, ServerCapabilities, ServerInfo, Tool,
-        ToolAnnotations,
+        CustomResult, ErrorCode, Implementation, InitializeResult, JsonObject, ListToolsResult,
+        PaginatedRequestParams, ProtocolVersion, ServerCapabilities, Tool, ToolAnnotations,
     },
     service::RequestContext,
 };
@@ -667,8 +666,8 @@ impl PublicMcpService {
 }
 
 impl ServerHandler for PublicMcpService {
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+    fn get_info(&self) -> InitializeResult {
+        InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
             .with_protocol_version(ProtocolVersion::V_2026_07_28)
             .with_server_info(
                 Implementation::new("oxideterm-public-mcp", env!("CARGO_PKG_VERSION"))
@@ -995,6 +994,19 @@ impl ServerHandler for PublicMcpService {
                 ),
                 Err(error) => *error,
             },
+            "terminals_history" => {
+                match parse_arguments::<crate::history::HistoryArgs>(arguments) {
+                    Ok(args) if args.validate() => {
+                        self.execute_call(&client, PublicToolCall::TerminalHistory(args))
+                            .await
+                    }
+                    Ok(_) => tool_error(
+                        "invalid_arguments",
+                        "The terminal history request is invalid",
+                    ),
+                    Err(error) => *error,
+                }
+            }
             "terminals_find" => {
                 match parse_arguments::<crate::calls::FindTerminalArgs>(arguments) {
                     Ok(args)
@@ -1214,14 +1226,13 @@ impl ServerHandler for PublicMcpService {
                 Err(error) => *error,
             },
             "transfers_start" => match parse_arguments::<StartTransferArgs>(arguments) {
-                Ok(args) if remote_path_is_valid(args.remote_path()) => {
-                    self.execute_call(&client, PublicToolCall::TransferStart(args))
-                        .await
-                }
-                Ok(_) => tool_error(
-                    "invalid_arguments",
-                    "The remote transfer path exceeds the supported bounds",
-                ),
+                Ok(args) => match validate_start_transfer_args(&args) {
+                    Ok(()) => {
+                        self.execute_call(&client, PublicToolCall::TransferStart(args))
+                            .await
+                    }
+                    Err(message) => tool_error("invalid_arguments", message),
+                },
                 Err(error) => *error,
             },
             "transfers_status" => match parse_arguments::<TransferHandleArgs>(arguments) {
@@ -1753,7 +1764,14 @@ fn tool_definitions() -> Vec<ToolDefinition> {
         ),
         define_tool::<ReadTerminalArgs>(
             "terminals_read",
-            "Read a bounded visible terminal snapshot with a generation cursor.",
+            "Read the visible viewport with a generation cursor. Use terminals_history for output independent of user scrolling.",
+            ToolGroup::TerminalObserve,
+            true,
+            false,
+        ),
+        define_tool::<crate::history::HistoryArgs>(
+            "terminals_history",
+            "Read frozen primary or alternate terminal history independent of user scrolling. Select all or screen, page using next_cursor, and release when done. Snapshot replaces the selected client slot (0 or 1); serialize each slot. release_slot abandons a lost snapshot under memory pressure. unchanged is not command completion.",
             ToolGroup::TerminalObserve,
             true,
             false,
@@ -1774,7 +1792,7 @@ fn tool_definitions() -> Vec<ToolDefinition> {
         ),
         define_tool::<ResizeTerminalArgs>(
             "terminals_resize",
-            "Resize the live terminal grid using its current cell metrics.",
+            "Resize the live terminal grid using its current cell metrics. Measured panes limit the requested dimensions to their viewport capacity; the response reports the accepted dimensions.",
             ToolGroup::TerminalSession,
             false,
             false,
@@ -1930,14 +1948,14 @@ fn tool_definitions() -> Vec<ToolDefinition> {
         ),
         define_tool::<StartTransferArgs>(
             "transfers_start",
-            "Start one bounded background SFTP upload or download between an authorized remote path and client-owned artifact storage.",
+            "Start a background SFTP upload or download between an authorized remote path and either client-owned artifact storage (bounded files) or an absolute local file or directory path (unbounded size; directories auto-stream via tar archive with recursive fallback).",
             ToolGroup::ArtifactTransfer,
             false,
             true,
         ),
         define_tool::<TransferHandleArgs>(
             "transfers_status",
-            "Read bounded progress and the completed artifact for one client-owned transfer.",
+            "Read transfer progress, strategy, and completed artifact or item count for one client-owned transfer.",
             ToolGroup::ArtifactTransfer,
             true,
             false,
@@ -2831,12 +2849,43 @@ fn remote_path_is_valid(path: &str) -> bool {
         && !path.chars().any(char::is_control)
 }
 
+fn local_path_is_valid(path: &str) -> bool {
+    !path.trim().is_empty()
+        && path.len() <= REMOTE_PATH_LIMIT_BYTES
+        && !path.chars().any(char::is_control)
+        && std::path::Path::new(path).is_absolute()
+}
+
+fn validate_start_transfer_args(args: &StartTransferArgs) -> Result<(), &'static str> {
+    if !remote_path_is_valid(args.remote_path()) {
+        return Err("The remote transfer path exceeds the supported bounds");
+    }
+    if let StartTransferArgs::Upload {
+        artifact_ref,
+        local_path,
+        ..
+    } = args
+        && artifact_ref.is_some() == local_path.is_some()
+    {
+        return Err("Provide exactly one of artifact_ref or local_path for upload");
+    }
+    if let Some(local_path) = args.local_path()
+        && !local_path_is_valid(local_path)
+    {
+        return Err("The local transfer path must be a valid absolute path");
+    }
+    Ok(())
+}
+
 fn envelope_result(envelope: ToolEnvelope) -> CallToolResult {
     match envelope.outcome {
-        ToolOutcome::Failed => CallToolResult::structured_error(json!({
-            "outcome": envelope.outcome,
-            "error": envelope.error,
-        })),
+        ToolOutcome::Failed => {
+            let mut result = json!({ "outcome": envelope.outcome, "error": envelope.error });
+            if let Some(data) = envelope.data {
+                result["data"] = data;
+            }
+            CallToolResult::structured_error(result)
+        }
         ToolOutcome::Accepted => CallToolResult::structured(
             envelope
                 .data
@@ -3204,5 +3253,93 @@ mod tests {
         assert!(state.approvals.list().is_empty());
         request.finish(ToolEnvelope::accepted(json!({ "outcome": "approval_required" })).unwrap());
         let _ = execution.await.unwrap();
+    }
+
+    #[test]
+    fn transfers_start_validates_local_path_and_approval_rules() {
+        let session = crate::FileSessionRef::new();
+        let artifact = crate::ArtifactRef::new();
+        let abs_local = std::env::temp_dir().join("oxideterm-mcp-transfer-test.bin");
+        let abs_local_str = abs_local.to_string_lossy().into_owned();
+
+        // Upload must provide exactly one of artifact_ref or local_path.
+        let both = StartTransferArgs::Upload {
+            file_session_ref: session.clone(),
+            remote_path: "/srv/app.bin".into(),
+            artifact_ref: Some(artifact.clone()),
+            local_path: Some(abs_local_str.clone()),
+            overwrite: false,
+            resume: false,
+        };
+        assert!(validate_start_transfer_args(&both).is_err());
+
+        let neither = StartTransferArgs::Upload {
+            file_session_ref: session.clone(),
+            remote_path: "/srv/app.bin".into(),
+            artifact_ref: None,
+            local_path: None,
+            overwrite: false,
+            resume: false,
+        };
+        assert!(validate_start_transfer_args(&neither).is_err());
+
+        // Relative local paths must be rejected for both directions.
+        let rel_upload = StartTransferArgs::Upload {
+            file_session_ref: session.clone(),
+            remote_path: "/srv/app.bin".into(),
+            artifact_ref: None,
+            local_path: Some("relative/app.bin".into()),
+            overwrite: false,
+            resume: false,
+        };
+        assert!(validate_start_transfer_args(&rel_upload).is_err());
+
+        let rel_download = StartTransferArgs::Download {
+            file_session_ref: session.clone(),
+            remote_path: "/srv/app.bin".into(),
+            local_path: Some("relative/out.bin".into()),
+            overwrite: false,
+            resume: false,
+        };
+        assert!(validate_start_transfer_args(&rel_download).is_err());
+
+        // Valid local-path upload & download both require approval and show local+remote paths.
+        let local_upload = StartTransferArgs::Upload {
+            file_session_ref: session.clone(),
+            remote_path: "/srv/release".into(),
+            artifact_ref: None,
+            local_path: Some(abs_local_str.clone()),
+            overwrite: true,
+            resume: false,
+        };
+        assert!(validate_start_transfer_args(&local_upload).is_ok());
+        let upload_call = PublicToolCall::TransferStart(local_upload);
+        assert!(upload_call.requires_approval());
+        assert!(upload_call.target_summary().contains(&abs_local_str));
+        assert!(upload_call.target_summary().contains("/srv/release"));
+
+        let local_download = StartTransferArgs::Download {
+            file_session_ref: session.clone(),
+            remote_path: "/srv/release".into(),
+            local_path: Some(abs_local_str.clone()),
+            overwrite: false,
+            resume: false,
+        };
+        assert!(validate_start_transfer_args(&local_download).is_ok());
+        let download_call = PublicToolCall::TransferStart(local_download);
+        assert!(download_call.requires_approval());
+        assert!(download_call.target_summary().contains(&abs_local_str));
+        assert!(download_call.target_summary().contains("/srv/release"));
+
+        // Artifact-backed download stays read-only without approval.
+        let artifact_download = StartTransferArgs::Download {
+            file_session_ref: session,
+            remote_path: "/srv/release".into(),
+            local_path: None,
+            overwrite: false,
+            resume: false,
+        };
+        assert!(validate_start_transfer_args(&artifact_download).is_ok());
+        assert!(!PublicToolCall::TransferStart(artifact_download).requires_approval());
     }
 }

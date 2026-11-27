@@ -331,6 +331,17 @@ fn default_confirm_before_closing_ssh() -> bool {
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub enum TerminalBellStyle {
+    Off,
+    #[default]
+    SoftFlash,
+    EdgeGlow,
+    CursorPulse,
+    HeaderStrip,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum TerminalSemanticScheme {
     #[default]
     Balanced,
@@ -407,6 +418,14 @@ impl Default for TerminalSessionLogSettings {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum TerminalRightClickAction {
+    #[default]
+    Menu,
+    PasteWithoutMouseTracking,
+    PasteAlways,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalSettings {
@@ -424,6 +443,8 @@ pub struct TerminalSettings {
     // Terminal ligatures stay opt-in so existing monospace rendering remains stable.
     #[serde(default)]
     pub font_ligatures: bool,
+    #[serde(default = "default_terminal_character_spacing")]
+    pub character_spacing: f64,
     pub line_height: f64,
     #[serde(default = "default_terminal_padding_horizontal")]
     pub padding_horizontal: i64,
@@ -434,6 +455,15 @@ pub struct TerminalSettings {
     pub scrollback: i64,
     #[serde(default = "default_terminal_smooth_scroll")]
     pub smooth_scroll: bool,
+    /// Subtle OLED bloom and warm halation on bright and vivid terminal glyphs.
+    #[serde(default)]
+    pub optical_bloom: bool,
+    /// Retro CRT tube post-processing (curvature, scanlines, edge convergence, power-off collapse).
+    #[serde(default)]
+    pub crt_effect: bool,
+    /// Visual feedback style shown when a terminal rings the bell (`\x07`).
+    #[serde(default)]
+    pub bell_style: TerminalBellStyle,
     pub renderer: RendererType,
     pub terminal_encoding: TerminalEncoding,
     // Legacy terminal applications disagree on the bytes produced by these physical keys.
@@ -459,6 +489,9 @@ pub struct TerminalSettings {
     // terminal context menu and can be reported to mouse-aware applications.
     #[serde(default)]
     pub right_click_paste: bool,
+    // Older profiles with rightClickPaste enabled must keep overriding mouse reports.
+    #[serde(default)]
+    pub right_click_paste_respects_mouse_tracking: bool,
     #[serde(default = "default_open_links_with_modifier")]
     pub open_links_with_modifier: bool,
     #[serde(default = "default_detect_file_paths_as_links")]
@@ -496,6 +529,8 @@ pub struct TerminalSettings {
     pub background_effect: Option<GeneratedBackgroundSettings>,
     #[serde(default)]
     pub background_readability: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_surface_opacity: Option<f32>,
     #[serde(default)]
     pub background_pause_on_input: bool,
     #[serde(default)]
@@ -546,6 +581,14 @@ pub const MAX_TERMINAL_BACKGROUND_OPACITY: f64 = 1.0;
 pub const DEFAULT_TERMINAL_FONT_WEIGHT: i64 = 400;
 pub const MIN_TERMINAL_FONT_WEIGHT: i64 = 100;
 pub const MAX_TERMINAL_FONT_WEIGHT: i64 = 900;
+pub const DEFAULT_TERMINAL_CHARACTER_SPACING: f64 = 1.0;
+pub const MIN_TERMINAL_CHARACTER_SPACING: f64 = 0.8;
+pub const MAX_TERMINAL_CHARACTER_SPACING: f64 = 2.0;
+/// `characterSpacing == 1.0` renders at 93% of the font's raw `m` advance width.
+pub const TERMINAL_CHARACTER_SPACING_BASELINE_SCALE: f64 = 0.93;
+pub const DEFAULT_TERMINAL_LINE_HEIGHT: f64 = 0.9;
+pub const MIN_TERMINAL_LINE_HEIGHT: f64 = 0.7;
+pub const MAX_TERMINAL_LINE_HEIGHT: f64 = 3.0;
 pub const DEFAULT_TERMINAL_PADDING_HORIZONTAL: i64 = 1;
 pub const DEFAULT_TERMINAL_PADDING_VERTICAL: i64 = 1;
 pub const MAX_TERMINAL_PADDING: i64 = 64;
@@ -553,6 +596,10 @@ pub const MAX_CUSTOM_SEMANTIC_SCHEMES: usize = 32;
 
 const fn default_terminal_font_weight() -> i64 {
     DEFAULT_TERMINAL_FONT_WEIGHT
+}
+
+const fn default_terminal_character_spacing() -> f64 {
+    DEFAULT_TERMINAL_CHARACTER_SPACING
 }
 
 const fn default_terminal_padding_horizontal() -> i64 {
@@ -564,6 +611,24 @@ const fn default_terminal_padding_vertical() -> i64 {
 }
 
 impl TerminalSettings {
+    pub fn right_click_action(&self) -> TerminalRightClickAction {
+        use TerminalRightClickAction::*;
+        match (
+            self.right_click_paste,
+            self.right_click_paste_respects_mouse_tracking,
+        ) {
+            (false, _) => Menu,
+            (true, true) => PasteWithoutMouseTracking,
+            (true, false) => PasteAlways,
+        }
+    }
+
+    pub fn set_right_click_action(&mut self, action: TerminalRightClickAction) {
+        self.right_click_paste = action != TerminalRightClickAction::Menu;
+        self.right_click_paste_respects_mouse_tracking =
+            action == TerminalRightClickAction::PasteWithoutMouseTracking;
+    }
+
     pub fn active_custom_semantic_scheme(&self) -> Option<&SemanticSchemeDocument> {
         let active_id = self.semantic_custom_scheme.as_deref()?;
         self.custom_semantic_schemes
@@ -604,6 +669,11 @@ impl TerminalSettings {
             .and_then(|id| self.highlight_rule_set(id))
             .map(|rule_set| rule_set.name.as_str())
     }
+
+    /// Converts the font-natural terminal multiplier into an em-based line height for IDE inheritance.
+    pub fn resolved_ide_line_height(&self) -> f64 {
+        (self.line_height * self.font_family.reference_natural_line_height_ratio()).clamp(0.8, 3.0)
+    }
 }
 
 impl Default for TerminalSettings {
@@ -617,13 +687,17 @@ impl Default for TerminalSettings {
             font_size: 14,
             font_weight: DEFAULT_TERMINAL_FONT_WEIGHT,
             font_ligatures: false,
-            line_height: 1.2,
+            character_spacing: DEFAULT_TERMINAL_CHARACTER_SPACING,
+            line_height: DEFAULT_TERMINAL_LINE_HEIGHT,
             padding_horizontal: DEFAULT_TERMINAL_PADDING_HORIZONTAL,
             padding_vertical: DEFAULT_TERMINAL_PADDING_VERTICAL,
             cursor_style: CursorStyle::Block,
             cursor_blink: true,
             scrollback: DEFAULT_TERMINAL_SCROLLBACK,
             smooth_scroll: true,
+            optical_bloom: false,
+            crt_effect: false,
+            bell_style: TerminalBellStyle::default(),
             renderer: RendererType::default(),
             terminal_encoding: TerminalEncoding::Utf8,
             backspace_sequence: TerminalBackspaceSequence::default(),
@@ -638,6 +712,7 @@ impl Default for TerminalSettings {
             copy_on_select: false,
             middle_click_paste: false,
             right_click_paste: false,
+            right_click_paste_respects_mouse_tracking: false,
             open_links_with_modifier: true,
             detect_file_paths_as_links: true,
             timestamp_hover: true,
@@ -660,6 +735,7 @@ impl Default for TerminalSettings {
             background_alignment: BackgroundAlignment::default(),
             background_effect: None,
             background_readability: 0.0,
+            background_surface_opacity: None,
             background_pause_on_input: false,
             background_parallax: false,
             background_camera: None,
@@ -879,6 +955,7 @@ mod tests {
         settings.free_type_mode = true;
         settings.backspace_sequence = TerminalBackspaceSequence::ControlH;
         settings.delete_sequence = TerminalDeleteSequence::Delete;
+        settings.set_right_click_action(TerminalRightClickAction::PasteWithoutMouseTracking);
 
         let value = serde_json::to_value(settings).expect("serialize terminal settings");
 
@@ -888,7 +965,23 @@ mod tests {
         assert_eq!(value["selectionHighlighting"], serde_json::json!(true));
         assert_eq!(value["freeTypeCursorPositioning"], serde_json::json!(true));
         assert!(value.get("freeTypeMode").is_none());
+        assert_eq!(value["rightClickPaste"], true);
+        assert_eq!(value["rightClickPasteRespectsMouseTracking"], true);
+        let mut legacy = value.clone();
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("rightClickPasteRespectsMouseTracking");
+        let legacy: TerminalSettings = serde_json::from_value(legacy).unwrap();
+        assert_eq!(
+            legacy.right_click_action(),
+            TerminalRightClickAction::PasteAlways
+        );
         let restored: TerminalSettings = serde_json::from_value(value).unwrap();
+        assert_eq!(
+            restored.right_click_action(),
+            TerminalRightClickAction::PasteWithoutMouseTracking
+        );
         assert!(restored.selection_highlighting);
         assert!(restored.free_type_mode);
         assert_eq!(

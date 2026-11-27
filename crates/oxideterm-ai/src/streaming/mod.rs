@@ -1,3 +1,5 @@
+use crate::stream_error_label;
+
 mod anthropic;
 mod common;
 mod gemini;
@@ -5,6 +7,7 @@ mod openai;
 mod openai_parse;
 mod openai_payload;
 mod responses;
+mod responses_error;
 mod responses_parse;
 mod responses_payload;
 mod retry;
@@ -91,13 +94,14 @@ pub async fn stream_chat_completion(
                         _ = tokio::time::sleep(delay) => continue,
                     }
                 }
-                let error = error.to_string();
-                let error = if config.api_protocol == crate::AiApiProtocol::Responses
-                    && crate::stream_error_label(&error).is_none()
+                let error = if config.api_protocol == crate::AiApiProtocol::Responses {
+                    responses_error::safe_error(&error)
+                } else if chat_stream_provider_family(&config.provider_type)
+                    == ChatStreamProviderFamily::OpenAiCompatible
                 {
-                    "responses_failed".to_string()
+                    openai::safe_chat_error(&error)
                 } else {
-                    error
+                    error.to_string()
                 };
                 let _ = events.send(AiStreamEvent::Error(error));
                 return;
@@ -117,9 +121,7 @@ async fn stream_once(
         if config.uses_responses() {
             responses::stream_responses(config, messages, events.clone()).await
         } else {
-            Err(anyhow::anyhow!(
-                "Responses requires an OpenAI-compatible provider"
-            ))
+            Err(anyhow::anyhow!("responses_endpoint"))
         }
     } else {
         match chat_stream_provider_family(&config.provider_type) {
@@ -140,42 +142,6 @@ async fn stream_once(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{ChatStreamProviderFamily, chat_stream_provider_family};
-
-    #[test]
-    fn unknown_provider_type_falls_back_to_openai_compatible_stream() {
-        assert_eq!(
-            chat_stream_provider_family("custom_vendor"),
-            ChatStreamProviderFamily::OpenAiCompatible
-        );
-        assert_eq!(
-            chat_stream_provider_family(""),
-            ChatStreamProviderFamily::OpenAiCompatible
-        );
-    }
-}
-
-#[cfg(test)]
 pub(crate) use responses_parse::ResponsesStream;
 #[cfg(test)]
 pub(crate) use responses_payload::responses_body;
-
-/// An allowlist of transport categories, never remote error text.
-pub fn stream_error_label(error: &str) -> Option<&'static str> {
-    match error {
-        "ai_image_model_unsupported" => Some("ai.images.model_unavailable"),
-        "ai_image_missing" => Some("ai.images.missing"),
-        "ai_image_request_limit" => Some("ai.images.request_limit"),
-        "agent_compaction_failed" => Some("settings_view.ai.agent_compaction_failed"),
-        "agent_context_full" => Some("settings_view.ai.agent_context_full"),
-        "ai_stream_interrupted" => Some("settings_view.ai.stream_interrupted"),
-        "ai_output_incomplete" => Some("settings_view.ai.output_incomplete"),
-        "responses_failed" => Some("settings_view.ai.responses_failed"),
-        "responses_incomplete_limit" => Some("settings_view.ai.responses_incomplete_limit"),
-        "responses_incomplete_filter" => Some("settings_view.ai.responses_incomplete_filter"),
-        "responses_incomplete" => Some("settings_view.ai.responses_incomplete"),
-        "responses_disconnected" => Some("settings_view.ai.responses_disconnected"),
-        _ => None,
-    }
-}

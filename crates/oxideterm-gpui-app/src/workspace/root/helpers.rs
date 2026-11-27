@@ -23,6 +23,29 @@ pub(in crate::workspace) fn tab_background_key(kind: &TabKind) -> &'static str {
         TabKind::Knowledge => "knowledge",
         TabKind::RemoteDesktop => "remote_desktop",
         TabKind::Settings => "settings",
+        TabKind::Onboarding => "onboarding",
+    }
+}
+
+/// Resolves the background routing key for rendered tab content. Terminal-like
+/// tabs without a live pane render the empty welcome canvas instead, so they
+/// route through the non-terminal window-background path (`None`).
+pub(in crate::workspace) fn content_background_key(
+    kind: &TabKind,
+    has_root_pane: bool,
+) -> Option<&'static str> {
+    if !has_root_pane
+        && matches!(
+            kind,
+            TabKind::Workspace
+                | TabKind::LocalTerminal
+                | TabKind::SshTerminal
+                | TabKind::MoshTerminal
+        )
+    {
+        None
+    } else {
+        Some(tab_background_key(kind))
     }
 }
 
@@ -38,15 +61,6 @@ pub(in crate::workspace) fn current_window_size(window: &Window) -> (f32, f32) {
     // before its first layout; inner bounds are only a bootstrap fallback.
     let bounds = window.inner_window_bounds().get_bounds();
     (f32::from(bounds.size.width), f32::from(bounds.size.height))
-}
-
-pub(in crate::workspace) fn terminal_background_fit(fit: BackgroundFit) -> TerminalBackgroundFit {
-    match fit {
-        BackgroundFit::Cover => TerminalBackgroundFit::Cover,
-        BackgroundFit::Contain => TerminalBackgroundFit::Contain,
-        BackgroundFit::Fill => TerminalBackgroundFit::Fill,
-        BackgroundFit::Tile => TerminalBackgroundFit::Tile,
-    }
 }
 
 pub(in crate::workspace) fn background_scope_includes_content(
@@ -203,11 +217,7 @@ pub(in crate::workspace) fn context_sidebar_inner_surface_background(
 pub(in crate::workspace) fn settings_mono_font_family(
     settings: &PersistedSettings,
 ) -> SharedString {
-    let family = settings
-        .terminal
-        .font_family
-        .terminal_family_name(&settings.terminal.custom_font_family);
-    settings_css_font_family_head(&family).unwrap_or_else(|| gpui_font_family_name(&family))
+    oxideterm_gpui_settings_view::components::settings_mono_font_family(settings)
 }
 
 pub(in crate::workspace) fn terminal_cjk_font_family_preference(family: &str) -> Option<String> {
@@ -358,20 +368,13 @@ impl WorkspaceApp {
         options: oxideterm_gpui_ui::button::ToolbarButtonOptions,
         listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     ) -> gpui::Div {
-        let actionable = !(options.button.disabled || options.loading);
-
-        // Tauri Button activation always goes through the native disabled
-        // attribute. GPUI callers still own the action body, but the shared
-        // wrapper keeps disabled/loading activation guards out of feature code.
-        oxideterm_gpui_ui::button::toolbar_button(&self.tokens, label, icon, options)
-            .when(actionable, |button| {
-                button.on_mouse_down(MouseButton::Left, listener)
-            })
-            .when(!actionable, |button| {
-                button.on_mouse_down(MouseButton::Left, |_event, _window, cx| {
-                    cx.stop_propagation();
-                })
-            })
+        oxideterm_gpui_ui::button::toolbar_action_button(
+            &self.tokens,
+            label,
+            icon,
+            options,
+            listener,
+        )
     }
 
     pub(in crate::workspace) fn workspace_confirm_footer_action_button(
@@ -429,21 +432,6 @@ impl WorkspaceApp {
             },
             cx.listener(listener),
         )
-    }
-
-    pub(in crate::workspace) fn workspace_clickable_row_action(
-        &self,
-        row: gpui::Div,
-        disabled: bool,
-        listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-    ) -> gpui::Div {
-        // Some Tauri controls are clickable rows rather than Button elements
-        // (Cloud Sync record check rows, inline option rows). Keep their
-        // disabled activation guard centralized without forcing Button chrome.
-        row.when(!disabled, |row| {
-            row.cursor_pointer()
-                .on_mouse_down(MouseButton::Left, listener)
-        })
     }
 
     pub(in crate::workspace) fn workspace_context_menu_backdrop(
@@ -622,43 +610,6 @@ impl WorkspaceApp {
         self.notification_center
             .notifications
             .resolve_connection_for_node(&node_id.0);
-    }
-
-    pub(in crate::workspace) fn recount_notifications(&mut self) {
-        self.notification_center.notifications.recount();
-    }
-
-    pub(in crate::workspace) fn clear_notifications(&mut self) {
-        self.notification_center.notifications.clear();
-    }
-
-    pub(in crate::workspace) fn mark_all_notifications_read(&mut self) {
-        self.notification_center.notifications.mark_all_read();
-    }
-
-    pub(in crate::workspace) fn dismiss_notification(&mut self, id: u64) {
-        self.notification_center.notifications.remove(id);
-    }
-
-    pub(in crate::workspace) fn cycle_notification_status_filter(&mut self) {
-        self.notification_center.notifications.cycle_status_filter();
-    }
-
-    pub(in crate::workspace) fn cycle_notification_severity_filter(&mut self) {
-        self.notification_center
-            .notifications
-            .cycle_severity_filter();
-    }
-
-    pub(in crate::workspace) fn cycle_notification_kind_filter(&mut self) {
-        self.notification_center.notifications.cycle_kind_filter();
-    }
-
-    pub(in crate::workspace) fn notification_matches_filter(
-        &self,
-        entry: &WorkspaceNotificationEntry,
-    ) -> bool {
-        self.notification_center.notifications.matches_filter(entry)
     }
 
     pub(in crate::workspace) fn push_reconnect_notice(
@@ -914,9 +865,17 @@ impl WorkspaceApp {
         &mut self,
         cx: &mut Context<Self>,
     ) {
+        self.audit
+            .update(cx, |audit, cx| audit.dismiss_transients(cx));
+        self.prepare_other_modal_interactions(cx);
+    }
+
+    pub(in crate::workspace) fn prepare_other_modal_interactions(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) {
         self.session_sort_menu_open = false;
         self.context_tools_menu = None;
-        self.audit.open_filter = None;
         // Tauri dialogs are Radix modal roots: opening one dismisses background
         // popovers and input focus before the overlay starts trapping events.
         self.release_active_remote_desktop_inputs(cx);
@@ -937,7 +896,8 @@ impl WorkspaceApp {
         // active IME-owned value before the modal replaces the focus owner.
         self.apply_focused_cloud_sync_input_draft(cx);
         self.focused_settings_input = None;
-        self.settings_slider_drag = None;
+        self.settings_workspace
+            .update(cx, |settings, _| settings.set_slider_drag(None));
         self.ime_marked_text = None;
         self.clear_all_workspace_tooltips(cx);
     }
@@ -946,7 +906,7 @@ impl WorkspaceApp {
         &mut self,
         cx: &mut Context<Self>,
     ) -> bool {
-        let mut changed = self.audit.open_filter.take().is_some();
+        let mut changed = self.audit.update(cx, |audit, cx| audit.dismiss_filter(cx));
         changed |= self.close_native_plugin_select(cx);
 
         // Match browser/Radix outside-click behavior for non-modal UI only.
@@ -983,31 +943,39 @@ impl WorkspaceApp {
         {
             changed = true;
         }
-        if self.session_manager.update(cx, |session_manager, cx| {
-            if !session_manager.show_batch_move {
-                return false;
-            }
-            session_manager.show_batch_move = false;
-            cx.notify();
-            true
-        }) {
+        if self
+            .connections
+            .session_manager
+            .update(cx, |session_manager, cx| {
+                if !session_manager.show_batch_move {
+                    return false;
+                }
+                session_manager.show_batch_move = false;
+                cx.notify();
+                true
+            })
+        {
             changed = true;
         }
-        if self.session_manager.update(cx, |session_manager, cx| {
-            let Some(dialog) = session_manager.batch_add.as_mut() else {
-                return false;
-            };
-            if !dialog.template_menu_open && !dialog.key_menu_open {
-                return false;
-            }
-            dialog.template_menu_open = false;
-            dialog.key_menu_open = false;
-            dialog.renaming_id = None;
-            dialog.new_template_naming = false;
-            dialog.rename_draft.clear();
-            cx.notify();
-            true
-        }) {
+        if self
+            .connections
+            .session_manager
+            .update(cx, |session_manager, cx| {
+                let Some(dialog) = session_manager.batch_add.as_mut() else {
+                    return false;
+                };
+                if !dialog.template_menu_open && !dialog.key_menu_open {
+                    return false;
+                }
+                dialog.template_menu_open = false;
+                dialog.key_menu_open = false;
+                dialog.renaming_id = None;
+                dialog.new_template_naming = false;
+                dialog.rename_draft.clear();
+                cx.notify();
+                true
+            })
+        {
             changed = true;
         }
         if self.dismiss_workspace_context_menus(cx) {
@@ -1021,7 +989,8 @@ impl WorkspaceApp {
             self.close_ai_sidebar_popovers(cx);
             changed = true;
         } else if self
-            .ai_entity
+            .ai
+            .state
             .read(cx)
             .model_selector_is_open(AiModelSelectorScope::TerminalInline)
         {
@@ -1080,7 +1049,10 @@ impl WorkspaceApp {
         if self.dismiss_terminal_highlight_popover() {
             changed = true;
         }
-        if self.remote_desktop_resize_menu_tab_id.take().is_some() {
+        if self
+            .remote_desktop
+            .update(cx, |desktops, _| desktops.close_resize_menu())
+        {
             changed = true;
         }
         if self.close_terminal_git_branch_picker(cx) {
@@ -1139,12 +1111,12 @@ impl WorkspaceApp {
         let mut restored_nodes = Vec::new();
         let mut restored_ids = HashSet::new();
 
-        for node in persisted.nodes {
+        for mut node in persisted.nodes {
             let config = node.config.or_else(|| {
                 saved_origin_config(
                     &self.connection_store,
                     self.settings_store.settings(),
-                    &node.origin,
+                    &mut node.origin,
                 )
             });
             let Some(config) = config else {
@@ -1187,13 +1159,13 @@ impl WorkspaceApp {
         let mut saved_targets: HashMap<String, (u32, NodeId)> = HashMap::new();
         let mut ui_nodes = Vec::with_capacity(snapshot.nodes.len());
         for node in &snapshot.nodes {
-            let title = node
-                .origin
-                .saved_connection_id()
-                .and_then(|id| self.connection_store.get(id))
-                .map(|connection| connection.name.clone())
-                .unwrap_or_else(|| format!("{}@{}", node.config.username, node.config.host));
-            if let Some(saved_connection_id) = node.origin.saved_connection_id() {
+            let title = saved_tree_node_title(
+                &self.connection_store,
+                &node.origin,
+                &node.config.username,
+                &node.config.host,
+            );
+            if let Some(saved_connection_id) = node.origin.saved_target_id() {
                 let rank = restored_saved_node_rank(&node.origin);
                 let entry = saved_targets
                     .entry(saved_connection_id.to_string())
@@ -1220,6 +1192,7 @@ impl WorkspaceApp {
             return;
         }
         for (node_id, node) in ui_nodes {
+            self.note_closed_ssh_session(&node_id);
             self.ssh_nodes.insert(node_id, node);
         }
         for (saved_connection_id, (_, node_id)) in saved_targets {
@@ -1245,6 +1218,34 @@ pub(in crate::workspace) fn restored_saved_node_rank(origin: &NodeOrigin) -> u32
         NodeOrigin::AutoRoute { hop_index, .. } => *hop_index,
         NodeOrigin::DrillDown { .. } | NodeOrigin::Direct => 0,
     }
+}
+
+pub(in crate::workspace) fn saved_tree_node_title(
+    store: &ConnectionStore,
+    origin: &NodeOrigin,
+    username: &str,
+    host: &str,
+) -> String {
+    let title = origin.saved_connection_id().and_then(|id| {
+        let connection = store.get(id)?;
+        if let NodeOrigin::ManualPreset { hop_index, .. } = origin {
+            // The saved id owns the whole route; it is not the identity of each hop.
+            if !connection.proxy_chain.is_empty() {
+                if (*hop_index as usize) < connection.proxy_chain.len() {
+                    return None;
+                }
+            } else if *hop_index == 0
+                && let Some(jump_id) = connection.options.jump_host.as_deref()
+            {
+                return store.get(jump_id).map(|jump| jump.name.as_str());
+            }
+        }
+        Some(connection.name.as_str())
+    });
+    title.map_or_else(
+        || format!("{username}@{host}"),
+        new_connection::ssh_connection_display_title,
+    )
 }
 
 pub(in crate::workspace) fn write_session_tree_snapshot(
@@ -1298,7 +1299,7 @@ pub(in crate::workspace) fn connection_error_is_proxy_hop_unsupported(error: &st
 pub(in crate::workspace) fn saved_origin_config(
     store: &ConnectionStore,
     settings: &PersistedSettings,
-    origin: &NodeOrigin,
+    origin: &mut NodeOrigin,
 ) -> Option<SshConfig> {
     match origin {
         NodeOrigin::Restored {
@@ -1310,11 +1311,14 @@ pub(in crate::workspace) fn saved_origin_config(
         NodeOrigin::ManualPreset {
             saved_connection_id,
             hop_index,
+            is_target,
         } => {
             let connection = store.get(saved_connection_id)?;
-            oxideterm_session_adapter::ssh_config_for_saved_connection_hop(
+            let (config, target) = oxideterm_session_adapter::resolve_saved_connection_hop(
                 store, settings, connection, *hop_index,
-            )
+            )?;
+            *is_target = target;
+            Some(config)
         }
         NodeOrigin::AutoRoute { .. } | NodeOrigin::DrillDown { .. } | NodeOrigin::Direct => None,
     }

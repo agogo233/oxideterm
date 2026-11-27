@@ -1,6 +1,7 @@
 ---
 name: oxideterm-release
-description: Prepare, publish, or recover canceled OxideTerm stable, beta, or GPUI preview releases by deriving changelog content from the previous tag, selecting the requested release-note detail level, running the repository version-bump script, validating channel-specific notes and fork ownership, committing, pushing, creating the correct annotated tag, building the Windows portable package, and publishing the release assets. Use when the user asks to upgrade the OxideTerm version, prepare a release, write a release changelog, commit and push a release, create a release tag, republish the same version after its release workflow was canceled, or repair release assets.
+description: Prepare, publish, or recover OxideTerm stable, beta, or GPUI preview releases by deriving changelog content from the previous tag, selecting the requested release-note detail level, running the repository version-bump script, validating channel-specific notes and fork ownership, committing, pushing, creating the correct annotated tag, building the Windows portable package, and publishing the release assets. Use when the user asks to upgrade the OxideTerm version, prepare a release, write a release changelog, commit and push a release, create a release tag, republish the same version after its release workflow was canceled, or repair release assets.
+
 ---
 
 # OxideTerm Release
@@ -27,6 +28,8 @@ Infer the channel only when the version is unambiguous. Ask before publishing if
 | GPUI preview | `X.Y.Z-gpui-preview.N` | `gpui-vX.Y.Z-gpui-preview.N` | `.github/release-notes/gpui-preview-changelog.md` | `.github/release-notes/gpui-preview.md` |
 
 Do not invent another tag prefix. Release notes are selected from the existing tag, and the packaging workflow builds the commit that the tag points to.
+
+Beta releases use the standard OxideTerm installation identity so they replace the installed app. They remain GitHub prereleases; only the standalone preview channels use separate installation identities.
 
 ## Workflow
 
@@ -123,7 +126,7 @@ For a fork release, each language block must clearly separate changes inherited 
 
 #### PR references and contributor thanks
 
-Follow the attribution pattern in [NyaTerm v1.2.12](https://github.com/nyakang/nyaterm/releases/tag/v1.2.12): PR references beside the changes they introduced, plus a dedicated contributor section. Derive the actual entries from OxideTerm's release range.
+Derive PR references and contributor credits from OxideTerm's release range.
 
 - Append linked PR numbers to every release-note item introduced through a PR, including maintainer-authored PRs. Use `（PR [#<number>](<pr-url>)）` in Chinese and `(PR [#<number>](<pr-url>))` in English. Put the reference at the end of the relevant bullet or feature paragraph, rather than only in the contributor list or full-changelog link. Keep issue links distinct from PR links. Direct commits have no invented PR number.
 - When several PRs contributed to a grouped item, include all relevant PR numbers once in that item. Attribute only the outcome supported by each PR; separate a maintainer's independent follow-up change when grouping would credit the wrong author. For PRs from another repository, qualify the link label with `owner/repo#number`.
@@ -148,6 +151,23 @@ Thank you to the external contributors to this release:
 ```
 
 Place the two example sections in their respective language blocks, not together as a third bilingual section.
+
+#### Opening summary
+
+The opening summary tells the reader what this release is about; it is not a table of contents.
+
+- Lead with the main line: the one or two changes users will notice most. Choose them by user-visible impact first, then compatibility or breaking changes. Commit count and effort are not criteria.
+- Do not list the remaining changes in the summary and do not end with "and more" wording. Put them in the sections below. At most add one closing clause that groups the rest, such as "also fixes SSH reconnect and layout issues".
+- When no change stands out, say plainly that the release is mainly fixes.
+- Judge impact from the diff and user-facing behavior, not from commit order or titles.
+
+#### Fixes for regressions introduced inside the release range
+
+Do not list a fix in the release notes when the bug it fixes was introduced after the previous tag of the channel and never shipped. Users on the previous release never saw it, so the fix is not a change for them; describe only the net feature or behavior.
+
+- For each fix commit, check whether the broken code or behavior existed at the baseline tag (`git show <previous-tag>:<path>`, `git log -S`, or the commit that introduced it). Omit the fix when the origin is in `<previous-tag>..HEAD`; keep it when the bug shipped in the baseline.
+- The same applies to follow-up fixes of a new feature in the same range (for example, retention cleanup that first deleted live subtrees): fold them into the feature's description instead of a separate fix item.
+- A fix whose origin cannot be determined stays in the notes only if there is evidence (issue report, earlier release) that users hit it.
 
 #### Release-note detail level
 
@@ -237,6 +257,8 @@ The `rg` commands are discovery checks: review each match rather than blindly re
 
 ### 6. Review, commit, push, tag, and dispatch
 
+Confirm the macOS packaging mode before starting this step for a release.
+
 Review the complete release diff and status before staging. Confirm that no secret, build artifact, unrelated file, or temporary release-notes file is included.
 
 Stage only the reviewed release files and intended product changes, then inspect the exact commit payload:
@@ -304,6 +326,8 @@ Confirm the published assets with `gh release view <tag> --repo <owner/repo>`.
 ## Recover an interrupted publish
 
 Use this procedure only when the maintainer explicitly requests republishing the same version. The earlier packaging run must have been canceled or failed before the GitHub Release was created. If `gh release view <tag>` finds a published release or release assets may already have reached users, keep the tag immutable and publish the next patch version instead.
+
+Confirm the macOS packaging mode for the recovery dispatch before changing any refs.
 
 1. Fetch and record both the remote annotated tag object and its peeled commit before changing anything:
 

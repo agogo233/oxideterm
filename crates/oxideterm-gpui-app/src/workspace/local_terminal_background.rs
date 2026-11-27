@@ -6,7 +6,6 @@ const DETACHED_TERMINAL_POPOVER_MAX_HEIGHT: f32 = 192.0; // Tauri max-h-48.
 const DETACHED_TERMINAL_POPOVER_ALPHA: u32 = 0xf2; // Tauri elevated surface.
 const DETACHED_TERMINAL_HEADER_ALPHA: u32 = 0x99; // Tauri subtle header.
 const DETACHED_TERMINAL_HOVER_ALPHA: u32 = 0x99; // Tauri hover:bg-theme-bg-hover.
-const DETACHED_TERMINAL_AMBER: u32 = 0xf59e0b; // Tailwind amber-500.
 
 impl WorkspaceApp {
     pub(super) fn detach_active_local_terminal_from_palette(
@@ -41,6 +40,7 @@ impl WorkspaceApp {
         self.detached_local_terminals.insert(
             session_id,
             DetachedLocalTerminalSession {
+                history: pane_ref.command_history(),
                 session_id,
                 title: title.clone(),
                 session,
@@ -84,7 +84,7 @@ impl WorkspaceApp {
             .collect::<Vec<_>>();
         for session_id in &stale_sessions {
             self.detached_local_terminals.remove(session_id);
-            self.ai_runtime_context.update(cx, |runtime, _cx| {
+            self.ai.authority.update(cx, |runtime, _cx| {
                 runtime.revoke_terminal_session(*session_id);
             });
         }
@@ -123,6 +123,8 @@ impl WorkspaceApp {
         self.tab_host.update(cx, |tab_host, _| {
             tab_host.close_pane(tab_id, active_pane_id);
         });
+        self.sync_collapsed_workspace_tabs(cx);
+        self.sync_active_tab_surface(cx);
         self.needs_active_pane_focus = true;
         self.focus_active_pane(window, cx);
     }
@@ -181,8 +183,9 @@ impl WorkspaceApp {
         let tab_id = self.alloc_tab_id(cx);
         let pane_id = self.alloc_pane_id(cx);
         let title = detached.title.clone();
-        let preferences =
+        let mut preferences =
             self.prepare_terminal_preferences_for_tab_kind(&TabKind::LocalTerminal, cx);
+        preferences.command_history = detached.history;
         let session = detached.session.clone();
         let pane = cx.new(|cx| {
             TerminalPane::from_shared_session(session, preferences, window, cx)
@@ -228,7 +231,7 @@ impl WorkspaceApp {
         if let Some(detached) = self.detached_local_terminals.remove(&session_id) {
             detached.session.lock().shutdown();
         }
-        self.ai_runtime_context.update(cx, |runtime, _cx| {
+        self.ai.authority.update(cx, |runtime, _cx| {
             runtime.revoke_terminal_session(session_id);
         });
         if self.detached_local_terminals.is_empty() {
@@ -410,7 +413,7 @@ impl WorkspaceApp {
             .child(Self::render_lucide_icon(
                 LucideIcon::Square,
                 14.0,
-                rgb(DETACHED_TERMINAL_AMBER),
+                rgb(theme.warning),
             ))
             .child(
                 div()
@@ -488,8 +491,12 @@ impl WorkspaceApp {
                             .justify_center()
                             .rounded(px(self.tokens.radii.sm))
                             .cursor_pointer()
-                            .hover(|button| button.bg(rgba(0xef444433)))
-                            .child(Self::render_lucide_icon(LucideIcon::X, 12.0, rgb(0xf87171)))
+                            .hover(|button| button.bg(rgba((self.tokens.ui.error << 8) | 0x33)))
+                            .child(Self::render_lucide_icon(
+                                LucideIcon::X,
+                                12.0,
+                                rgb(self.tokens.ui.error),
+                            ))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _event, _window, cx| {

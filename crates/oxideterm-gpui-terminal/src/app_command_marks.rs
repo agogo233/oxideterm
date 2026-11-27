@@ -119,7 +119,7 @@ impl TerminalPane {
         let command_id = mark.command_id.clone();
         // Retain only the current AI command's prompt, independently of the exit ledger.
         self.ai_command_prompt = if source == TerminalCommandMarkDetectionSource::Ai {
-            let live = self.terminal.lock().snapshot_with_display_offset(0, self.snapshot.rows);
+            let live = self.terminal.lock().snapshot_with_display_offset(0, self.snapshot.rows, Some(&self.snapshot));
             Some(AiCommandPrompt {
                 command_id: command_id.clone(),
                 start_line: live.scrollback_lines.saturating_add(live.cursor_row),
@@ -205,6 +205,32 @@ impl TerminalPane {
             .iter()
             .find(|mark| mark.command_id == command_mark_id)
             .map(|mark| mark.start_line)
+    }
+
+    pub(crate) fn context_menu_navigation_line(
+        &self,
+        reference_line: usize,
+        command_mark_id: Option<&str>,
+    ) -> usize {
+        let Some(mark) = command_mark_id.and_then(|id| {
+            self.command_marks
+                .iter()
+                .find(|mark| mark.command_id == id)
+        }) else {
+            return reference_line;
+        };
+        // Right-clicking anywhere in a command's output should let "Previous command"
+        // jump back to that command's own input line, while clicking on its prompt/input
+        // header (or clipped output whose input line was evicted from scrollback) anchors
+        // navigation at `start_line` so it advances to an earlier command.
+        if !mark.command_line_clipped
+            && reference_line > mark.command_line
+            && reference_line >= mark.output_start_line()
+        {
+            reference_line
+        } else {
+            mark.start_line
+        }
     }
 
     pub(crate) fn command_mark_has_command_text(&self, command_mark_id: Option<&str>) -> bool {
@@ -1266,7 +1292,7 @@ impl TerminalPane {
             &self
                 .terminal
                 .lock()
-                .snapshot_with_display_offset(0, self.snapshot.rows),
+                .snapshot_with_display_offset(0, self.snapshot.rows, Some(&self.snapshot)),
             self.last_terminal_activity.elapsed(),
             blocked,
         )

@@ -22,7 +22,6 @@ use super::forwards::ForwardInput;
 use super::graphics::GraphicsInput;
 use super::new_connection::{
     CONNECTION_NOTES_LINE_HEIGHT, CONNECTION_NOTES_VERTICAL_PADDING, NewConnectionField,
-    refresh_connection_timeout_seconds, refresh_identity_agent_availability,
 };
 use super::quick_commands::{
     QUICK_COMMAND_TEXTAREA_LINE_HEIGHT, QUICK_COMMAND_TEXTAREA_VERTICAL_PADDING, QuickCommandInput,
@@ -31,6 +30,7 @@ use super::session_manager::{SessionManagerInput, SessionManagerState};
 use super::sftp::SftpInput;
 use super::sidebar::{ai_input_line_index_for_offset, ai_input_visual_lines};
 use super::terminal_git::TerminalGitPanelSection;
+use oxideterm_gpui_host_tools::HostToolsPlainTextImeFrame;
 use oxideterm_gpui_settings_view::SettingsInput;
 use oxideterm_gpui_ui::{
     tauri_ui_font_family,
@@ -42,7 +42,9 @@ use oxideterm_gpui_ui::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
+mod focus;
 mod history;
+mod modal;
 use history::{InputHistory, InputSnapshot};
 
 const READ_ONLY_TEXT_EM_WIDTH: f32 = 16.0;
@@ -130,8 +132,6 @@ pub(super) enum WorkspaceImeTarget {
     CommandPalette,
     ShortcutsModalSearch,
     ActiveSessionSearch,
-    AuditSearch,
-    AuditPolicy(super::audit::AuditPolicyInput),
     KnowledgeSearch,
     KnowledgeRename,
     TerminalCommandSenderCompact,
@@ -153,6 +153,23 @@ pub(super) enum WorkspaceImeTarget {
     HostScheduleSearch,
     HostFilesystemSearch,
     HostPackageSearch,
+    HostContainerSearch,
+    HostContainerDialog,
+    HostContainerDialogRegistry,
+    HostContainerRunName,
+    HostContainerRunPorts,
+    HostContainerRunVolumes,
+    HostContainerRunCommand,
+    HostRedisPassword,
+    HostRedisRename,
+    HostRedisSetValue,
+    HostRedisSetValueField,
+    HostRedisCreateKeyName,
+    HostRedisCreateKeyValue,
+    HostRedisCreateKeyField,
+    HostRedisCreateKeyTtl,
+    HostRedisTtl,
+    HostRedisSearch,
     QuickCommand(QuickCommandInput),
     Settings(SettingsInput),
     SessionManager(SessionManagerInput),
@@ -350,79 +367,6 @@ impl WorkspaceInputEntity {
     }
 }
 
-/// Captures non-secret Host Tools IME presentation state for one render frame.
-#[derive(Clone)]
-pub(super) struct HostToolsPlainTextImeFrame {
-    input: HostToolsTextInput,
-    target: WorkspaceImeTarget,
-    caret_visible: bool,
-    selected_range: Option<Range<usize>>,
-    active_offset: Option<usize>,
-    marked_text: Option<String>,
-    anchor_store: TextInputAnchorStore,
-}
-
-impl HostToolsPlainTextImeFrame {
-    pub(super) fn text_input(
-        &self,
-        tokens: &oxideterm_theme::ThemeTokens,
-        view: TextInputView<'_>,
-    ) -> gpui::Div {
-        text_input_with_viewport_and_content_align(
-            tokens,
-            view,
-            TextInputContentAlign::Start,
-            &self.anchor_store.viewport(self.anchor_id()),
-            self.active_offset,
-        )
-    }
-    fn new(
-        input: HostToolsTextInput,
-        caret_visible: bool,
-        selected_range: Option<Range<usize>>,
-        active_offset: Option<usize>,
-        marked_text: Option<String>,
-        anchor_store: TextInputAnchorStore,
-    ) -> Option<Self> {
-        // Dialog commands may contain secrets and must stay on their
-        // zeroizing workspace-owned input path.
-        let target = workspace_ime_target_for_plain_host_tools_input(input)?;
-        Some(Self {
-            input,
-            target,
-            caret_visible,
-            selected_range,
-            active_offset,
-            marked_text,
-            anchor_store,
-        })
-    }
-
-    pub(super) fn input(&self) -> HostToolsTextInput {
-        self.input
-    }
-
-    pub(super) fn anchor_id(&self) -> TextInputAnchorId {
-        self.target.anchor_id()
-    }
-
-    pub(super) fn caret_visible(&self) -> bool {
-        self.caret_visible
-    }
-
-    pub(super) fn selected_range(&self) -> Option<Range<usize>> {
-        self.selected_range.clone()
-    }
-
-    pub(super) fn marked_text(&self) -> Option<&str> {
-        self.marked_text.as_deref()
-    }
-
-    pub(super) fn update_anchor(&self, anchor: TextInputAnchor) {
-        self.anchor_store.update(anchor);
-    }
-}
-
 pub(super) fn workspace_ime_target_for_plain_host_tools_input(
     input: HostToolsTextInput,
 ) -> Option<WorkspaceImeTarget> {
@@ -441,6 +385,33 @@ pub(super) fn workspace_ime_target_for_plain_host_tools_input(
         HostToolsTextInput::ScheduleSearch => Some(WorkspaceImeTarget::HostScheduleSearch),
         HostToolsTextInput::FilesystemSearch => Some(WorkspaceImeTarget::HostFilesystemSearch),
         HostToolsTextInput::PackageSearch => Some(WorkspaceImeTarget::HostPackageSearch),
+        HostToolsTextInput::ContainerSearch => Some(WorkspaceImeTarget::HostContainerSearch),
+        HostToolsTextInput::ContainerDialog => Some(WorkspaceImeTarget::HostContainerDialog),
+        HostToolsTextInput::ContainerDialogRegistry => {
+            Some(WorkspaceImeTarget::HostContainerDialogRegistry)
+        }
+        HostToolsTextInput::ContainerRunName => Some(WorkspaceImeTarget::HostContainerRunName),
+        HostToolsTextInput::ContainerRunPorts => Some(WorkspaceImeTarget::HostContainerRunPorts),
+        HostToolsTextInput::ContainerRunVolumes => {
+            Some(WorkspaceImeTarget::HostContainerRunVolumes)
+        }
+        HostToolsTextInput::ContainerRunCommand => {
+            Some(WorkspaceImeTarget::HostContainerRunCommand)
+        }
+        HostToolsTextInput::RedisPassword => Some(WorkspaceImeTarget::HostRedisPassword),
+        HostToolsTextInput::RedisRename => Some(WorkspaceImeTarget::HostRedisRename),
+        HostToolsTextInput::RedisSetValue => Some(WorkspaceImeTarget::HostRedisSetValue),
+        HostToolsTextInput::RedisSetValueField => Some(WorkspaceImeTarget::HostRedisSetValueField),
+        HostToolsTextInput::RedisCreateKeyName => Some(WorkspaceImeTarget::HostRedisCreateKeyName),
+        HostToolsTextInput::RedisCreateKeyValue => {
+            Some(WorkspaceImeTarget::HostRedisCreateKeyValue)
+        }
+        HostToolsTextInput::RedisCreateKeyField => {
+            Some(WorkspaceImeTarget::HostRedisCreateKeyField)
+        }
+        HostToolsTextInput::RedisCreateKeyTtl => Some(WorkspaceImeTarget::HostRedisCreateKeyTtl),
+        HostToolsTextInput::RedisTtl => Some(WorkspaceImeTarget::HostRedisTtl),
+        HostToolsTextInput::RedisSearch => Some(WorkspaceImeTarget::HostRedisSearch),
     }
 }
 
@@ -530,9 +501,6 @@ impl WorkspaceImeTarget {
             Self::CommandPalette => 4,
             Self::ShortcutsModalSearch => 5,
             Self::ActiveSessionSearch => 22,
-            Self::AuditSearch => 25,
-            Self::AuditPolicy(super::audit::AuditPolicyInput::Retention) => 26,
-            Self::AuditPolicy(super::audit::AuditPolicyInput::Capacity) => 27,
             Self::KnowledgeSearch => 23,
             Self::KnowledgeRename => 24,
             Self::TerminalCommandSenderCompact => 2,
@@ -554,6 +522,23 @@ impl WorkspaceImeTarget {
             Self::HostScheduleSearch => 14,
             Self::HostFilesystemSearch => 15,
             Self::HostPackageSearch => 16,
+            Self::HostContainerSearch => 36,
+            Self::HostContainerDialog => 37,
+            Self::HostContainerDialogRegistry => 38,
+            Self::HostContainerRunName => 41,
+            Self::HostContainerRunPorts => 42,
+            Self::HostContainerRunVolumes => 43,
+            Self::HostContainerRunCommand => 44,
+            Self::HostRedisPassword => 28,
+            Self::HostRedisRename => 29,
+            Self::HostRedisSetValue => 30,
+            Self::HostRedisSetValueField => 35,
+            Self::HostRedisCreateKeyName => 31,
+            Self::HostRedisCreateKeyValue => 32,
+            Self::HostRedisCreateKeyField => 33,
+            Self::HostRedisCreateKeyTtl => 34,
+            Self::HostRedisTtl => 39,
+            Self::HostRedisSearch => 40,
             Self::QuickCommand(input) => 500 + input.anchor_key(),
             Self::Settings(input) => 1_000 + input.anchor_key(),
             Self::SessionManager(input) => 1_500 + input.anchor_key(),
@@ -581,6 +566,11 @@ impl WorkspaceImeTarget {
         TextInputAnchorId(id)
     }
 }
+
+/// Redis value editor renders one line per value line, so hit-testing must use
+/// the same line box and top inset as the renderer.
+pub(crate) const HOST_REDIS_VALUE_EDITOR_LINE_HEIGHT: f32 = 18.0;
+pub(crate) const HOST_REDIS_VALUE_EDITOR_VERTICAL_PADDING: f32 = 8.0;
 
 pub(super) struct WorkspaceImeElement {
     view: Entity<WorkspaceApp>,
@@ -830,8 +820,8 @@ impl InputHandler for WorkspaceInputHandler {
         };
         let _ = self.view.update(cx, |view, cx| {
             if new_text.is_empty() {
-                if view.ime_marked_text.take().is_some() {
-                    cx.notify();
+                if let Some(marked) = view.ime_marked_text.take() {
+                    view.notify_ime_target(marked.target, cx);
                 }
                 return;
             }
@@ -857,14 +847,14 @@ impl InputHandler for WorkspaceInputHandler {
                 replacement_range.start,
                 replacement_range.end,
             );
-            cx.notify();
+            view.notify_ime_target(target, cx);
         });
     }
 
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut App) {
         let _ = self.view.update(cx, |view, cx| {
-            if view.ime_marked_text.take().is_some() {
-                cx.notify();
+            if let Some(marked) = view.ime_marked_text.take() {
+                view.notify_ime_target(marked.target, cx);
             }
         });
     }
@@ -890,7 +880,8 @@ impl InputHandler for WorkspaceInputHandler {
                 let byte = byte_index_for_utf16(&line, range_utf16.end.saturating_sub(range.start));
                 let x = view.shape_ime_text(target, &line, window).x_for_index(byte);
                 let scroll = view
-                    .ai_entity
+                    .ai
+                    .state
                     .read(cx)
                     .chat_ui()
                     .editing_message_scroll
@@ -974,6 +965,100 @@ impl InputHandler for WorkspaceInputHandler {
 }
 
 impl WorkspaceApp {
+    pub(super) fn connections_ime_frame(
+        &self,
+        input: oxideterm_gpui_connections::views::ConnectionsInput,
+        cx: &App,
+    ) -> oxideterm_gpui_connections::views::ConnectionImeFrame {
+        use oxideterm_gpui_connections::views::ConnectionsInput;
+
+        let target = match input {
+            ConnectionsInput::Form(field) => WorkspaceImeTarget::NewConnection(field),
+            ConnectionsInput::KeyboardInteractive(index) => {
+                WorkspaceImeTarget::KeyboardInteractive(index)
+            }
+        };
+        self.connection_ime_frame_for_target(target, cx)
+    }
+
+    pub(super) fn connection_ime_frame_for_target(
+        &self,
+        target: WorkspaceImeTarget,
+        cx: &App,
+    ) -> oxideterm_gpui_connections::views::ConnectionImeFrame {
+        use oxideterm_gpui_connections::views::ConnectionImeFrame;
+        let anchor_id = target.anchor_id();
+        let anchors = self.text_input_anchors.clone();
+        ConnectionImeFrame {
+            anchor_id,
+            viewport: anchors.viewport(anchor_id),
+            caret_visible: self.input_caret.visible(),
+            selected_range: self.ime_selected_range_for_target(target, cx),
+            active_offset: self
+                .ime_selection_for_target(target)
+                .map(|selection| selection.active_offset()),
+            marked_text: self
+                .marked_text_for_target(target, cx)
+                .map(|text| zeroize::Zeroizing::new(text.to_owned())),
+            marked_range: self.ime_marked_virtual_range_for_target(target, cx),
+            notes_with_composition: matches!(
+                target,
+                WorkspaceImeTarget::NewConnection(NewConnectionField::Notes)
+            )
+            .then(|| self.ime_text_with_marked_text_for_target(target, cx))
+            .flatten(),
+            update_anchor: Rc::new(move |anchor| anchors.update(anchor)),
+        }
+    }
+
+    pub(in crate::workspace) fn forwards_ime_frame(
+        &self,
+        page: super::TabId,
+        input: ForwardInput,
+        cx: &App,
+    ) -> Option<oxideterm_gpui_forwards::ForwardsImeFrame> {
+        let target = WorkspaceImeTarget::Forwards(page, input);
+        let anchor = target.anchor_id();
+        let anchors = self.text_input_anchors.clone();
+        Some(oxideterm_gpui_forwards::ForwardsImeFrame {
+            anchor,
+            viewport: anchors.viewport(anchor),
+            active_offset: self
+                .ime_selection_for_target(target)
+                .map(|selection| selection.active_offset()),
+            selection: self.ime_selected_range_for_target(target, cx),
+            composition: self.marked_text_for_target(target, cx).map(str::to_owned),
+            caret_visible: self.input_caret.visible(),
+            place_anchor: Rc::new(move |anchor| anchors.update(anchor)),
+        })
+    }
+
+    pub(super) fn settings_ime_frame<'a>(
+        &'a self,
+        input: SettingsInput,
+        value: &'a str,
+        focused: bool,
+        cx: &App,
+    ) -> oxideterm_gpui_settings_view::components::SettingsImeFrame<'a> {
+        let target = WorkspaceImeTarget::Settings(input);
+        let anchor_id = target.anchor_id();
+        let anchors = self.text_input_anchors.clone();
+        oxideterm_gpui_settings_view::components::SettingsImeFrame {
+            input,
+            value,
+            focused,
+            caret_visible: self.input_caret.visible(),
+            selected_range: self.ime_selected_range_for_target(target, cx),
+            active_offset: self
+                .ime_selection_for_target(target)
+                .map(|selection| selection.active_offset()),
+            marked_text: self.marked_text_for_target(target, cx),
+            anchor_id,
+            viewport: anchors.viewport(anchor_id),
+            update_anchor: Rc::new(move |anchor| anchors.update(anchor)),
+        }
+    }
+
     pub(in crate::workspace) fn workspace_text_input(
         &self,
         target: WorkspaceImeTarget,
@@ -1107,21 +1192,59 @@ impl WorkspaceApp {
         )
     }
 
+    pub(super) fn sftp_input_ime(
+        &self,
+        surface: super::sftp::SftpSurfaceId,
+        input: SftpInput,
+        cx: &App,
+    ) -> oxideterm_gpui_sftp::SftpDialogIme {
+        let target = WorkspaceImeTarget::Sftp(surface, input);
+        let anchor_id = target.anchor_id();
+        let anchors = self.text_input_anchors.clone();
+        oxideterm_gpui_sftp::SftpDialogIme {
+            anchor_id,
+            viewport: anchors.viewport(anchor_id),
+            caret_visible: self.input_caret.visible(),
+            selected_range: self.ime_selected_range_for_target(target, cx),
+            active_offset: self
+                .ime_selection_for_target(target)
+                .map(|selection| selection.active_offset()),
+            marked_text: self.marked_text_for_target(target, cx).map(str::to_owned),
+            update_anchor: Rc::new(move |anchor| anchors.update(anchor)),
+        }
+    }
+
     pub(super) fn host_tools_plain_text_ime_frame(
         &self,
         input: HostToolsTextInput,
         cx: &App,
     ) -> Option<HostToolsPlainTextImeFrame> {
+        // Dialog commands may contain secrets and stay on the zeroizing input path.
         let target = workspace_ime_target_for_plain_host_tools_input(input)?;
-        HostToolsPlainTextImeFrame::new(
+        let anchor_id = target.anchor_id();
+        let anchors = self.text_input_anchors.clone();
+        Some(HostToolsPlainTextImeFrame {
             input,
-            self.input_caret.visible(),
-            self.ime_selected_range_for_target(target, cx),
-            self.ime_selection_for_target(target)
+            anchor_id,
+            viewport: anchors.viewport(anchor_id),
+            caret_visible: self.input_caret.visible(),
+            selected_range: self.ime_selected_range_for_target(target, cx),
+            active_offset: self
+                .ime_selection_for_target(target)
                 .map(|selection| selection.active_offset()),
-            self.marked_text_for_target(target, cx).map(str::to_owned),
-            self.text_input_anchors.clone(),
-        )
+            marked_text: self.marked_text_for_target(target, cx).map(str::to_owned),
+            update_anchor: Rc::new(move |anchor| anchors.update(anchor)),
+        })
+    }
+
+    pub(super) fn host_filesystem_search_frame(
+        &self,
+        cx: &App,
+    ) -> oxideterm_gpui_host_tools::FilesystemSearchFrame {
+        let input = HostToolsTextInput::FilesystemSearch;
+        self.host_tools_plain_text_ime_frame(input, cx)
+            .expect("filesystem search is a non-secret Host Tools input")
+            .into_filesystem_search(self.host_tools.read(cx).ui.input_is_focused(input))
     }
 
     pub(super) fn show_active_input_caret(&mut self, cx: &mut Context<Self>) {
@@ -1129,7 +1252,82 @@ impl WorkspaceApp {
             .update(cx, |input, cx| input.show_caret(cx));
     }
 
+    pub(super) fn notify_ime_target(&self, target: WorkspaceImeTarget, cx: &mut Context<Self>) {
+        match target {
+            WorkspaceImeTarget::CommandPalette => {
+                App::notify(cx, self.palette_surface.entity_id());
+                return;
+            }
+            WorkspaceImeTarget::AiModelSelectorSearch => {
+                App::notify(cx, self.ai.model_picker.menu.entity_id());
+                return;
+            }
+            WorkspaceImeTarget::AiInlinePrompt => {
+                App::notify(cx, self.ai.inline_panel.entity_id());
+                return;
+            }
+            _ => {}
+        }
+        if let WorkspaceImeTarget::ReadOnlyText(group) = target
+            && self.notify_knowledge_preview_selection(group, cx)
+        {
+            return;
+        }
+        if let WorkspaceImeTarget::Forwards(tab, _) = target {
+            if let Some(state) = self.forwarding.read(cx).page_state(tab) {
+                App::notify(cx, state.entity_id());
+            }
+            return;
+        }
+        if matches!(
+            target,
+            WorkspaceImeTarget::KnowledgeSearch | WorkspaceImeTarget::KnowledgeRename
+        ) {
+            App::notify(cx, self.knowledge_workspace.view.entity_id());
+            return;
+        }
+        if let WorkspaceImeTarget::SessionManager(input) = target {
+            self.connections.notify_manager_input(input, cx);
+            return;
+        }
+        if matches!(target, WorkspaceImeTarget::NewConnection(_)) {
+            self.connections.notify_form_input(cx);
+            return;
+        }
+        if matches!(target, WorkspaceImeTarget::KeyboardInteractive(_)) {
+            self.connections.notify_input(cx);
+            return;
+        }
+        if let WorkspaceImeTarget::Sftp(surface, input) = target {
+            if self.has_sftp_surface(surface) {
+                let _scope = self.enter_sftp_surface(surface);
+                let ime = self.sftp_input_ime(surface, input, cx);
+                self.sftp_view()
+                    .update(cx, |state, cx| state.refresh_ime(input, ime, cx));
+            }
+            return;
+        }
+        if let WorkspaceImeTarget::Settings(input) = target
+            && self.settings_views.notify_input(input, cx)
+        {
+            return;
+        }
+        cx.notify();
+    }
+
     pub(super) fn active_ime_target(&self, cx: &App) -> Option<WorkspaceImeTarget> {
+        if !self.app_lock.locked
+            && self
+                .window_registry
+                .handle_for_role(super::window_registry::WindowRole::Main)
+                .is_some_and(|main| {
+                    cx.active_window()
+                        .is_none_or(|active| active.window_id() == main.window_id())
+                })
+            && let Some(owner) = self.active_window_modal_owner(cx)
+        {
+            return self.modal_ime_target(owner, cx);
+        }
         if self.app_lock.locked {
             return Some(WorkspaceImeTarget::Settings(
                 SettingsInput::AppLockCurrentPassword,
@@ -1146,7 +1344,10 @@ impl WorkspaceApp {
         {
             return Some(WorkspaceImeTarget::Settings(input));
         }
-        if self.knowledge_workspace.read(cx).rename.is_some() {
+        if self
+            .knowledge_input_owner(WorkspaceImeTarget::KnowledgeRename, cx)
+            .is_some()
+        {
             return Some(WorkspaceImeTarget::KnowledgeRename);
         }
         if self.tab_rename_dialog.is_some() {
@@ -1154,7 +1355,8 @@ impl WorkspaceApp {
             return Some(WorkspaceImeTarget::TabRename);
         }
         if let Some(focused_prompt) = self
-            .connection_flow
+            .connections
+            .flow
             .read(cx)
             .focused_keyboard_interactive_prompt()
         {
@@ -1178,11 +1380,22 @@ impl WorkspaceApp {
         let settings_tab_visible = self
             .keyboard_content_tab(cx)
             .is_some_and(|tab| tab.kind == oxideterm_workspace::TabKind::Settings);
+        let onboarding_tab_visible = self
+            .keyboard_content_tab(cx)
+            .is_some_and(|tab| tab.kind == oxideterm_workspace::TabKind::Onboarding);
+        let onboarding_input_visible = self.onboarding.open
+            && (!self.onboarding.disclaimer_accepted || onboarding_tab_visible);
         // Knowledge dialogs may be owned by a detached Knowledge or Settings window. The focused
         // window's WorkspaceImeElement decides which native window receives the shared draft.
-        let knowledge_dialog_visible = self.ai_entity.read(cx).knowledge_create_dialog_open()
-            || self.ai_entity.read(cx).knowledge_document_dialog_open();
-        if (settings_tab_visible || self.onboarding.open)
+        let knowledge_dialog_visible = self
+            .knowledge_page(cx)
+            .read(cx)
+            .knowledge_create_dialog_open()
+            || self
+                .knowledge_page(cx)
+                .read(cx)
+                .knowledge_document_dialog_open();
+        if (settings_tab_visible || onboarding_input_visible)
             && let Some(input) = self
                 .settings_workspace
                 .read(cx)
@@ -1191,7 +1404,7 @@ impl WorkspaceApp {
             return Some(WorkspaceImeTarget::Settings(input));
         }
         if settings_tab_visible || knowledge_dialog_visible {
-            if let Some(input) = self.ai_entity.read(cx).focused_settings_input() {
+            if let Some(input) = self.knowledge_page(cx).read(cx).focused_settings_input() {
                 return Some(WorkspaceImeTarget::Settings(input));
             }
         }
@@ -1202,9 +1415,7 @@ impl WorkspaceApp {
                 .as_ref()
                 .is_some_and(|selection| selection.target == WorkspaceImeTarget::KnowledgeSearch))
             && self
-                .knowledge_workspace
-                .read(cx)
-                .navigator_search_window
+                .knowledge_input_owner(WorkspaceImeTarget::KnowledgeSearch, cx)
                 .is_some_and(|owner| {
                     let main = self
                         .window_registry
@@ -1218,29 +1429,8 @@ impl WorkspaceApp {
             return Some(WorkspaceImeTarget::KnowledgeSearch);
         }
 
-        if self.notification_center.active_view == super::WorkspaceActivityView::EventLog
-            && self.audit.settings_open
-            && self.audit.open_filter.is_none()
-            && let Some(target @ WorkspaceImeTarget::AuditPolicy(_)) = self
-                .selected_ime_range
-                .as_ref()
-                .map(|selection| selection.target)
-                .or(self.selected_ime_target)
-        {
-            return Some(target);
-        }
-        if self.notification_center.active_view == super::WorkspaceActivityView::EventLog
-            && self.audit.open_filter.is_none()
-            && (self.selected_ime_target == Some(WorkspaceImeTarget::AuditSearch)
-                || self
-                    .selected_ime_range
-                    .as_ref()
-                    .is_some_and(|selection| selection.target == WorkspaceImeTarget::AuditSearch))
-        {
-            return Some(WorkspaceImeTarget::AuditSearch);
-        }
         if self.session_search_open
-            && !self.sidebar_collapsed
+            && !self.rails.left.collapsed()
             && !self.session_sort_menu_open
             && self.context_tools_menu.is_none()
             && self.effective_sidebar_panel_section() == super::SidebarSection::Sessions
@@ -1253,7 +1443,7 @@ impl WorkspaceApp {
         }
 
         let legacy_settings_input_visible = settings_tab_visible
-            || self.onboarding.open
+            || onboarding_input_visible
             || knowledge_dialog_visible
             || self.keyboard_content_tab(cx).is_some_and(|tab| {
                 matches!(
@@ -1292,20 +1482,7 @@ impl WorkspaceApp {
         if self.host_tools_visibility(cx).main_window_is_visible()
             && let Some(input) = self.host_tools.read(cx).ui.focused_input
         {
-            return Some(match input {
-                HostToolsTextInput::ProcessSearch => WorkspaceImeTarget::HostProcessSearch,
-                HostToolsTextInput::ProcessRenice => WorkspaceImeTarget::HostProcessRenice,
-                HostToolsTextInput::DockerSearch => WorkspaceImeTarget::HostDockerSearch,
-                HostToolsTextInput::ServiceSearch => WorkspaceImeTarget::HostServiceSearch,
-                HostToolsTextInput::LogSearch => WorkspaceImeTarget::HostLogSearch,
-                HostToolsTextInput::TmuxSearch => WorkspaceImeTarget::HostTmuxSearch,
-                HostToolsTextInput::TmuxDialog => WorkspaceImeTarget::HostTmuxDialogInput,
-                HostToolsTextInput::MuxDialog => WorkspaceImeTarget::HostMuxDialog,
-                HostToolsTextInput::PortSearch => WorkspaceImeTarget::HostPortSearch,
-                HostToolsTextInput::ScheduleSearch => WorkspaceImeTarget::HostScheduleSearch,
-                HostToolsTextInput::FilesystemSearch => WorkspaceImeTarget::HostFilesystemSearch,
-                HostToolsTextInput::PackageSearch => WorkspaceImeTarget::HostPackageSearch,
-            });
+            return Some(modal::host_target(input));
         }
 
         let terminal_tab_visible = self.keyboard_content_tab(cx).is_some_and(is_terminal_tab);
@@ -1356,7 +1533,11 @@ impl WorkspaceApp {
 
         if let Some(page) = self.forwarding.read(cx).page_id()
             && self.tab_host.read(cx).surface_is_visible(page)
-            && let Some(input) = self.forwarding.read(cx).view().focused_input
+            && let Some(input) = self
+                .forwarding
+                .read(cx)
+                .page_for(page, cx)
+                .and_then(|state| state.focused_input())
         {
             return Some(WorkspaceImeTarget::Forwards(page, input));
         }
@@ -1385,10 +1566,10 @@ impl WorkspaceApp {
             return Some(WorkspaceImeTarget::Sftp(self.sftp_surface_id(), input));
         }
 
-        let terminal_inline_panel = self.ai_entity.read(cx).terminal_inline_panel();
+        let terminal_inline_panel = self.ai.state.read(cx).terminal_inline_panel();
         if (self.ai_sidebar_visible() || terminal_inline_panel.open)
-            && self.ai_entity.read(cx).model_selector_open()
-            && self.ai_entity.read(cx).model_selector_search_focused()
+            && self.ai.state.read(cx).model_selector_open()
+            && self.ai.state.read(cx).model_selector_search_focused()
         {
             return Some(WorkspaceImeTarget::AiModelSelectorSearch);
         }
@@ -1399,13 +1580,15 @@ impl WorkspaceApp {
 
         if self.ai_sidebar_visible()
             && self
-                .ai_entity
+                .ai
+                .state
                 .read(cx)
                 .chat_ui()
                 .renaming_conversation_id
                 .is_some()
             && self
-                .ai_entity
+                .ai
+                .state
                 .read(cx)
                 .chat_ui()
                 .renaming_conversation_focused
@@ -1413,18 +1596,19 @@ impl WorkspaceApp {
             return Some(WorkspaceImeTarget::AiConversationRename);
         }
 
-        if self.ai_sidebar_visible() && self.ai_entity.read(cx).chat_ui().input_focused {
+        if self.ai_sidebar_visible() && self.ai.state.read(cx).chat_ui().input_focused {
             return Some(WorkspaceImeTarget::AiChatInput);
         }
 
         if self.ai_sidebar_visible()
             && self
-                .ai_entity
+                .ai
+                .state
                 .read(cx)
                 .chat_ui()
                 .editing_message_id
                 .is_some()
-            && self.ai_entity.read(cx).chat_ui().editing_message_focused
+            && self.ai.state.read(cx).chat_ui().editing_message_focused
         {
             return Some(WorkspaceImeTarget::AiMessageEdit);
         }
@@ -1481,14 +1665,6 @@ impl WorkspaceApp {
                 return None;
             }
         }
-        let knowledge = self.knowledge_workspace.read(cx);
-        let owner = match target {
-            WorkspaceImeTarget::KnowledgeSearch => knowledge.navigator_search_window,
-            WorkspaceImeTarget::KnowledgeRename => {
-                knowledge.rename.as_ref().map(|rename| rename.window_id)
-            }
-            _ => None,
-        };
         if target == WorkspaceImeTarget::AiInlinePrompt
             && self.terminal_ai_inline_window(cx) != Some(window_id)
         {
@@ -1498,7 +1674,7 @@ impl WorkspaceApp {
             target,
             WorkspaceImeTarget::KnowledgeSearch | WorkspaceImeTarget::KnowledgeRename
         ) {
-            if owner != Some(window_id) {
+            if self.knowledge_input_owner(target, cx) != Some(window_id) {
                 return None;
             }
             let main_window = self
@@ -1516,7 +1692,7 @@ impl WorkspaceApp {
             target,
             WorkspaceImeTarget::Settings(SettingsInput::KnowledgeDocumentTitle)
         ) && !self
-            .ai_entity
+            .knowledge_page(cx)
             .read(cx)
             .knowledge_document_dialog_owned_by(window_id)
         {
@@ -1587,6 +1763,11 @@ impl WorkspaceApp {
                     None
                 }
             })
+    }
+
+    pub(super) fn ime_active_selection_offset(&self, target: WorkspaceImeTarget) -> Option<usize> {
+        self.ime_selection_for_target(target)
+            .map(|selection| selection.active_offset())
     }
 
     fn ime_selection_for_target(
@@ -1664,7 +1845,7 @@ impl WorkspaceApp {
         self.ime_drag_selection = Some(WorkspaceImeDragSelection { target, anchor });
         self.set_ime_selection_from_anchor(target, anchor, index);
         self.ime_marked_text = None;
-        cx.notify();
+        self.notify_ime_target(target, cx);
         true
     }
 
@@ -1718,7 +1899,7 @@ impl WorkspaceApp {
         });
         self.ime_drag_selection = None;
         self.ime_marked_text = None;
-        cx.notify();
+        self.notify_ime_target(target, cx);
         true
     }
 
@@ -1735,7 +1916,7 @@ impl WorkspaceApp {
             return;
         };
         if self.set_ime_selection_from_anchor(drag.target, drag.anchor, index) {
-            cx.notify();
+            self.notify_ime_target(drag.target, cx);
         }
     }
 
@@ -1991,7 +2172,8 @@ impl WorkspaceApp {
         }
         let line_height = self.ime_target_line_height(target, bounds, lines.len());
         let scroll_y = if target == WorkspaceImeTarget::AiMessageEdit {
-            self.ai_entity
+            self.ai
+                .state
                 .read(cx)
                 .chat_ui()
                 .editing_message_scroll
@@ -2027,6 +2209,7 @@ impl WorkspaceApp {
             WorkspaceImeTarget::NewConnection(NewConnectionField::Notes) => {
                 px(CONNECTION_NOTES_LINE_HEIGHT)
             }
+            WorkspaceImeTarget::HostRedisSetValue => px(HOST_REDIS_VALUE_EDITOR_LINE_HEIGHT),
             WorkspaceImeTarget::QuickCommand(QuickCommandInput::CommandText) => {
                 px(QUICK_COMMAND_TEXTAREA_LINE_HEIGHT)
             }
@@ -2066,6 +2249,7 @@ impl WorkspaceApp {
             WorkspaceImeTarget::NewConnection(NewConnectionField::Notes) => {
                 px(CONNECTION_NOTES_VERTICAL_PADDING)
             }
+            WorkspaceImeTarget::HostRedisSetValue => px(HOST_REDIS_VALUE_EDITOR_VERTICAL_PADDING),
             WorkspaceImeTarget::QuickCommand(QuickCommandInput::CommandText) => {
                 px(QUICK_COMMAND_TEXTAREA_VERTICAL_PADDING)
             }
@@ -2078,6 +2262,7 @@ impl WorkspaceApp {
             WorkspaceImeTarget::Settings(
                 SettingsInput::TerminalFontSize
                 | SettingsInput::TerminalFontWeight
+                | SettingsInput::TerminalCharacterSpacing
                 | SettingsInput::TerminalLineHeight
                 | SettingsInput::TerminalPaddingHorizontal
                 | SettingsInput::TerminalPaddingVertical
@@ -2295,25 +2480,38 @@ impl WorkspaceApp {
                 .get(&id)
                 .cloned()
                 .or_else(|| self.selectable_text_group_text(id)),
+            WorkspaceImeTarget::HostContainerRunName => self
+                .host_tools
+                .read(cx)
+                .ui
+                .input_value(HostToolsTextInput::ContainerRunName)
+                .map(str::to_string),
+            WorkspaceImeTarget::HostContainerRunPorts => self
+                .host_tools
+                .read(cx)
+                .ui
+                .input_value(HostToolsTextInput::ContainerRunPorts)
+                .map(str::to_string),
+            WorkspaceImeTarget::HostContainerRunVolumes => self
+                .host_tools
+                .read(cx)
+                .ui
+                .input_value(HostToolsTextInput::ContainerRunVolumes)
+                .map(str::to_string),
+            WorkspaceImeTarget::HostContainerRunCommand => self
+                .host_tools
+                .read(cx)
+                .ui
+                .input_value(HostToolsTextInput::ContainerRunCommand)
+                .map(str::to_string),
             WorkspaceImeTarget::CommandPalette => {
                 Some(self.command_palette.read(cx).query().to_string())
             }
             WorkspaceImeTarget::ShortcutsModalSearch => Some(self.shortcuts_modal.query.clone()),
             WorkspaceImeTarget::ActiveSessionSearch => Some(self.session_search_query.clone()),
-            WorkspaceImeTarget::AuditSearch => Some(self.audit.search.clone()),
-            WorkspaceImeTarget::AuditPolicy(input) => Some(self.audit_policy_input_value(input)),
-            WorkspaceImeTarget::KnowledgeSearch => Some(
-                self.knowledge_workspace
-                    .read(cx)
-                    .navigator_query
-                    .to_string(),
-            ),
-            WorkspaceImeTarget::KnowledgeRename => self
-                .knowledge_workspace
-                .read(cx)
-                .rename
-                .as_ref()
-                .map(|rename| rename.name.clone()),
+            WorkspaceImeTarget::KnowledgeSearch | WorkspaceImeTarget::KnowledgeRename => {
+                self.knowledge_input_text(target, cx)
+            }
             WorkspaceImeTarget::TerminalCommandSenderCompact => self
                 .terminal_command_sender
                 .read(cx)
@@ -2416,8 +2614,7 @@ impl WorkspaceApp {
             WorkspaceImeTarget::HostFilesystemSearch => self
                 .host_tools
                 .read(cx)
-                .ui
-                .input_value(HostToolsTextInput::FilesystemSearch)
+                .filesystem_search_value()
                 .map(str::to_string),
             WorkspaceImeTarget::HostPackageSearch => self
                 .host_tools
@@ -2425,6 +2622,84 @@ impl WorkspaceApp {
                 .ui
                 .input_value(HostToolsTextInput::PackageSearch)
                 .map(str::to_string),
+            WorkspaceImeTarget::HostContainerSearch => self
+                .host_tools
+                .read(cx)
+                .ui
+                .input_value(HostToolsTextInput::ContainerSearch)
+                .map(str::to_string),
+            WorkspaceImeTarget::HostContainerDialog => self
+                .host_tools
+                .read(cx)
+                .ui
+                .input_value(HostToolsTextInput::ContainerDialog)
+                .map(str::to_string),
+            WorkspaceImeTarget::HostContainerDialogRegistry => self
+                .host_tools
+                .read(cx)
+                .ui
+                .input_value(HostToolsTextInput::ContainerDialogRegistry)
+                .map(str::to_string),
+            WorkspaceImeTarget::HostRedisPassword => self
+                .host_tools
+                .read(cx)
+                .ui
+                .input_value(HostToolsTextInput::RedisPassword)
+                .map(|value| ime_text_snapshot(target, value)),
+            WorkspaceImeTarget::HostRedisRename => self
+                .host_tools
+                .read(cx)
+                .ui
+                .input_value(HostToolsTextInput::RedisRename)
+                .map(|value| ime_text_snapshot(target, value)),
+            WorkspaceImeTarget::HostRedisSetValue => self
+                .host_tools
+                .read(cx)
+                .ui
+                .input_value(HostToolsTextInput::RedisSetValue)
+                .map(|value| ime_text_snapshot(target, value)),
+            WorkspaceImeTarget::HostRedisSetValueField => self
+                .host_tools
+                .read(cx)
+                .ui
+                .input_value(HostToolsTextInput::RedisSetValueField)
+                .map(|value| ime_text_snapshot(target, value)),
+            WorkspaceImeTarget::HostRedisCreateKeyName => self
+                .host_tools
+                .read(cx)
+                .ui
+                .input_value(HostToolsTextInput::RedisCreateKeyName)
+                .map(|value| ime_text_snapshot(target, value)),
+            WorkspaceImeTarget::HostRedisCreateKeyValue => self
+                .host_tools
+                .read(cx)
+                .ui
+                .input_value(HostToolsTextInput::RedisCreateKeyValue)
+                .map(|value| ime_text_snapshot(target, value)),
+            WorkspaceImeTarget::HostRedisCreateKeyField => self
+                .host_tools
+                .read(cx)
+                .ui
+                .input_value(HostToolsTextInput::RedisCreateKeyField)
+                .map(|value| ime_text_snapshot(target, value)),
+            WorkspaceImeTarget::HostRedisCreateKeyTtl => self
+                .host_tools
+                .read(cx)
+                .ui
+                .input_value(HostToolsTextInput::RedisCreateKeyTtl)
+                .map(|value| ime_text_snapshot(target, value)),
+            WorkspaceImeTarget::HostRedisTtl => self
+                .host_tools
+                .read(cx)
+                .ui
+                .input_value(HostToolsTextInput::RedisTtl)
+                .map(|value| ime_text_snapshot(target, value)),
+            WorkspaceImeTarget::HostRedisSearch => self
+                .host_tools
+                .read(cx)
+                .ui
+                .input_value(HostToolsTextInput::RedisSearch)
+                .map(|value| ime_text_snapshot(target, value)),
             WorkspaceImeTarget::QuickCommand(input) => self.quick_command_input_value(input, cx),
             WorkspaceImeTarget::Settings(input) => {
                 if self
@@ -2437,10 +2712,10 @@ impl WorkspaceApp {
                         .read(cx)
                         .settings_entity_input_value(input)
                         .map(|value| ime_text_snapshot(target, value))
-                } else if self.ai_entity.read(cx).focused_settings_input() == Some(input) {
+                } else if self.knowledge_page(cx).read(cx).focused_settings_input() == Some(input) {
                     // Platform IME receives only a length-preserving projection
                     // for secrets; the Entity remains the sole plaintext owner.
-                    self.ai_entity
+                    self.knowledge_page(cx)
                         .read(cx)
                         .settings_input_value(input)
                         .map(|value| ime_text_snapshot(target, value))
@@ -2451,19 +2726,14 @@ impl WorkspaceApp {
                 }
             }
             WorkspaceImeTarget::SessionManager(input) => {
-                session_manager_ime_text(self.session_manager.read(cx), input)
+                session_manager_ime_text(self.connections.session_manager.read(cx), input)
             }
-            WorkspaceImeTarget::Forwards(page, input) => {
-                if !self.forwarding.read(cx).has_page(page) {
-                    return None;
-                }
-                let _scope = self.enter_forwarding_page(page, cx);
-                if self.forwarding.read(cx).view().focused_input == Some(input) {
-                    Some(self.forward_input_value(input, cx).to_string())
-                } else {
-                    None
-                }
-            }
+            WorkspaceImeTarget::Forwards(page, input) => self
+                .forwarding
+                .read(cx)
+                .page_for(page, cx)
+                .filter(|state| state.focused_input() == Some(input))
+                .map(|state| state.input_value(input).to_owned()),
             WorkspaceImeTarget::FileManager(input) => {
                 let file_manager = self.file_manager.read(cx);
                 if file_manager.focused_input() == Some(input) {
@@ -2485,44 +2755,51 @@ impl WorkspaceApp {
                 .as_ref()
                 .map(|dialog| dialog.draft.clone()),
             WorkspaceImeTarget::AiModelSelectorSearch => self
-                .ai_entity
+                .ai
+                .state
                 .read(cx)
                 .model_selector_search_focused()
                 .then(|| {
-                    self.ai_entity
+                    self.ai
+                        .state
                         .read(cx)
                         .model_selector_search_query()
                         .to_owned()
                 }),
             WorkspaceImeTarget::AiInlinePrompt => {
-                let panel = self.ai_entity.read(cx).terminal_inline_panel();
+                let panel = self.ai.state.read(cx).terminal_inline_panel();
                 panel.prompt_focused.then(|| panel.prompt.clone())
             }
             WorkspaceImeTarget::AiChatInput => self
-                .ai_entity
+                .ai
+                .state
                 .read(cx)
                 .chat_ui()
                 .input_focused
-                .then(|| self.ai_entity.read(cx).chat_ui().draft.clone()),
+                .then(|| self.ai.state.read(cx).chat_ui().draft.clone()),
             WorkspaceImeTarget::AiConversationRename => self
-                .ai_entity
+                .ai
+                .state
                 .read(cx)
                 .chat_ui()
                 .renaming_conversation_focused
                 .then(|| {
-                    self.ai_entity
+                    self.ai
+                        .state
                         .read(cx)
                         .chat_ui()
                         .renaming_conversation_draft
                         .clone()
                 }),
             WorkspaceImeTarget::AiMessageEdit => self
-                .ai_entity
+                .ai
+                .state
                 .read(cx)
                 .chat_ui()
                 .editing_message_focused
                 .then(|| {
-                    self.ai_entity
+                    self.ai
+                        .state
                         .read(cx)
                         .chat_ui()
                         .editing_message_draft
@@ -2547,13 +2824,15 @@ impl WorkspaceApp {
                     None
                 }
             }
-            WorkspaceImeTarget::NewConnection(field) => {
-                let form = self.connection_form_state(cx).form.as_ref()?;
-                new_connection_field_value(form, field)
-                    .map(|value| ime_text_snapshot(target, value))
-            }
+            WorkspaceImeTarget::NewConnection(field) => self
+                .connections
+                .flow
+                .read(cx)
+                .form_input_value(field)
+                .map(|value| ime_text_snapshot(target, value)),
             WorkspaceImeTarget::KeyboardInteractive(index) => self
-                .connection_flow
+                .connections
+                .flow
                 .read(cx)
                 .keyboard_interactive_response(index)
                 .map(|value| ime_text_snapshot(target, value)),
@@ -2567,17 +2846,18 @@ impl WorkspaceApp {
         text: &str,
         cx: &mut Context<Self>,
     ) {
-        if platform_text_commit_is_duplicate(&mut self.pending_platform_text_commit, target, text) {
-            self.ime_marked_text = None;
-            return;
-        }
-        if text.is_empty()
-            && replacement_range.as_ref().is_none_or(|range| {
-                self.marked_text_state_for_target(target, cx)
-                    .is_some_and(|marked| *range == marked.virtual_range())
-            })
+        if platform_text_commit_is_duplicate(&mut self.pending_platform_text_commit, target, text)
+            || (text.is_empty()
+                && replacement_range.as_ref().is_none_or(|range| {
+                    self.marked_text_state_for_target(target, cx)
+                        .is_some_and(|marked| *range == marked.virtual_range())
+                }))
         {
-            self.ime_marked_text = None;
+            if self.ime_marked_text.take().is_some()
+                && matches!(target, WorkspaceImeTarget::Sftp(..))
+            {
+                self.notify_ime_target(target, cx);
+            }
             return;
         }
         let replacement_range = effective_platform_text_replacement_range(
@@ -2594,6 +2874,9 @@ impl WorkspaceApp {
             self.set_ime_selection_from_anchor(target, caret, caret);
         } else {
             self.clear_ime_selection();
+        }
+        if matches!(target, WorkspaceImeTarget::Sftp(..)) {
+            self.notify_ime_target(target, cx);
         }
     }
 
@@ -2640,7 +2923,7 @@ impl WorkspaceApp {
                 marked.replacement_range.end,
             );
             self.show_active_input_caret(cx);
-            cx.notify();
+            self.notify_ime_target(target, cx);
             return;
         }
         // Password owners expose only geometry proxies, never undoable secret snapshots.
@@ -2666,7 +2949,7 @@ impl WorkspaceApp {
         self.selected_ime_target = None;
         self.selected_ime_range = Some(restored.selection);
         self.show_active_input_caret(cx);
-        cx.notify();
+        self.notify_ime_target(target, cx);
     }
 
     pub(super) fn handle_active_text_input_delete_selection(
@@ -2711,6 +2994,9 @@ impl WorkspaceApp {
         self.replace_ime_target_text(target, Some(range), "", Some(caret), cx);
         self.clear_ime_selection();
         self.set_ime_selection_from_anchor(target, caret, caret);
+        if matches!(target, WorkspaceImeTarget::Sftp(..)) {
+            self.notify_ime_target(target, cx);
+        }
         true
     }
 
@@ -2801,7 +3087,7 @@ impl WorkspaceApp {
         self.ime_marked_text = None;
         self.ime_drag_selection = None;
         self.show_active_input_caret(cx);
-        cx.notify();
+        self.notify_ime_target(target, cx);
         true
     }
 
@@ -2895,7 +3181,7 @@ impl WorkspaceApp {
         self.set_ime_selection_from_anchor(target, next_caret, next_caret);
         self.ime_marked_text = None;
         self.show_active_input_caret(cx);
-        cx.notify();
+        self.notify_ime_target(target, cx);
         true
     }
 
@@ -2935,6 +3221,9 @@ impl WorkspaceApp {
         self.replace_ime_target_text(target, Some(range), "", Some(caret), cx);
         self.clear_ime_selection();
         self.set_ime_selection_from_anchor(target, caret, caret);
+        if matches!(target, WorkspaceImeTarget::Sftp(..)) {
+            self.notify_ime_target(target, cx);
+        }
         true
     }
 
@@ -2965,8 +3254,14 @@ impl WorkspaceApp {
             .map(|range| range.start + text.encode_utf16().count());
         self.replace_ime_target_text(target, replacement_range, &text, caret, cx);
         self.clear_ime_selection();
-        if let Some(caret) = caret {
+        if let Some(caret) = caret
+            && !(target == WorkspaceImeTarget::TerminalCommandSenderCompact
+                && self.terminal_command_sender.read(cx).is_expanded())
+        {
             self.set_ime_selection_from_anchor(target, caret, caret);
+        }
+        if matches!(target, WorkspaceImeTarget::Sftp(..)) {
+            self.notify_ime_target(target, cx);
         }
         true
     }
@@ -2982,7 +3277,7 @@ impl WorkspaceApp {
         self.selected_ime_range = None;
         self.ime_drag_selection = None;
         self.ime_marked_text = None;
-        cx.notify();
+        self.notify_ime_target(target, cx);
         true
     }
 
@@ -3246,36 +3541,13 @@ impl WorkspaceApp {
                     palette.replace_query_utf16(replacement_range, text, cx);
                 });
                 self.show_active_input_caret(cx);
-                cx.notify();
             }
-            WorkspaceImeTarget::KnowledgeSearch => {
-                self.knowledge_workspace.update(cx, |state, _| {
-                    let mut query = state.navigator_query.to_string();
-                    replace_utf16(&mut query, replacement_range, text);
-                    state.navigator_query = query.into();
-                });
-                self.queue_knowledge_search(cx);
+            WorkspaceImeTarget::KnowledgeSearch | WorkspaceImeTarget::KnowledgeRename => {
+                if let Some(mut draft) = self.knowledge_input_text(target, cx) {
+                    replace_utf16(&mut draft, replacement_range, text);
+                    self.set_knowledge_input_text(target, draft, cx);
+                }
                 self.show_active_input_caret(cx);
-                cx.notify();
-            }
-            WorkspaceImeTarget::KnowledgeRename => {
-                self.knowledge_workspace.update(cx, |state, _| {
-                    if state.metadata_task.is_none()
-                        && let Some(rename) = state.rename.as_mut()
-                    {
-                        replace_utf16(&mut rename.name, replacement_range, text);
-                    }
-                });
-                self.show_active_input_caret(cx);
-                cx.notify();
-            }
-            WorkspaceImeTarget::AuditSearch => {
-                replace_utf16(&mut self.audit.search, replacement_range, text);
-                self.show_active_input_caret(cx);
-                cx.notify();
-            }
-            WorkspaceImeTarget::AuditPolicy(input) => {
-                self.replace_audit_policy_input(input, replacement_range, text, cx);
             }
             WorkspaceImeTarget::ActiveSessionSearch => {
                 replace_utf16(&mut self.session_search_query, replacement_range, text);
@@ -3302,9 +3574,13 @@ impl WorkspaceApp {
                         .to_string(),
                 );
                 replace_utf16(&mut draft, replacement_range, text);
-                self.terminal_command_sender.update(cx, |sender, cx| {
-                    sender.replace_active_compact_text(std::mem::take(&mut *draft), cx);
-                });
+                if draft.contains('\n') || draft.contains('\r') {
+                    self.replace_terminal_command_sender_text(std::mem::take(&mut *draft), cx);
+                } else {
+                    self.terminal_command_sender.update(cx, |sender, cx| {
+                        sender.replace_active_compact_text(std::mem::take(&mut *draft), cx);
+                    });
+                }
                 self.show_active_input_caret(cx);
                 cx.notify();
             }
@@ -3455,6 +3731,142 @@ impl WorkspaceApp {
                     cx,
                 );
             }
+            WorkspaceImeTarget::HostContainerSearch => {
+                self.replace_host_tools_text_input(
+                    HostToolsTextInput::ContainerSearch,
+                    replacement_range,
+                    text,
+                    cx,
+                );
+            }
+            WorkspaceImeTarget::HostContainerDialog => {
+                self.replace_host_tools_text_input(
+                    HostToolsTextInput::ContainerDialog,
+                    replacement_range,
+                    text,
+                    cx,
+                );
+            }
+            WorkspaceImeTarget::HostContainerDialogRegistry => {
+                self.replace_host_tools_text_input(
+                    HostToolsTextInput::ContainerDialogRegistry,
+                    replacement_range,
+                    text,
+                    cx,
+                );
+            }
+            WorkspaceImeTarget::HostContainerRunName => {
+                self.replace_host_tools_text_input(
+                    HostToolsTextInput::ContainerRunName,
+                    replacement_range,
+                    text,
+                    cx,
+                );
+            }
+            WorkspaceImeTarget::HostContainerRunPorts => {
+                self.replace_host_tools_text_input(
+                    HostToolsTextInput::ContainerRunPorts,
+                    replacement_range,
+                    text,
+                    cx,
+                );
+            }
+            WorkspaceImeTarget::HostContainerRunVolumes => {
+                self.replace_host_tools_text_input(
+                    HostToolsTextInput::ContainerRunVolumes,
+                    replacement_range,
+                    text,
+                    cx,
+                );
+            }
+            WorkspaceImeTarget::HostContainerRunCommand => {
+                self.replace_host_tools_text_input(
+                    HostToolsTextInput::ContainerRunCommand,
+                    replacement_range,
+                    text,
+                    cx,
+                );
+            }
+            WorkspaceImeTarget::HostRedisPassword => {
+                self.replace_host_tools_text_input(
+                    HostToolsTextInput::RedisPassword,
+                    replacement_range,
+                    text,
+                    cx,
+                );
+            }
+            WorkspaceImeTarget::HostRedisRename => {
+                self.replace_host_tools_text_input(
+                    HostToolsTextInput::RedisRename,
+                    replacement_range,
+                    text,
+                    cx,
+                );
+            }
+            WorkspaceImeTarget::HostRedisSetValue => {
+                self.replace_host_tools_text_input(
+                    HostToolsTextInput::RedisSetValue,
+                    replacement_range,
+                    text,
+                    cx,
+                );
+            }
+            WorkspaceImeTarget::HostRedisSetValueField => {
+                self.replace_host_tools_text_input(
+                    HostToolsTextInput::RedisSetValueField,
+                    replacement_range,
+                    text,
+                    cx,
+                );
+            }
+            WorkspaceImeTarget::HostRedisCreateKeyName => {
+                self.replace_host_tools_text_input(
+                    HostToolsTextInput::RedisCreateKeyName,
+                    replacement_range,
+                    text,
+                    cx,
+                );
+            }
+            WorkspaceImeTarget::HostRedisCreateKeyValue => {
+                self.replace_host_tools_text_input(
+                    HostToolsTextInput::RedisCreateKeyValue,
+                    replacement_range,
+                    text,
+                    cx,
+                );
+            }
+            WorkspaceImeTarget::HostRedisCreateKeyField => {
+                self.replace_host_tools_text_input(
+                    HostToolsTextInput::RedisCreateKeyField,
+                    replacement_range,
+                    text,
+                    cx,
+                );
+            }
+            WorkspaceImeTarget::HostRedisCreateKeyTtl => {
+                self.replace_host_tools_text_input(
+                    HostToolsTextInput::RedisCreateKeyTtl,
+                    replacement_range,
+                    text,
+                    cx,
+                );
+            }
+            WorkspaceImeTarget::HostRedisTtl => {
+                self.replace_host_tools_text_input(
+                    HostToolsTextInput::RedisTtl,
+                    replacement_range,
+                    text,
+                    cx,
+                );
+            }
+            WorkspaceImeTarget::HostRedisSearch => {
+                self.replace_host_tools_text_input(
+                    HostToolsTextInput::RedisSearch,
+                    replacement_range,
+                    text,
+                    cx,
+                );
+            }
             WorkspaceImeTarget::QuickCommand(input) => {
                 if self.terminal.update(cx, |terminal, _cx| {
                     terminal
@@ -3462,7 +3874,7 @@ impl WorkspaceApp {
                         .replace_input(input, replacement_range, text)
                 }) {
                     self.show_active_input_caret(cx);
-                    cx.notify();
+                    self.notify_quick_commands_views(cx);
                 }
             }
             WorkspaceImeTarget::Settings(input) => {
@@ -3475,8 +3887,8 @@ impl WorkspaceApp {
                     self.settings_workspace.update(cx, |settings, cx| {
                         settings.replace_settings_entity_input(input, replacement_range, text, cx);
                     });
-                } else if self.ai_entity.read(cx).focused_settings_input() == Some(input) {
-                    self.ai_entity.update(cx, |ai, cx| {
+                } else if self.knowledge_page(cx).read(cx).focused_settings_input() == Some(input) {
+                    self.knowledge_page(cx).update(cx, |ai, cx| {
                         ai.replace_settings_input(input, replacement_range, text, cx);
                     });
                 } else if self.focused_settings_input == Some(input) {
@@ -3486,21 +3898,25 @@ impl WorkspaceApp {
             }
             WorkspaceImeTarget::SessionManager(input) => {
                 let mut batch_input_changed = false;
-                let search_changed = self.session_manager.update(cx, |session_manager, cx| {
-                    if session_manager.focused_input() != Some(input) {
-                        return false;
-                    }
-                    // The Entity owns secret buffers and applies the platform
-                    // replacement without copying their contents to WorkspaceApp.
-                    if !session_manager.replace_input(input, replacement_range, text, cx) {
-                        return false;
-                    }
-                    batch_input_changed = matches!(
-                        input,
-                        SessionManagerInput::BatchPassword | SessionManagerInput::BatchKeyPath
-                    );
-                    input == SessionManagerInput::Search
-                });
+                let search_changed =
+                    self.connections
+                        .session_manager
+                        .update(cx, |session_manager, cx| {
+                            if session_manager.focused_input() != Some(input) {
+                                return false;
+                            }
+                            // The Entity owns secret buffers and applies the platform
+                            // replacement without copying their contents to WorkspaceApp.
+                            if !session_manager.replace_input(input, replacement_range, text, cx) {
+                                return false;
+                            }
+                            batch_input_changed = matches!(
+                                input,
+                                SessionManagerInput::BatchPassword
+                                    | SessionManagerInput::BatchKeyPath
+                            );
+                            input == SessionManagerInput::Search
+                        });
                 if batch_input_changed {
                     // The batch preview embeds the fallback authentication, so
                     // every committed keystroke must re-resolve the rows.
@@ -3511,16 +3927,14 @@ impl WorkspaceApp {
                 }
             }
             WorkspaceImeTarget::Forwards(page, input) => {
-                if !self.forwarding.read(cx).has_page(page) {
-                    return;
-                }
-                let _scope = self.enter_forwarding_page(page, cx);
-                if self.forwarding.read(cx).view().focused_input == Some(input) {
-                    self.forwarding.update(cx, |forwarding, _cx| {
-                        forwarding.replace_input_text(input, replacement_range, text);
+                if let Some(state) = self.forwarding.read(cx).page_state(page)
+                    && state.read(cx).focused_input() == Some(input)
+                {
+                    state.update(cx, |state, cx| {
+                        state.replace_input_text(input, replacement_range, text);
+                        cx.notify();
                     });
                     self.show_active_input_caret(cx);
-                    cx.notify();
                 }
             }
             WorkspaceImeTarget::FileManager(input) => {
@@ -3550,35 +3964,30 @@ impl WorkspaceApp {
                 }
             }
             WorkspaceImeTarget::AiModelSelectorSearch => {
-                if self.ai_entity.read(cx).model_selector_search_focused() {
-                    self.ai_entity.update(cx, |ai, _cx| {
+                if self.ai.state.read(cx).model_selector_search_focused() {
+                    self.ai.state.update(cx, |ai, _cx| {
                         ai.replace_model_selector_search(replacement_range, text);
                     });
                     // Search changes rebuild the visible model rows; clear the
                     // Radix-style active item so keyboard focus cannot point at
                     // a filtered-out model.
                     self.show_active_input_caret(cx);
-                    cx.notify();
+                    self.notify_ime_target(target, cx);
                 }
             }
             WorkspaceImeTarget::AiInlinePrompt => {
-                let changed = self.ai_entity.update(cx, |ai, _cx| {
-                    let panel = ai.terminal_inline_panel_mut();
-                    if !panel.prompt_focused {
-                        return false;
-                    }
-                    replace_utf16(&mut panel.prompt, replacement_range, text);
-                    panel.error = None;
-                    true
+                let changed = self.ai.state.update(cx, |ai, _| {
+                    ai.replace_terminal_inline_prompt(replacement_range, text)
                 });
                 if changed {
                     self.show_active_input_caret(cx);
-                    cx.notify();
+                    self.notify_ime_target(target, cx);
                 }
             }
             WorkspaceImeTarget::AiChatInput => {
                 let changed = self
-                    .ai_entity
+                    .ai
+                    .state
                     .update(cx, |ai, _cx| ai.replace_chat_input(replacement_range, text));
                 if changed {
                     self.show_active_input_caret(cx);
@@ -3586,7 +3995,7 @@ impl WorkspaceApp {
                 }
             }
             WorkspaceImeTarget::AiConversationRename => {
-                let changed = self.ai_entity.update(cx, |ai, _cx| {
+                let changed = self.ai.state.update(cx, |ai, _cx| {
                     ai.replace_conversation_rename(replacement_range, text)
                 });
                 if changed {
@@ -3595,7 +4004,7 @@ impl WorkspaceApp {
                 }
             }
             WorkspaceImeTarget::AiMessageEdit => {
-                let changed = self.ai_entity.update(cx, |ai, _cx| {
+                let changed = self.ai.state.update(cx, |ai, _cx| {
                     ai.replace_message_edit(replacement_range, text)
                 });
                 if changed {
@@ -3623,53 +4032,26 @@ impl WorkspaceApp {
                 }
                 let _scope = self.enter_sftp_surface(surface);
                 if self.sftp_view().read(cx).focused_input() == Some(input) {
-                    self.sftp_view().update(cx, |sftp, _cx| {
+                    self.sftp_view().update(cx, |sftp, cx| {
                         replace_utf16(sftp.input_value_mut(input), replacement_range, text);
+                        cx.notify();
                     });
                     if matches!(input, SftpInput::LocalPath | SftpInput::RemotePath) {
                         self.refresh_sftp_path_completion(input, cx);
                     }
                     self.show_active_input_caret(cx);
-                    cx.notify();
                 }
             }
             WorkspaceImeTarget::NewConnection(field) => {
-                let changed = self.update_connection_form_state(cx, |state| {
-                    let editing_saved = state.saved_connection_source_id().is_some()
-                        && state.saved_connection_prompt_action.is_none();
-                    let Some(form) = state.form.as_mut() else {
-                        return false;
-                    };
-                    if form.selected_field == Some(field) && replacement_range.is_none() {
-                        // A revealed password may own the old allocation; scrub before replacement.
-                        zeroize::Zeroize::zeroize(connection_field_value_mut(form, field));
-                    }
-                    replace_utf16(
-                        connection_field_value_mut(form, field),
-                        replacement_range,
-                        text,
-                    );
-                    if field == NewConnectionField::Password {
-                        super::new_connection::restore_saved_password_placeholder_if_empty(
-                            form,
-                            editing_saved,
-                        );
-                    }
-                    form.selected_field = None;
-                    form.error = None;
-                    refresh_connection_timeout_seconds(form, field);
-                    if field == NewConnectionField::IdentityAgent {
-                        refresh_identity_agent_availability(form);
-                    }
-                    true
+                let changed = self.connections.flow.update(cx, |flow, cx| {
+                    flow.replace_form_input(field, replacement_range, text, cx)
                 });
                 if changed {
                     self.show_active_input_caret(cx);
-                    cx.notify();
                 }
             }
             WorkspaceImeTarget::KeyboardInteractive(index) => {
-                let replaced = self.connection_flow.update(cx, |connection_flow, cx| {
+                let replaced = self.connections.flow.update(cx, |connection_flow, cx| {
                     connection_flow.replace_keyboard_interactive_response(
                         index,
                         replacement_range,
@@ -3679,7 +4061,6 @@ impl WorkspaceApp {
                 });
                 if replaced {
                     self.show_active_input_caret(cx);
-                    cx.notify();
                 }
             }
         }
@@ -3695,278 +4076,6 @@ fn is_terminal_tab(tab: &oxideterm_workspace::Tab) -> bool {
     )
 }
 
-fn new_connection_field_value(
-    form: &super::new_connection::NewConnectionForm,
-    field: NewConnectionField,
-) -> Option<&str> {
-    Some(match field {
-        NewConnectionField::Name => &form.name,
-        NewConnectionField::LocalCwd => &form.local_cwd,
-        NewConnectionField::Host => &form.host,
-        NewConnectionField::TunnelTargetHost => &form.tunnel_target_host,
-        NewConnectionField::TunnelTargetPort => &form.tunnel_target_port,
-        NewConnectionField::Port => &form.port,
-        NewConnectionField::Username => &form.username,
-        NewConnectionField::Password => &form.password,
-        NewConnectionField::KeyPath => &form.key_path,
-        NewConnectionField::ManagedKeyId => &form.managed_key_id,
-        NewConnectionField::CertPath => &form.cert_path,
-        NewConnectionField::Passphrase => &form.passphrase,
-        NewConnectionField::GssapiServerIdentity => &form.gssapi_server_identity,
-        NewConnectionField::IdentityAgent => &form.identity_agent,
-        NewConnectionField::Group => &form.group,
-        NewConnectionField::Notes => &form.notes,
-        NewConnectionField::PostConnectCommand => &form.post_connect_command,
-        NewConnectionField::ProxyCommand => &form.proxy_command,
-        NewConnectionField::UpstreamProxyHost => &form.upstream_proxy_host,
-        NewConnectionField::UpstreamProxyPort => &form.upstream_proxy_port,
-        NewConnectionField::UpstreamProxyNoProxy => &form.upstream_proxy_no_proxy,
-        NewConnectionField::UpstreamProxyUsername => &form.upstream_proxy_username,
-        NewConnectionField::UpstreamProxyPassword => &form.upstream_proxy_password,
-        NewConnectionField::Color => &form.color,
-        NewConnectionField::IconBackgroundColor => &form.icon_background_color,
-        NewConnectionField::SerialPortPath => &form.serial_port_path,
-        NewConnectionField::SerialBaudRate => &form.serial_baud_rate,
-        NewConnectionField::SerialProfileName => &form.serial_profile_name,
-        NewConnectionField::TelnetProfileName => &form.telnet_profile_name,
-        NewConnectionField::BleProfileName => &form.ble.profile_name,
-        NewConnectionField::BleMtu => &form.ble.mtu,
-        NewConnectionField::MoshServerExecutable => &form.mosh_server_executable,
-        NewConnectionField::MoshUdpHost => &form.mosh_udp_host,
-        NewConnectionField::MoshUdpPort => &form.mosh_udp_port,
-        NewConnectionField::MoshLocale => &form.mosh_locale,
-        NewConnectionField::InitialRemotePath => &form.sftp_initial_remote_path,
-        NewConnectionField::ConnectTimeoutSeconds => &form.connect_timeout_seconds_text,
-        NewConnectionField::StandaloneSftpSecondaryHost => &form.standalone_sftp_secondary.host,
-        NewConnectionField::StandaloneSftpSecondaryPort => &form.standalone_sftp_secondary.port,
-        NewConnectionField::StandaloneSftpSecondaryUsername => {
-            &form.standalone_sftp_secondary.username
-        }
-        NewConnectionField::StandaloneSftpSecondaryPassword => {
-            &form.standalone_sftp_secondary.password
-        }
-        NewConnectionField::StandaloneSftpSecondaryKeyPath => {
-            &form.standalone_sftp_secondary.key_path
-        }
-        NewConnectionField::StandaloneSftpSecondaryManagedKeyId => {
-            &form.standalone_sftp_secondary.managed_key_id
-        }
-        NewConnectionField::StandaloneSftpSecondaryCertPath => {
-            &form.standalone_sftp_secondary.cert_path
-        }
-        NewConnectionField::StandaloneSftpSecondaryPassphrase => {
-            &form.standalone_sftp_secondary.passphrase
-        }
-        NewConnectionField::StandaloneSftpSecondaryGssapiServerIdentity => {
-            &form.standalone_sftp_secondary.gssapi_server_identity
-        }
-        NewConnectionField::StandaloneSftpSecondaryIdentityAgent => {
-            &form.standalone_sftp_secondary.identity_agent
-        }
-        NewConnectionField::StandaloneSftpSecondaryInitialRemotePath => {
-            &form.standalone_sftp_secondary.initial_remote_path
-        }
-        NewConnectionField::StandaloneSftpSecondaryConnectTimeoutSeconds => {
-            &form.standalone_sftp_secondary.connect_timeout_seconds_text
-        }
-        NewConnectionField::StandaloneSftpSecondaryProxyCommand => {
-            &form.standalone_sftp_secondary.proxy_command
-        }
-        NewConnectionField::StandaloneSftpSecondaryUpstreamProxyHost => {
-            &form.standalone_sftp_secondary.upstream_proxy_host
-        }
-        NewConnectionField::StandaloneSftpSecondaryUpstreamProxyPort => {
-            &form.standalone_sftp_secondary.upstream_proxy_port
-        }
-        NewConnectionField::StandaloneSftpSecondaryUpstreamProxyNoProxy => {
-            &form.standalone_sftp_secondary.upstream_proxy_no_proxy
-        }
-        NewConnectionField::StandaloneSftpSecondaryUpstreamProxyUsername => {
-            &form.standalone_sftp_secondary.upstream_proxy_username
-        }
-        NewConnectionField::StandaloneSftpSecondaryUpstreamProxyPassword => {
-            &form.standalone_sftp_secondary.upstream_proxy_password
-        }
-        NewConnectionField::JumpHost => &form.jump_server_form.as_ref()?.host,
-        NewConnectionField::JumpPort => &form.jump_server_form.as_ref()?.port,
-        NewConnectionField::JumpUsername => &form.jump_server_form.as_ref()?.username,
-        NewConnectionField::JumpPassword => &form.jump_server_form.as_ref()?.password,
-        NewConnectionField::JumpKeyPath => &form.jump_server_form.as_ref()?.key_path,
-        NewConnectionField::JumpManagedKeyId => &form.jump_server_form.as_ref()?.managed_key_id,
-        NewConnectionField::JumpCertPath => &form.jump_server_form.as_ref()?.cert_path,
-        NewConnectionField::JumpPassphrase => &form.jump_server_form.as_ref()?.passphrase,
-        NewConnectionField::JumpGssapiServerIdentity => {
-            &form.jump_server_form.as_ref()?.gssapi_server_identity
-        }
-        NewConnectionField::JumpIdentityAgent => &form.jump_server_form.as_ref()?.identity_agent,
-    })
-}
-
-fn connection_field_value_mut(
-    form: &mut super::new_connection::NewConnectionForm,
-    field: NewConnectionField,
-) -> &mut String {
-    match field {
-        NewConnectionField::Name => &mut form.name,
-        NewConnectionField::LocalCwd => &mut form.local_cwd,
-        NewConnectionField::Host => &mut form.host,
-        NewConnectionField::TunnelTargetHost => &mut form.tunnel_target_host,
-        NewConnectionField::TunnelTargetPort => &mut form.tunnel_target_port,
-        NewConnectionField::Port => &mut form.port,
-        NewConnectionField::Username => &mut form.username,
-        NewConnectionField::Password => super::new_connection::password_draft_mut(form),
-        NewConnectionField::KeyPath => &mut form.key_path,
-        NewConnectionField::ManagedKeyId => &mut form.managed_key_id,
-        NewConnectionField::CertPath => &mut form.cert_path,
-        NewConnectionField::Passphrase => &mut form.passphrase,
-        NewConnectionField::GssapiServerIdentity => &mut form.gssapi_server_identity,
-        NewConnectionField::IdentityAgent => &mut form.identity_agent,
-        NewConnectionField::Group => &mut form.group,
-        NewConnectionField::Notes => &mut form.notes,
-        NewConnectionField::PostConnectCommand => &mut form.post_connect_command,
-        NewConnectionField::ProxyCommand => &mut form.proxy_command,
-        NewConnectionField::UpstreamProxyHost => &mut form.upstream_proxy_host,
-        NewConnectionField::UpstreamProxyPort => &mut form.upstream_proxy_port,
-        NewConnectionField::UpstreamProxyNoProxy => &mut form.upstream_proxy_no_proxy,
-        NewConnectionField::UpstreamProxyUsername => &mut form.upstream_proxy_username,
-        NewConnectionField::UpstreamProxyPassword => &mut form.upstream_proxy_password,
-        NewConnectionField::Color => &mut form.color,
-        NewConnectionField::IconBackgroundColor => &mut form.icon_background_color,
-        NewConnectionField::SerialPortPath => &mut form.serial_port_path,
-        NewConnectionField::SerialBaudRate => &mut form.serial_baud_rate,
-        NewConnectionField::SerialProfileName => &mut form.serial_profile_name,
-        NewConnectionField::TelnetProfileName => &mut form.telnet_profile_name,
-        NewConnectionField::BleProfileName => &mut form.ble.profile_name,
-        NewConnectionField::BleMtu => &mut form.ble.mtu,
-        NewConnectionField::MoshServerExecutable => &mut form.mosh_server_executable,
-        NewConnectionField::MoshUdpHost => &mut form.mosh_udp_host,
-        NewConnectionField::MoshUdpPort => &mut form.mosh_udp_port,
-        NewConnectionField::MoshLocale => &mut form.mosh_locale,
-        NewConnectionField::InitialRemotePath => &mut form.sftp_initial_remote_path,
-        NewConnectionField::ConnectTimeoutSeconds => &mut form.connect_timeout_seconds_text,
-        NewConnectionField::StandaloneSftpSecondaryHost => &mut form.standalone_sftp_secondary.host,
-        NewConnectionField::StandaloneSftpSecondaryPort => &mut form.standalone_sftp_secondary.port,
-        NewConnectionField::StandaloneSftpSecondaryUsername => {
-            &mut form.standalone_sftp_secondary.username
-        }
-        NewConnectionField::StandaloneSftpSecondaryPassword => {
-            &mut form.standalone_sftp_secondary.password
-        }
-        NewConnectionField::StandaloneSftpSecondaryKeyPath => {
-            &mut form.standalone_sftp_secondary.key_path
-        }
-        NewConnectionField::StandaloneSftpSecondaryManagedKeyId => {
-            &mut form.standalone_sftp_secondary.managed_key_id
-        }
-        NewConnectionField::StandaloneSftpSecondaryCertPath => {
-            &mut form.standalone_sftp_secondary.cert_path
-        }
-        NewConnectionField::StandaloneSftpSecondaryPassphrase => {
-            &mut form.standalone_sftp_secondary.passphrase
-        }
-        NewConnectionField::StandaloneSftpSecondaryGssapiServerIdentity => {
-            &mut form.standalone_sftp_secondary.gssapi_server_identity
-        }
-        NewConnectionField::StandaloneSftpSecondaryIdentityAgent => {
-            &mut form.standalone_sftp_secondary.identity_agent
-        }
-        NewConnectionField::StandaloneSftpSecondaryInitialRemotePath => {
-            &mut form.standalone_sftp_secondary.initial_remote_path
-        }
-        NewConnectionField::StandaloneSftpSecondaryConnectTimeoutSeconds => {
-            &mut form.standalone_sftp_secondary.connect_timeout_seconds_text
-        }
-        NewConnectionField::StandaloneSftpSecondaryProxyCommand => {
-            &mut form.standalone_sftp_secondary.proxy_command
-        }
-        NewConnectionField::StandaloneSftpSecondaryUpstreamProxyHost => {
-            &mut form.standalone_sftp_secondary.upstream_proxy_host
-        }
-        NewConnectionField::StandaloneSftpSecondaryUpstreamProxyPort => {
-            &mut form.standalone_sftp_secondary.upstream_proxy_port
-        }
-        NewConnectionField::StandaloneSftpSecondaryUpstreamProxyNoProxy => {
-            &mut form.standalone_sftp_secondary.upstream_proxy_no_proxy
-        }
-        NewConnectionField::StandaloneSftpSecondaryUpstreamProxyUsername => {
-            &mut form.standalone_sftp_secondary.upstream_proxy_username
-        }
-        NewConnectionField::StandaloneSftpSecondaryUpstreamProxyPassword => {
-            &mut form.standalone_sftp_secondary.upstream_proxy_password
-        }
-        NewConnectionField::JumpHost => {
-            &mut form
-                .jump_server_form
-                .as_mut()
-                .expect("jump host field without jump form")
-                .host
-        }
-        NewConnectionField::JumpPort => {
-            &mut form
-                .jump_server_form
-                .as_mut()
-                .expect("jump port field without jump form")
-                .port
-        }
-        NewConnectionField::JumpUsername => {
-            &mut form
-                .jump_server_form
-                .as_mut()
-                .expect("jump username field without jump form")
-                .username
-        }
-        NewConnectionField::JumpPassword => {
-            &mut form
-                .jump_server_form
-                .as_mut()
-                .expect("jump password field without jump form")
-                .password
-        }
-        NewConnectionField::JumpKeyPath => {
-            &mut form
-                .jump_server_form
-                .as_mut()
-                .expect("jump key path field without jump form")
-                .key_path
-        }
-        NewConnectionField::JumpManagedKeyId => {
-            &mut form
-                .jump_server_form
-                .as_mut()
-                .expect("jump managed key field without jump form")
-                .managed_key_id
-        }
-        NewConnectionField::JumpCertPath => {
-            &mut form
-                .jump_server_form
-                .as_mut()
-                .expect("jump cert path field without jump form")
-                .cert_path
-        }
-        NewConnectionField::JumpPassphrase => {
-            &mut form
-                .jump_server_form
-                .as_mut()
-                .expect("jump passphrase field without jump form")
-                .passphrase
-        }
-        NewConnectionField::JumpGssapiServerIdentity => {
-            &mut form
-                .jump_server_form
-                .as_mut()
-                .expect("jump Kerberos server field without jump form")
-                .gssapi_server_identity
-        }
-        NewConnectionField::JumpIdentityAgent => {
-            &mut form
-                .jump_server_form
-                .as_mut()
-                .expect("jump identity agent field without jump form")
-                .identity_agent
-        }
-    }
-}
-
 fn normalize_clipboard_text_for_ime_target(
     target: WorkspaceImeTarget,
     text: &str,
@@ -3974,6 +4083,10 @@ fn normalize_clipboard_text_for_ime_target(
     // Normalize in one zeroizing allocation so CRLF conversion never creates
     // an unprotected intermediate copy of secret clipboard contents.
     let mut normalized = Zeroizing::new(String::with_capacity(text.len()));
+    let connection_name = matches!(
+        target,
+        WorkspaceImeTarget::NewConnection(NewConnectionField::Name)
+    );
     let mut characters = text.chars().peekable();
     while let Some(character) = characters.next() {
         if character == '\r' {
@@ -3981,11 +4094,15 @@ fn normalize_clipboard_text_for_ime_target(
                 characters.next();
             }
             normalized.push('\n');
+        } else if character == '\t' && connection_name {
+            normalized.push(' ');
         } else {
             normalized.push(character);
         }
     }
-    if ime_target_accepts_newline(target) {
+    if ime_target_accepts_newline(target)
+        || target == WorkspaceImeTarget::TerminalCommandSenderCompact
+    {
         normalized
     } else {
         Zeroizing::new(normalized.lines().collect::<Vec<_>>().join(" "))
@@ -3997,6 +4114,12 @@ fn ime_target_accepts_newline(target: WorkspaceImeTarget) -> bool {
         WorkspaceImeTarget::ReadOnlyText(_) => true,
         WorkspaceImeTarget::Settings(input) => input.accepts_newline(),
         WorkspaceImeTarget::AiChatInput | WorkspaceImeTarget::AiMessageEdit => true,
+        // Redis values are multi-line text; the inline editor wraps them.
+        WorkspaceImeTarget::HostRedisSetValue => true,
+        // Run-dialog ports and volumes are one spec per line.
+        WorkspaceImeTarget::HostContainerRunPorts | WorkspaceImeTarget::HostContainerRunVolumes => {
+            true
+        }
         WorkspaceImeTarget::NewConnection(NewConnectionField::Notes) => true,
         WorkspaceImeTarget::QuickCommand(QuickCommandInput::CommandText) => true,
         WorkspaceImeTarget::SessionManager(SessionManagerInput::OxideExportDescription) => true,
@@ -4020,6 +4143,16 @@ fn ime_target_is_secret(target: WorkspaceImeTarget) -> bool {
         ) | WorkspaceImeTarget::KeyboardInteractive(_)
             | WorkspaceImeTarget::HostTmuxDialogInput
             | WorkspaceImeTarget::HostMuxDialog
+            // Every Redis editor buffer that holds server data is zeroizing;
+            // the platform text-input state must only ever see the mask.
+            | WorkspaceImeTarget::HostRedisPassword
+            | WorkspaceImeTarget::HostRedisRename
+            | WorkspaceImeTarget::HostRedisSetValue
+            | WorkspaceImeTarget::HostRedisSetValueField
+            | WorkspaceImeTarget::HostRedisCreateKeyName
+            | WorkspaceImeTarget::HostRedisCreateKeyValue
+            | WorkspaceImeTarget::HostRedisCreateKeyField
+            | WorkspaceImeTarget::HostRedisCreateKeyTtl
     ) || matches!(target, WorkspaceImeTarget::Settings(input) if input.is_secret())
         || matches!(target, WorkspaceImeTarget::SessionManager(input) if input.is_secret())
         || matches!(
@@ -4323,31 +4456,17 @@ mod tests {
     use zeroize::Zeroizing;
 
     use super::{
-        CopyShortcutOwner, FileManagerInput, HostToolsPlainTextImeFrame, HostToolsTextInput,
-        NewConnectionField, PendingPlatformTextCommit, QuickCommandInput, SettingsInput, SftpInput,
-        TextInputAnchorStore, WorkspaceCaretState, WorkspaceCaretVisibility,
-        WorkspaceImeMarkedText, WorkspaceImeTarget, active_ime_should_defer_input_key,
-        copy_shortcut_owner_for_target, effective_platform_text_replacement_range,
-        host_tools_dialog_input, ime_geometry_uses_secret_mask, ime_target_is_secret,
-        ime_text_snapshot, keystroke_platform_text, keystroke_uses_text_edit_modifier,
-        multiline_ime_line_ranges, normalize_clipboard_text_for_ime_target,
+        CopyShortcutOwner, FileManagerInput, HostToolsTextInput, NewConnectionField,
+        PendingPlatformTextCommit, QuickCommandInput, SettingsInput, SftpInput,
+        WorkspaceCaretState, WorkspaceCaretVisibility, WorkspaceImeMarkedText, WorkspaceImeTarget,
+        active_ime_should_defer_input_key, copy_shortcut_owner_for_target,
+        effective_platform_text_replacement_range, host_tools_dialog_input,
+        ime_geometry_uses_secret_mask, ime_target_is_secret, ime_text_snapshot,
+        keystroke_platform_text, normalize_clipboard_text_for_ime_target,
         path_completion_owns_vertical_navigation, platform_text_commit_is_duplicate,
-        secret_ime_proxy, soft_wrapped_line_ranges_utf16, utf16_offset_for_char_index,
+        secret_ime_proxy, utf16_offset_for_char_index,
         workspace_ime_target_for_plain_host_tools_input,
     };
-
-    #[test]
-    fn ai_chat_hit_testing_uses_soft_wrapped_visual_lines() {
-        let bounds = gpui::Bounds {
-            origin: gpui::point(gpui::px(0.0), gpui::px(0.0)),
-            size: gpui::size(gpui::px(120.0), gpui::px(60.0)),
-        };
-        let text = "abcdefghij😀klmn\nZ";
-        assert_eq!(
-            multiline_ime_line_ranges(WorkspaceImeTarget::AiChatInput, text, bounds, Some(12)),
-            vec![0..12, 12..16, 17..18],
-        );
-    }
 
     #[test]
     fn history_editor_vertical_navigation_follows_soft_rows() {
@@ -4501,33 +4620,6 @@ mod tests {
     }
 
     #[test]
-    fn platform_edit_shortcut_uses_expected_modifier_for_target_os() {
-        let platform_v = key(
-            "v",
-            None,
-            Modifiers {
-                platform: true,
-                ..Modifiers::default()
-            },
-        );
-        let control_v = key(
-            "v",
-            None,
-            Modifiers {
-                control: true,
-                ..Modifiers::default()
-            },
-        );
-
-        assert!(keystroke_uses_text_edit_modifier(&platform_v));
-        if cfg!(target_os = "macos") {
-            assert!(!keystroke_uses_text_edit_modifier(&control_v));
-        } else {
-            assert!(keystroke_uses_text_edit_modifier(&control_v));
-        }
-    }
-
-    #[test]
     fn active_ime_defers_only_platform_owned_text_and_composition_keys() {
         let printable = key("a", Some("a"), Modifiers::default());
         let shortcut = key(
@@ -4574,17 +4666,6 @@ mod tests {
             HostToolsTextInput::MuxDialog,
         ] {
             assert_eq!(workspace_ime_target_for_plain_host_tools_input(input), None);
-            assert!(
-                HostToolsPlainTextImeFrame::new(
-                    input,
-                    true,
-                    None,
-                    None,
-                    None,
-                    TextInputAnchorStore::default(),
-                )
-                .is_none()
-            );
         }
     }
 
@@ -4667,21 +4748,6 @@ mod tests {
     }
 
     #[test]
-    fn read_only_soft_wrap_ranges_follow_visual_line_count() {
-        let text = "你好！我是 OxideSens，你的终端助手。我可以帮助你处理终端命令、SSH 连接、文件操作、脚本调试等等。";
-        let ranges = soft_wrapped_line_ranges_utf16(text, 260.0, 112.0);
-        assert!(ranges.len() >= 3, "{ranges:?}");
-        assert_eq!(ranges.first().map(|range| range.start), Some(0));
-        assert_eq!(
-            ranges.last().map(|range| range.end),
-            Some(text.encode_utf16().count())
-        );
-        for pair in ranges.windows(2) {
-            assert_eq!(pair[0].end, pair[1].start);
-        }
-    }
-
-    #[test]
     fn secret_ime_proxy_redacts_content_and_preserves_utf16_boundaries() {
         let secret = "a密😄b";
         let proxy = secret_ime_proxy(secret);
@@ -4707,6 +4773,14 @@ mod tests {
             WorkspaceImeTarget::NewConnection(NewConnectionField::UpstreamProxyPassword),
             WorkspaceImeTarget::KeyboardInteractive(0),
             WorkspaceImeTarget::HostTmuxDialogInput,
+            WorkspaceImeTarget::HostRedisPassword,
+            WorkspaceImeTarget::HostRedisRename,
+            WorkspaceImeTarget::HostRedisSetValue,
+            WorkspaceImeTarget::HostRedisSetValueField,
+            WorkspaceImeTarget::HostRedisCreateKeyName,
+            WorkspaceImeTarget::HostRedisCreateKeyValue,
+            WorkspaceImeTarget::HostRedisCreateKeyField,
+            WorkspaceImeTarget::HostRedisCreateKeyTtl,
             WorkspaceImeTarget::PluginControl {
                 key: 42,
                 secret: true,
@@ -4761,6 +4835,54 @@ mod tests {
     }
 
     #[test]
+    fn every_host_tools_text_input_maps_to_one_ime_target_with_a_unique_anchor() {
+        let inputs = [
+            HostToolsTextInput::ProcessSearch,
+            HostToolsTextInput::ProcessRenice,
+            HostToolsTextInput::DockerSearch,
+            HostToolsTextInput::ServiceSearch,
+            HostToolsTextInput::LogSearch,
+            HostToolsTextInput::TmuxSearch,
+            HostToolsTextInput::TmuxDialog,
+            HostToolsTextInput::PortSearch,
+            HostToolsTextInput::ScheduleSearch,
+            HostToolsTextInput::FilesystemSearch,
+            HostToolsTextInput::PackageSearch,
+            HostToolsTextInput::ContainerSearch,
+            HostToolsTextInput::ContainerDialog,
+            HostToolsTextInput::ContainerDialogRegistry,
+            HostToolsTextInput::RedisPassword,
+            HostToolsTextInput::RedisRename,
+            HostToolsTextInput::RedisSetValue,
+            HostToolsTextInput::RedisSetValueField,
+            HostToolsTextInput::RedisCreateKeyName,
+            HostToolsTextInput::RedisCreateKeyValue,
+            HostToolsTextInput::RedisCreateKeyField,
+            HostToolsTextInput::RedisCreateKeyTtl,
+            HostToolsTextInput::RedisTtl,
+            HostToolsTextInput::RedisSearch,
+            HostToolsTextInput::ContainerRunName,
+            HostToolsTextInput::ContainerRunPorts,
+            HostToolsTextInput::ContainerRunVolumes,
+            HostToolsTextInput::ContainerRunCommand,
+        ];
+        let mut anchor_ids = std::collections::BTreeSet::new();
+        for input in inputs {
+            let Some(target) = workspace_ime_target_for_plain_host_tools_input(input) else {
+                // Dialog drafts edited by the Entity's own editor own no
+                // text-input anchor here.
+                assert_eq!(input, HostToolsTextInput::TmuxDialog);
+                continue;
+            };
+            assert!(
+                anchor_ids.insert(target.anchor_id().0),
+                "{input:?} shares a text-input anchor id with another target"
+            );
+        }
+        assert_eq!(anchor_ids.len(), inputs.len() - 1);
+    }
+
+    #[test]
     fn clipboard_normalization_preserves_multiline_inputs_and_flattens_secret_fields() {
         for (target, text, expected) in [
             (
@@ -4774,6 +4896,11 @@ mod tests {
                 "first\nsecond\nthird",
             ),
             (
+                WorkspaceImeTarget::TerminalCommandSenderCompact,
+                "vllm serve \\\r\n  --port 1234",
+                "vllm serve \\\n  --port 1234",
+            ),
+            (
                 WorkspaceImeTarget::Settings(SettingsInput::ManagedKeyPastePassphrase),
                 "fake\r\npassphrase",
                 "fake passphrase",
@@ -4781,6 +4908,21 @@ mod tests {
         ] {
             let normalized = normalize_clipboard_text_for_ime_target(target, text);
             assert_eq!(normalized.as_str(), expected, "{target:?}");
+        }
+    }
+
+    #[test]
+    fn only_connection_name_paste_replaces_tabs() {
+        for (field, expected) in [
+            (NewConnectionField::Name, "Demo server"),
+            (NewConnectionField::Notes, "Demo\tserver"),
+            (NewConnectionField::Password, "Demo\tserver"),
+        ] {
+            let actual = normalize_clipboard_text_for_ime_target(
+                WorkspaceImeTarget::NewConnection(field),
+                "Demo\tserver",
+            );
+            assert_eq!(actual.as_str(), expected, "{field:?}");
         }
     }
 

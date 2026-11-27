@@ -5,11 +5,12 @@ use oxideterm_gpui_ui::select::{
     select_separator,
 };
 
-const TOOLS: [ContextSidebarTool; 11] = [
+const TOOLS: [ContextSidebarTool; 13] = [
     ContextSidebarTool::Monitor,
     ContextSidebarTool::Processes,
     ContextSidebarTool::Gpu,
     ContextSidebarTool::Docker,
+    ContextSidebarTool::Container,
     ContextSidebarTool::Services,
     ContextSidebarTool::Logs,
     ContextSidebarTool::Ports,
@@ -17,43 +18,10 @@ const TOOLS: [ContextSidebarTool; 11] = [
     ContextSidebarTool::Filesystems,
     ContextSidebarTool::Schedules,
     ContextSidebarTool::Packages,
+    ContextSidebarTool::Redis,
 ];
 
-const MONITORING_TOOL_COUNT: usize = 4;
-
-impl ContextSidebarTool {
-    pub(in crate::workspace) fn label_key(self) -> &'static str {
-        match self {
-            Self::Monitor => "sidebar.panels.host_monitor",
-            Self::Gpu => "sidebar.panels.gpu",
-            Self::Processes => "sidebar.panels.processes",
-            Self::Services => "sidebar.panels.services",
-            Self::Logs => "sidebar.panels.logs",
-            Self::Tmux => "sidebar.panels.tmux",
-            Self::Docker => "sidebar.panels.docker",
-            Self::Ports => "sidebar.panels.ports",
-            Self::Schedules => "sidebar.panels.schedules",
-            Self::Filesystems => "sidebar.panels.filesystems",
-            Self::Packages => "sidebar.panels.packages",
-        }
-    }
-
-    pub(in crate::workspace) fn icon(self) -> LucideIcon {
-        match self {
-            Self::Monitor => LucideIcon::Activity,
-            Self::Gpu => LucideIcon::Gpu,
-            Self::Processes => LucideIcon::ListTree,
-            Self::Services => LucideIcon::ServerCog,
-            Self::Logs => LucideIcon::FileText,
-            Self::Tmux => LucideIcon::SplitSquareHorizontal,
-            Self::Docker => LucideIcon::Docker,
-            Self::Ports => LucideIcon::Network,
-            Self::Schedules => LucideIcon::CalendarClock,
-            Self::Filesystems => LucideIcon::HardDrive,
-            Self::Packages => LucideIcon::Package,
-        }
-    }
-}
+const MONITORING_TOOL_COUNT: usize = 5;
 
 fn visible_tool_count(available_height: f32, row_height: f32, separator_height: f32) -> usize {
     // Reserve More only for overflow, and the second divider only when both groups show.
@@ -79,14 +47,44 @@ fn overflow_tools(visible: usize) -> Vec<ContextSidebarTool> {
     TOOLS[visible..].to_vec()
 }
 
+fn context_host_tools_in_focus(
+    active_surface: ActiveSurface,
+    active_tab_kind: Option<&TabKind>,
+    host_tools_sidebar_open: bool,
+    tools_menu_open: bool,
+) -> bool {
+    if host_tools_sidebar_open || tools_menu_open {
+        return true;
+    }
+    if active_surface != ActiveSurface::Terminal {
+        return false;
+    }
+    matches!(
+        active_tab_kind,
+        Some(
+            TabKind::Workspace
+                | TabKind::LocalTerminal
+                | TabKind::SshTerminal
+                | TabKind::MoshTerminal
+                | TabKind::Sftp
+                | TabKind::Ide
+                | TabKind::Forwards
+                | TabKind::Runtime
+                | TabKind::ConnectionPool
+                | TabKind::Topology
+        )
+    )
+}
+
 impl WorkspaceApp {
     fn context_tool_separator(&self) -> gpui::Div {
         div()
             .flex_none()
             .w(px(self.tokens.metrics.divider_width))
             .h(px(self.tokens.metrics.divider_height))
-            .mb(px(self.tokens.metrics.activity_icon_gap))
-            .bg(self.workspace_divider_color(self.tokens.ui.divider, 0xff))
+            .mt(px(2.0))
+            .mb(px(self.tokens.metrics.activity_icon_gap + 2.0))
+            .bg(self.workspace_chrome_divider())
     }
 
     fn context_tool_count(&self, window: &Window) -> usize {
@@ -110,7 +108,7 @@ impl WorkspaceApp {
 
     fn context_tool_active(&self, tool: ContextSidebarTool, cx: &App) -> bool {
         self.context_sidebar_visible()
-            && self.active_context_sidebar_panel == ContextSidebarPanel::HostTools
+            && self.rails.context_panel == ContextSidebarPanel::HostTools
             && self.host_tools.read(cx).active_tool() == tool
     }
 
@@ -125,7 +123,7 @@ impl WorkspaceApp {
         // requested by selection and that request is gated on the sidebar being
         // visible, so selecting first would leave the panel loading forever.
         if !self.context_sidebar_visible()
-            || self.active_context_sidebar_panel != ContextSidebarPanel::HostTools
+            || self.rails.context_panel != ContextSidebarPanel::HostTools
         {
             self.open_context_sidebar_panel(ContextSidebarPanel::HostTools, cx);
         }
@@ -135,16 +133,35 @@ impl WorkspaceApp {
         cx.notify();
     }
 
-    fn context_tool_button_options(&self, active: bool) -> IconButtonOptions {
-        IconButtonOptions {
-            radius: ButtonRadius::Md,
-            has_background: active,
-            background: active.then(|| self.settings_panel_background(self.tokens.ui.bg_panel)),
-            border: active.then(|| rgb(self.tokens.ui.border)),
-            hover_background: Some(rgb(self.tokens.ui.bg_hover)),
-            idle_opacity: 1.0,
-            ..IconButtonOptions::compact(self.tokens.metrics.activity_icon_size)
+    fn has_live_ssh_connections(&self) -> bool {
+        self.ssh_registry
+            .list()
+            .into_iter()
+            .any(|info| !matches!(info.state, ConnectionState::Disconnected))
+    }
+
+    fn context_host_tools_dimmed(&self, cx: &App) -> bool {
+        let host_tools_sidebar_open = self.context_sidebar_visible()
+            && self.rails.context_panel == ContextSidebarPanel::HostTools;
+        let active_tab_kind = self.active_content_tab(cx).map(|tab| &tab.kind);
+        !context_host_tools_in_focus(
+            self.active_surface,
+            active_tab_kind,
+            host_tools_sidebar_open,
+            self.context_tools_menu.is_some(),
+        )
+    }
+
+    fn context_tool_tooltip(&self, label_key: &str, local_only: bool) -> String {
+        let tool = self.i18n.t(label_key);
+        if !local_only {
+            return tool;
         }
+        let target = self.i18n.t("sidebar.host_connection.local_machine");
+        self.i18n.t_with(
+            "sidebar.tooltips.host_tool_local_target",
+            &[("tool", tool.as_str()), ("target", target.as_str())],
+        )
     }
 
     pub(in crate::workspace) fn render_context_tool_buttons(
@@ -153,6 +170,8 @@ impl WorkspaceApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let count = self.context_tool_count(window);
+        let dimmed = self.context_host_tools_dimmed(cx);
+        let local_only = !self.has_live_ssh_connections();
         let mut buttons = div()
             .flex_1()
             .min_h_0()
@@ -175,13 +194,14 @@ impl WorkspaceApp {
                     .child(self.workspace_tooltip_icon_button(
                         tool.icon(),
                         self.tokens.metrics.activity_icon_glyph_size,
-                        rgb(if active {
-                            self.tokens.ui.accent
-                        } else {
-                            self.tokens.ui.text
-                        }),
-                        self.context_tool_button_options(active),
-                        self.i18n.t(tool.label_key()),
+                        rgb(context_rail_icon_color_hex(&self.tokens, active, dimmed)),
+                        context_rail_icon_button_options(
+                            &self.tokens,
+                            self.settings_panel_background(self.tokens.ui.shell_active_bg()),
+                            active,
+                            dimmed,
+                        ),
+                        self.context_tool_tooltip(tool.label_key(), local_only),
                         "context-tool",
                         true,
                         cx.listener(move |this, _, _, cx| {
@@ -208,12 +228,13 @@ impl WorkspaceApp {
                     .child(self.workspace_tooltip_icon_button(
                         LucideIcon::MoreVertical,
                         self.tokens.metrics.activity_icon_glyph_size,
-                        rgb(if active {
-                            self.tokens.ui.accent
-                        } else {
-                            self.tokens.ui.text
-                        }),
-                        self.context_tool_button_options(active),
+                        rgb(context_rail_icon_color_hex(&self.tokens, active, dimmed)),
+                        context_rail_icon_button_options(
+                            &self.tokens,
+                            self.settings_panel_background(self.tokens.ui.shell_active_bg()),
+                            active,
+                            dimmed,
+                        ),
                         self.i18n.t("sidebar.panels.more_tools"),
                         "context-tools-more",
                         true,
@@ -331,7 +352,13 @@ impl WorkspaceApp {
                         ))
                         .position_mode(AnchoredPositionMode::Window)
                         .snap_to_window_with_margin(px(8.0))
-                        .child(popup),
+                        .child(oxideterm_gpui_ui::motion::popover_zoom_enter(
+                            &self.tokens,
+                            "context-tools-menu-motion",
+                            div().child(popup),
+                            -6.0,
+                            point(0.5, 0.0),
+                        )),
                 ))
                 .into_any_element(),
         )
@@ -392,44 +419,132 @@ mod tests {
 
     #[test]
     fn shrinking_the_rail_moves_only_trailing_tools_into_more() {
+        let row_height = 40.0;
+        let separator_height = 9.0;
+        let stack = |count| tool_stack_height(count, row_height, separator_height);
         // All tools fit exactly without reserving an unnecessary More button.
-        let all_visible = visible_tool_count(498.0, 40.0, 9.0);
-        assert_eq!(all_visible, 11);
-        assert_eq!(overflow_tools(all_visible), vec![]);
-        assert_eq!(visible_tool_count(700.0, 40.0, 9.0), 11);
-        // Once the last row no longer fits, More needs a row of its own.
-        let almost_all = visible_tool_count(497.0, 40.0, 9.0);
-        assert_eq!(almost_all, 9);
+        let tall = stack(TOOLS.len());
         assert_eq!(
-            overflow_tools(almost_all),
-            vec![ContextSidebarTool::Schedules, ContextSidebarTool::Packages]
+            visible_tool_count(tall, row_height, separator_height),
+            TOOLS.len()
         );
-        assert_eq!(visible_tool_count(300.0, 40.0, 9.0), 5);
-        // A visible management row needs the group divider as well as its own row.
-        assert_eq!(visible_tool_count(298.0, 40.0, 9.0), 5);
-        assert_eq!(visible_tool_count(297.0, 40.0, 9.0), 4);
-        let visible = visible_tool_count(210.0, 40.0, 9.0);
+        assert_eq!(overflow_tools(TOOLS.len()), vec![]);
         assert_eq!(
-            &TOOLS[..visible],
-            &[
-                ContextSidebarTool::Monitor,
-                ContextSidebarTool::Processes,
-                ContextSidebarTool::Gpu
-            ]
+            visible_tool_count(tall + 200.0, row_height, separator_height),
+            TOOLS.len()
         );
+        // Once the stack no longer fits, More needs a row of its own and only
+        // trailing tools move into it.
+        let tight = visible_tool_count(tall - 1.0, row_height, separator_height);
+        assert!(tight < TOOLS.len());
+        assert_eq!(overflow_tools(tight), TOOLS[tight..].to_vec());
+        // Below the group divider only leading monitoring tools stay visible.
+        let below_divider = visible_tool_count(
+            stack(MONITORING_TOOL_COUNT) - 1.0,
+            row_height,
+            separator_height,
+        );
+        assert!(below_divider < MONITORING_TOOL_COUNT);
         assert_eq!(
-            overflow_tools(visible),
-            vec![
-                ContextSidebarTool::Docker,
-                ContextSidebarTool::Services,
-                ContextSidebarTool::Logs,
-                ContextSidebarTool::Ports,
-                ContextSidebarTool::Tmux,
-                ContextSidebarTool::Filesystems,
-                ContextSidebarTool::Schedules,
-                ContextSidebarTool::Packages
-            ]
+            overflow_tools(below_divider),
+            TOOLS[below_divider..].to_vec()
         );
         assert_eq!(visible_tool_count(80.0, 40.0, 9.0), 0);
+    }
+
+    #[test]
+    fn context_host_tools_dim_outside_terminal_host_surfaces_unless_open() {
+        let terminal_cases = [
+            (ActiveSurface::Terminal, None, false, false, false),
+            (
+                ActiveSurface::Terminal,
+                Some(TabKind::SessionManager),
+                false,
+                false,
+                false,
+            ),
+            (
+                ActiveSurface::Terminal,
+                Some(TabKind::Settings),
+                false,
+                false,
+                false,
+            ),
+            (
+                ActiveSurface::Settings,
+                Some(TabKind::SshTerminal),
+                false,
+                false,
+                false,
+            ),
+            (
+                ActiveSurface::Terminal,
+                Some(TabKind::RemoteDesktop),
+                false,
+                false,
+                false,
+            ),
+            (
+                ActiveSurface::Terminal,
+                Some(TabKind::SshTerminal),
+                false,
+                false,
+                true,
+            ),
+            (
+                ActiveSurface::Terminal,
+                Some(TabKind::LocalTerminal),
+                false,
+                false,
+                true,
+            ),
+            (
+                ActiveSurface::Terminal,
+                Some(TabKind::Sftp),
+                false,
+                false,
+                true,
+            ),
+            (
+                ActiveSurface::Terminal,
+                Some(TabKind::Ide),
+                false,
+                false,
+                true,
+            ),
+            (ActiveSurface::Terminal, None, true, false, true),
+            (
+                ActiveSurface::Terminal,
+                Some(TabKind::SessionManager),
+                false,
+                true,
+                true,
+            ),
+        ];
+
+        for (surface, tab_kind, sidebar_open, menu_open, expected_in_focus) in terminal_cases {
+            assert_eq!(
+                context_host_tools_in_focus(surface, tab_kind.as_ref(), sidebar_open, menu_open),
+                expected_in_focus,
+                "surface={surface:?}, tab_kind={tab_kind:?}, sidebar_open={sidebar_open}, menu_open={menu_open}"
+            );
+        }
+    }
+
+    #[test]
+    fn context_rail_icon_color_prioritizes_active_then_dimmed() {
+        let tokens = ThemeTokens::from_builtin(oxideterm_theme::theme_by_id("default"));
+        assert_eq!(
+            context_rail_icon_color_hex(&tokens, true, true),
+            tokens.ui.accent
+        );
+        assert_eq!(
+            context_rail_icon_color_hex(&tokens, false, true),
+            tokens.ui.text_muted
+        );
+        assert_eq!(
+            context_rail_icon_color_hex(&tokens, false, false),
+            tokens.ui.text
+        );
     }
 }

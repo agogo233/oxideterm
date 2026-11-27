@@ -23,6 +23,10 @@ impl TerminalSessionBackend for LocalPtySession {
         Some(LocalPtySession::launch_shell(self).clone())
     }
 
+    fn take_local_history_file(&mut self) -> Option<crate::LocalShellHistoryFile> {
+        LocalPtySession::take_local_history_file(self)
+    }
+
     fn process_info_probe(&self) -> Option<TerminalProcessProbe> {
         LocalPtySession::process_info_probe(self)
     }
@@ -153,6 +157,10 @@ impl TerminalSessionBackend for LocalPtySession {
         self.apply_resize(resize)
     }
 
+    fn request_resize(&mut self, resize: TerminalResize) -> Result<()> {
+        LocalPtySession::request_resize(self, resize)
+    }
+
     fn scroll_lines(&mut self, delta: i32) {
         LocalPtySession::scroll_lines(self, delta);
     }
@@ -205,6 +213,19 @@ impl TerminalSessionBackend for LocalPtySession {
         LocalPtySession::clear_buffer(self);
     }
 
+    fn history_capture(
+        &self,
+        alternate: bool,
+        screen: bool,
+        previous: Option<&crate::TerminalHistoryStamp>,
+        byte_limit: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<crate::TerminalHistoryCapture, crate::TerminalHistoryError> {
+        let term = self.display_term();
+        let term = term.lock();
+        crate::history::freeze_history(&term, alternate, screen, previous, byte_limit, cancelled)
+    }
+
     fn buffer_text(&self) -> String {
         let term = self.display_term();
         let term = term.lock();
@@ -241,8 +262,9 @@ impl TerminalSessionBackend for LocalPtySession {
         &self,
         display_offset: usize,
         rows: usize,
+        previous: Option<&TerminalSnapshot>,
     ) -> TerminalSnapshot {
-        LocalPtySession::snapshot_with_display_offset(self, display_offset, rows)
+        LocalPtySession::snapshot_with_display_offset(self, display_offset, rows, previous)
     }
 
     fn terminate_active_task(&mut self) -> Result<()> {

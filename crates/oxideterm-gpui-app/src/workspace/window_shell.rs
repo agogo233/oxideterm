@@ -39,19 +39,32 @@ fn client_window_resize_cursor(edge: ResizeEdge) -> CursorStyle {
     }
 }
 
-fn render_client_window_resize_handles(window: &Window) -> Option<AnyElement> {
-    let decorations = window.window_decorations();
-    if !client_window_resize_enabled(
+fn client_window_resize_tiling(window: &Window) -> Option<Tiling> {
+    let decorations @ Decorations::Client { tiling } = window.window_decorations() else {
+        return None;
+    };
+    client_window_resize_enabled(
         cfg!(target_os = "linux"),
         decorations,
         window.is_maximized(),
         window.is_fullscreen(),
-    ) {
-        return None;
+    )
+    .then_some(tiling)
+}
+
+pub(in crate::workspace) fn client_window_top_resize_inset(window: &Window) -> gpui::Pixels {
+    // The resize layer sits above workspace content, including hover-only controls.
+    if client_window_resize_tiling(window)
+        .is_some_and(|tiling| client_window_resize_edge_enabled(ResizeEdge::Top, tiling))
+    {
+        px(CLIENT_WINDOW_RESIZE_EDGE_SIZE)
+    } else {
+        px(0.0)
     }
-    let Decorations::Client { tiling } = decorations else {
-        return None;
-    };
+}
+
+fn render_client_window_resize_handles(window: &Window) -> Option<AnyElement> {
+    let tiling = client_window_resize_tiling(window)?;
     let edge_size = px(CLIENT_WINDOW_RESIZE_EDGE_SIZE);
     let corner_size = px(CLIENT_WINDOW_RESIZE_CORNER_SIZE);
     let handle = |id, edge| {
@@ -209,7 +222,7 @@ pub(crate) struct WorkspaceWindowShell {
     session: Entity<WorkspaceApp>,
     focus_handle: FocusHandle,
     native_style: WorkspaceWindowNativeStyle,
-    background: Entity<WorkspaceWindowBackgroundEntity>,
+    frame: Entity<WorkspaceShell>,
     _session_observation: Subscription,
     _background_observation: Subscription,
     _close_subscription: Subscription,
@@ -249,11 +262,19 @@ impl WorkspaceWindowShell {
                 session.release_workspace_window(window_registration, window_id, cx);
             });
         });
+        let frame = cx.new(|_| {
+            let session = session.clone();
+            WorkspaceShell::new(focus_handle.clone(), move |window, cx| {
+                session.update(cx, |session, cx| {
+                    session.render_main_window(&background, window, cx)
+                })
+            })
+        });
         Self {
             session,
             focus_handle,
             native_style,
-            background,
+            frame,
             _session_observation: session_observation,
             _background_observation: background_observation,
             _close_subscription: close_subscription,
@@ -283,10 +304,7 @@ impl Focusable for WorkspaceWindowShell {
 impl Render for WorkspaceWindowShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.native_style.apply(&self.session, window, cx);
-        let content = self.session.update(cx, |session, cx| {
-            session.render_main_window(&self.background, window, cx)
-        });
-        render_resizable_window_content(content, window)
+        render_resizable_window_content(self.frame.clone().into_any_element(), window)
     }
 }
 

@@ -7,7 +7,7 @@
 //! GPUI rendering. The app keeps the modal layout while this module owns the
 //! JSON shape, color normalization, and editor value conversion.
 
-use oxideterm_settings::{AppearanceScheme, PersistedSettings};
+use oxideterm_settings::{AppearanceScheme, PersistedSettings, SystemThemeSettings};
 use oxideterm_theme::{AppUiColors, BUILT_IN_THEMES, TerminalTheme, ThemeTokens, theme_by_id};
 
 pub const CUSTOM_THEME_PREFIX: &str = "custom:";
@@ -464,6 +464,7 @@ pub fn delete_custom_theme_from_settings(
     fallback_theme_id: &str,
 ) {
     settings.custom_themes.remove(theme_id);
+    let defaults = SystemThemeSettings::default();
     for target in [ThemeTarget::Application, ThemeTarget::Terminal] {
         if target.selected_id(settings) == theme_id {
             target.apply(
@@ -475,10 +476,10 @@ pub fn delete_custom_theme_from_settings(
         }
         let system = target.system_themes_mut(settings);
         if system.light == theme_id {
-            system.light = "paper-oxide".into();
+            system.light = defaults.light.clone();
         }
         if system.dark == theme_id {
-            system.dark = "magnetite".into();
+            system.dark = defaults.dark.clone();
         }
     }
 }
@@ -517,6 +518,9 @@ pub fn theme_tokens_for_system(settings: &PersistedSettings, dark: bool) -> Them
         .unwrap_or_else(|| theme_by_id(terminal_id).terminal);
     // Mixed palettes need separate surface and terminal contrast profiles.
     tokens.refresh_palette_metrics();
+    if let Some(surface_opacity) = settings.resolved_background(dark).surface_opacity {
+        tokens.apply_surface_opacity(surface_opacity);
+    }
     tokens
 }
 
@@ -923,8 +927,8 @@ pub fn theme_display_name(id: &str) -> String {
 }
 
 fn current_millis() -> u128 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .map(|duration| duration.as_millis())
         .unwrap_or_default()
 }
@@ -1086,6 +1090,7 @@ mod tests {
     fn saving_a_dark_theme_draft_preserves_the_light_and_fixed_selections() {
         let mut settings = PersistedSettings::default();
         settings.terminal.theme = "monokai".into();
+        settings.terminal.system_themes.light = "paper-oxide".into();
         settings.appearance.follow_system_appearance = true;
         let mut editor =
             theme_editor_from_settings(&settings, ThemeTarget::Terminal, None, "Night".into());
@@ -1201,6 +1206,14 @@ mod tests {
         assert_eq!(tokens.ui.bg, 0xffffff);
         assert_eq!(tokens.metrics.window_vibrancy_tint_alpha, 0.72);
         assert_eq!(tokens.metrics.terminal_vibrancy_alpha, 0.94);
+
+        settings.terminal.background_surface_opacity = Some(0.80);
+        let overridden = theme_tokens_from_settings(&settings);
+        assert!((overridden.metrics.sidebar_vibrancy_alpha - 0.80).abs() < 0.001);
+        assert!(
+            overridden.metrics.panel_vibrancy_alpha > overridden.metrics.sidebar_vibrancy_alpha
+        );
+        assert!((overridden.metrics.panel_vibrancy_alpha - 0.884).abs() < 0.001);
     }
 
     #[test]

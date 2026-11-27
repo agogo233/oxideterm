@@ -11,6 +11,7 @@ SSH · Mosh · Telnet · 序列埠 · RDP/VNC · SFTP · 連接埠轉發 · 程�
 無需帳號。無需訂閱。沒有遙測。沒有 Electron。
 
 [![最新版本](https://img.shields.io/github/v/release/AnalyseDeCircuit/oxideterm?label=release)](https://github.com/AnalyseDeCircuit/oxideterm/releases/latest)
+[![下載量](https://img.shields.io/github/downloads/AnalyseDeCircuit/oxideterm/total)](https://github.com/AnalyseDeCircuit/oxideterm/releases)
 [![平台](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-blue)](#install)
 [![授權條款](https://img.shields.io/badge/license-GPL--3.0-blue)](../../LICENSE)
 [![Stars](https://img.shields.io/github/stars/AnalyseDeCircuit/oxideterm?style=social)](https://github.com/AnalyseDeCircuit/oxideterm/stargazers)
@@ -19,7 +20,8 @@ SSH · Mosh · Telnet · 序列埠 · RDP/VNC · SFTP · 連接埠轉發 · 程�
 [**文件**](https://oxideterm.app) ·
 [**更新紀錄**](../../.github/release-notes/stable-changelog.md) ·
 [**報告問題**](https://github.com/AnalyseDeCircuit/oxideterm/issues) ·
-[**微信交流群**](https://github.com/AnalyseDeCircuit/oxideterm/issues/752)
+[**微信交流群**](https://github.com/AnalyseDeCircuit/oxideterm/issues/752) ·
+[**LINUX DO 社群**](https://linux.do/)
 
 [English](../../README.md) | [简体中文](README.zh-Hans.md) | [繁體中文](README.zh-Hant.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Español](README.es.md) | [Italiano](README.it.md) | [Português](README.pt-BR.md) | [Tiếng Việt](README.vi.md)
 
@@ -57,17 +59,31 @@ OxideTerm 是一款適用於 macOS、Windows 和 Linux 的 SSH 用戶端。你�
 
 ## 截圖
 
+截圖中的連線、監聽連接埠、檔案和編輯器內容均為示範資料。
+
+### 首頁
+
+從首頁重新開啟已儲存的連線、開啟本機終端機，或匯入連線。
+
+![OxideTerm 首頁，顯示已儲存的連線和快速操作](../../docs/screenshots/welcome.png)
+
 ### 混合工作區
 
 將 SSH 終端機、本機終端機、Markdown 筆記和 SFTP 放進同一個分頁。本機與不同伺服器的頁面可以自由組合，最多支援 16 個窗格。
 
 ![組合 SSH、本機終端機、筆記和 SFTP 的四窗格工作區](../../docs/screenshots/mixed-workspace.png)
 
+### 工作階段管理員
+
+依群組整理已儲存的連線，也可以從 SSH 設定或其他用戶端匯入。
+
+![依群組顯示示範連線的工作階段管理員](../../docs/screenshots/session-manager.png)
+
 ### 終端機
 
 一個 SSH 工作階段。側邊欄列出了這台伺服器上可以開啟的內容：更多終端機、SFTP、IDE 和連接埠轉發。
 
-![側邊欄列出伺服器工具的 SSH 終端機](../../docs/screenshots/terminal/SSHTERMINAL.png)
+![附彩色輸出的 SSH 終端機，側邊欄顯示連線操作](../../docs/screenshots/terminal/SSHTERMINAL.png)
 
 ### 檔案
 
@@ -85,14 +101,30 @@ OxideTerm 是一款適用於 macOS、Windows 和 Linux 的 SSH 用戶端。你�
 
 OxideTerm 會列出伺服器上正在監聽的連接埠。點一下就能轉發其中任何一個，也可以用快速轉發開啟 Jupyter 這類常用工具。
 
-![列出伺服器上已偵測連接埠的連接埠轉發頁面](../../docs/screenshots/PORTFORWARD/PORTFORWARD.png)
+![連接埠轉發頁面，顯示快速轉發選項和遠端監聽連接埠清單](../../docs/screenshots/PORTFORWARD/PORTFORWARD.png)
+
+### 遠端桌面
+
+在工作區分頁中開啟 RDP 桌面，下方可調整顯示大小或重新連線。
+
+![在 OxideTerm 工作區中開啟的 RDP 遠端桌面](../../docs/screenshots/rdp-desktop.png)
+
+### 外掛管理器
+
+管理已安裝的外掛，依類別瀏覽外掛市集。
+
+![外掛管理器中的已安裝外掛清單和類別篩選](../../docs/screenshots/plugin-manager.png)
+
+### 雲端同步
+
+查看加密自託管同步的狀態和記錄。
+
+![雲端同步概覽，顯示示範版本資訊和近期活動](../../docs/screenshots/cloud-sync.png)
 
 <details>
-<summary><b>觀看 OxideSens 根據一句自然語言開啟終端機</b></summary>
+<summary><b>觀看如何編輯 Docker 容器中的檔案</b></summary>
 
-<a href="../../docs/media/ai-terminal-demo.mp4">
-  <img src="../../docs/media/ai-terminal-demo.gif" alt="OxideSens 在 OxideTerm 中開啟終端機" width="720">
-</a>
+![在 OxideTerm 中編輯並儲存 Docker 容器裡的檔案](../../docs/media/container-file-edit.gif)
 
 </details>
 
@@ -106,7 +138,7 @@ OxideTerm 會列出伺服器上正在監聽的連接埠。點一下就能轉發�
 
 - 工作階段管理器：搜尋、排序、分組、匯入和匯出已儲存的連線，支援巢狀群組、標籤、顏色、圖示和備註
 - 從 `~/.ssh/config` 匯入，支援 `Match` 區塊、`ProxyJump` 鏈和 `RemoteCommand`，匯入的主機會隨設定檔保持更新
-- 從 SecureCRT、Xshell、Termius、MobaXterm、WindTerm、Electerm 和 FinalShell 匯入，儲存前可以先預覽
+- 從 SecureCRT、Xshell、Termius、MobaXterm、WindTerm、Electerm、FinalShell 和 XTerminal（SSH）匯入，儲存前可預覽
 - 分頁範圍：只顯示全部分頁、全域頁面、本機終端機或某一台伺服器，隱藏的工作階段照常執行
 - 一個分頁最多容納 16 個窗格，終端機、SFTP、IDE、連接埠轉發、筆記、設定和遠端桌面可以混合排列
 - 分離視窗：把分頁移到獨立視窗再移回來，工作階段不會中斷
@@ -122,7 +154,7 @@ OxideTerm 會列出伺服器上正在監聽的連接埠。點一下就能轉發�
 - 搜尋支援正規表示式、大小寫比對和多行查詢，每個窗格各自保留搜尋狀態
 - Shell 整合支援 Bash、Zsh、Fish、Nushell 和 PowerShell，記錄工作目錄、結束代碼和命令標記，並可從應用程式內安裝到遠端伺服器
 - 命令摺疊：收合已執行完畢的命令輸出，同時保留其結束狀態
-- 底部命令列支援多行輸入、歷史紀錄、路徑提示、自動完成和快捷命令
+- 底部命令列支援多行輸入、歷史紀錄、內建及自訂命令補全和快捷命令
 - 模糊比對的歷史建議，以及可選的依連線儲存、重新啟動後仍保留的歷史紀錄
 - 自由輸入模式：用滑鼠編輯目前的命令
 - 多行貼上在送出前可以先編輯，支援復原和移除程式碼圍欄
@@ -285,14 +317,18 @@ oxideterm oxide export ./profile.oxide --connection prod --password-stdin
 | 作業系統 | x64 | ARM64 |
 |---|---|---|
 | **macOS** | DMG（Intel） | DMG（Apple Silicon） |
-| **Windows** | 安裝程式（`.exe`） | 安裝程式（`.exe`） |
+| **Windows** | 安裝程式（`.exe`）· 可攜版（`.zip`） | 安裝程式（`.exe`）· 可攜版（`.zip`） |
 | **Linux** | AppImage · `.deb` · `.rpm` | AppImage · `.deb` · `.rpm` |
 
 發行頁面還提供可攜版壓縮檔、簽章，以及用來驗證下載內容的 `sha256sums.txt` 檔案。
 
 ### macOS
 
-如果 Gatekeeper 阻擋開啟應用程式，請移除隔離屬性：
+```bash
+brew install --cask AnalyseDeCircuit/tap/oxideterm
+```
+
+如果手動安裝 DMG 時 Gatekeeper 阻擋開啟應用程式，請移除隔離屬性：
 
 ```bash
 xattr -cr /Applications/OxideTerm.app
@@ -300,7 +336,12 @@ xattr -cr /Applications/OxideTerm.app
 
 ### Windows
 
-如果 SmartScreen 顯示警告，請選擇 **其他資訊 → 仍要執行**。
+```powershell
+scoop bucket add extras
+scoop install oxideterm
+```
+
+如果手動執行 `.exe` 安裝程式時 SmartScreen 顯示警告，請選擇 **其他資訊 → 仍要執行**。
 
 ### Linux
 
@@ -313,6 +354,9 @@ sudo dpkg -i OxideTerm_*_linux_*.deb && sudo apt-get install -f
 
 # Fedora / RHEL-compatible
 sudo dnf install ./OxideTerm_*_linux_*.rpm
+
+# Arch Linux (AUR)
+yay -S oxideterm-bin
 
 # Nix; updates are managed by Nix
 nix run github:AnalyseDeCircuit/oxideterm
@@ -366,15 +410,19 @@ cargo run
 
 ### 整體架構
 
-介面、終端機和 SSH 在同一個 Rust 處理程序中執行，選用的遠端 Agent 和平台輔助程式則以獨立處理程序執行。終端機輸出從 SSH 通道或本機 PTY 直接寫入 `TerminalState`，再由 GPUI 繪製，中間沒有 WebView、JSON 橋接或 xterm.js。
+桌面版的介面、終端機工作階段與 SSH 在同一個 Rust 行程中執行，選用的遠端代理程式與平台輔助程式則獨立執行。終端機模擬器處理來自本機 PTY 或 SSH 通道的輸出，再由 GPUI 繪製。瀏覽器版共用同一套模擬器、畫布及工作區外框，通訊則由瀏覽器端負責。
 
 `NodeRouter` 從以 DashMap 為基礎的連線池 `SshConnectionRegistry` 中分配連線，因此終端機窗格、SFTP、連接埠轉發和編輯器會共用每台伺服器的一條 SSH 連線，除非某個終端機設定為使用獨立連線。每條連線都會經歷 `connecting → active → idle → link_down → reconnecting` 這些狀態。跳板主機發生故障時，其後方的伺服器會進入 `link_down`。每條轉發規則都有自己的監聽器。重新連線後，SFTP 工作階段會在新連線上重新取得，而在舊連線上發起的操作絕不會被悄悄轉移到新連線。
 
 ```text
 crates/
-├── oxideterm-gpui-app/        # Desktop app: windows, workspace, settings
-├── oxideterm-gpui-terminal/   # Terminal panes: input, selection, overlays
-├── oxideterm-terminal/        # Terminal model and escape-sequence parsing
+├── oxideterm-gpui-app/        # Desktop windows and runtime integration
+├── oxideterm-gpui-web/        # Browser workspace and transports
+├── oxideterm-gpui-shell/      # Shared workspace frame, tabs and pane layout
+├── oxideterm-gpui-terminal/   # Desktop terminal panes and session integration
+├── oxideterm-gpui-terminal-view/ # Shared canvas, input and standalone TerminalView
+├── oxideterm-terminal-emulator/  # Grid, escape-sequence parsing and snapshots
+├── oxideterm-terminal/        # Native sessions and transport I/O
 ├── oxideterm-ssh/             # SSH connections, NodeRouter, jump hosts
 ├── oxideterm-sftp/            # SFTP sessions and transfers
 ├── oxideterm-forwarding/      # Port forwarding runtime
@@ -382,7 +430,7 @@ crates/
 ├── oxideterm-ai/              # OxideSens: providers, MCP, RAG
 ├── oxideterm-cli/             # The oxideterm command
 ├── oxideterm-i18n/            # Locale catalogs for the 11 interface languages
-└── gpui-ce/                   # Patched copy of GPUI
+└── gpui-pre/                   # Patched copy of GPUI
 ```
 
 延伸閱讀（英文）：[開發指南](../../docs/development/README.md)、[crate 地圖](../../docs/development/crate-map.md)和[架構概覽](../../docs/user-guide/en/architecture.md)。
@@ -424,6 +472,12 @@ OxideTerm 以下列開放原始碼專案為基礎：
 - [Tokio](https://tokio.rs)：非同步執行環境
 - [Wasmtime](https://wasmtime.dev/)：執行 WASM 外掛
 - [tree-sitter](https://tree-sitter.github.io/)：編輯器的語法高亮
+
+---
+
+## 連結
+
+- [LINUX DO](https://linux.do/)
 
 ---
 

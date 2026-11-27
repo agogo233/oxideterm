@@ -54,6 +54,8 @@ pub fn ssh_config_from_saved_connection_with_auth(
         username: conn.username.clone(),
         auth,
         timeout_secs: conn.options.effective_connect_timeout_seconds(),
+        keep_alive_interval_secs: conn.options.effective_keep_alive_interval_seconds(),
+        keep_alive_count_max: conn.options.effective_keep_alive_count_max(),
         proxy_chain: (!proxy_chain.is_empty()).then_some(proxy_chain),
         upstream_proxy,
         proxy_command,
@@ -66,7 +68,7 @@ pub fn ssh_config_from_saved_connection_with_auth(
         agent_forwarding_socket: conn.options.agent_forwarding_socket.clone(),
         legacy_ssh_compatibility: conn.options.legacy_ssh_compatibility,
         ssh_channel_strategy: conn.options.ssh_channel_strategy,
-        ssh_algorithms: conn.options.ssh_algorithms.clone(),
+        ssh_algorithms: conn.options.effective_ssh_algorithms(),
         x11_forwarding: (!conn
             .options
             .ssh_channel_strategy
@@ -75,6 +77,7 @@ pub fn ssh_config_from_saved_connection_with_auth(
         .flatten(),
         strict_host_key_checking: true,
         post_connect_command: conn.post_connect_command().map(ToOwned::to_owned),
+        pre_connect_command: conn.options.pre_connect_command.clone(),
         ..SshConfig::default()
     })
 }
@@ -153,6 +156,8 @@ pub fn ssh_config_from_saved_connection_with_runtime_secrets(
         username: conn.username.clone(),
         auth,
         timeout_secs: conn.options.effective_connect_timeout_seconds(),
+        keep_alive_interval_secs: conn.options.effective_keep_alive_interval_seconds(),
+        keep_alive_count_max: conn.options.effective_keep_alive_count_max(),
         proxy_chain: (!proxy_chain.is_empty()).then_some(proxy_chain),
         upstream_proxy,
         proxy_command,
@@ -165,7 +170,7 @@ pub fn ssh_config_from_saved_connection_with_runtime_secrets(
         agent_forwarding_socket: conn.options.agent_forwarding_socket.clone(),
         legacy_ssh_compatibility: conn.options.legacy_ssh_compatibility,
         ssh_channel_strategy: conn.options.ssh_channel_strategy,
-        ssh_algorithms: conn.options.ssh_algorithms.clone(),
+        ssh_algorithms: conn.options.effective_ssh_algorithms(),
         x11_forwarding: (!conn
             .options
             .ssh_channel_strategy
@@ -174,6 +179,7 @@ pub fn ssh_config_from_saved_connection_with_runtime_secrets(
         .flatten(),
         strict_host_key_checking: true,
         post_connect_command: conn.post_connect_command().map(ToOwned::to_owned),
+        pre_connect_command: conn.options.pre_connect_command.clone(),
         ..SshConfig::default()
     })
 }
@@ -206,14 +212,18 @@ pub fn ssh_config_from_standalone_sftp_profile_with_runtime_secrets(
         upstream_proxy: runtime_secrets.upstream_proxy.take(),
         proxy_command: runtime_secrets.proxy_command.take(),
     };
-    ssh_config_from_standalone_sftp_endpoint_with_runtime_secrets(
+    let mut config = ssh_config_from_standalone_sftp_endpoint_with_runtime_secrets(
         store,
         settings,
         &profile.name,
         &primary,
         primary_secrets,
         auth_override,
-    )
+    )?;
+    // The gate belongs to the whole profile launch, not to either endpoint's
+    // transport, so it travels on the primary config only.
+    config.pre_connect_command = profile.pre_connect_command.clone();
+    Some(config)
 }
 
 /// Materializes one endpoint of a standalone SFTP profile without NodeRouter ownership.
@@ -549,38 +559,50 @@ pub fn ssh_config_for_saved_connection_hop(
     connection: &SavedConnection,
     hop_index: u32,
 ) -> Option<SshConfig> {
+    resolve_saved_connection_hop(store, settings, connection, hop_index).map(|(config, _)| config)
+}
+
+/// Returns the materialized hop and whether it is the destination of the resolved route.
+pub fn resolve_saved_connection_hop(
+    store: &ConnectionStore,
+    settings: &PersistedSettings,
+    connection: &SavedConnection,
+    hop_index: u32,
+) -> Option<(SshConfig, bool)> {
     let hop_index = hop_index as usize;
-    if let Some(hop) = connection.proxy_chain.get(hop_index) {
-        return Some(SshConfig {
-            totp: store.totp_binding(hop.totp_credential_id.as_deref()),
-            host: hop.host.clone(),
-            port: hop.port,
-            username: hop.username.clone(),
-            auth: auth_method_from_saved_auth(store, &hop.auth)?,
-            timeout_secs: connection.options.effective_connect_timeout_seconds(),
-            proxy_chain: None,
-            upstream_proxy: upstream_proxy_config_from_saved_policy(
-                store,
-                settings,
-                &connection.upstream_proxy,
-            )
-            .ok()?,
-            agent_forwarding: hop.agent_forwarding,
-            identity_agent: hop.identity_agent.clone(),
-            agent_forwarding_socket: hop.agent_forwarding_socket.clone(),
-            strict_host_key_checking: true,
-            ..SshConfig::default()
-        });
+    let mut target = ssh_config_from_saved_connection(store, settings, connection)?;
+    let hops = target.proxy_chain.take().unwrap_or_default();
+    if hop_index == hops.len() {
+        return Some((target, true));
     }
-
-    if hop_index == connection.proxy_chain.len() {
-        let mut target = ssh_config_from_saved_connection(store, settings, connection)?;
-        // Each node in a materialized chain connects through its parent, so the
-        // per-node config must not recursively apply the persisted proxy chain.
-        target.proxy_chain = None;
-        return Some(target);
+    if let Some(hop) = hops.into_iter().nth(hop_index) {
+        return Some((
+            SshConfig {
+                totp: hop.totp,
+                host: hop.host,
+                port: hop.port,
+                username: hop.username,
+                auth: hop.auth,
+                timeout_secs: connection.options.effective_connect_timeout_seconds(),
+                keep_alive_interval_secs: connection
+                    .options
+                    .effective_keep_alive_interval_seconds(),
+                keep_alive_count_max: connection.options.effective_keep_alive_count_max(),
+                proxy_chain: None,
+                upstream_proxy: target.upstream_proxy.clone(),
+                agent_forwarding: hop.agent_forwarding,
+                identity_agent: hop.identity_agent,
+                agent_forwarding_socket: hop.agent_forwarding_socket,
+                legacy_ssh_compatibility: hop.legacy_ssh_compatibility,
+                ssh_algorithms: hop.ssh_algorithms,
+                strict_host_key_checking: hop.strict_host_key_checking,
+                trust_host_key: hop.trust_host_key,
+                expected_host_key_fingerprint: hop.expected_host_key_fingerprint,
+                ..SshConfig::default()
+            },
+            false,
+        ));
     }
-
     None
 }
 

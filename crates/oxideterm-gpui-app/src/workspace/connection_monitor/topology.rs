@@ -157,7 +157,7 @@ impl WorkspaceApp {
             } else {
                 CursorStyle::OpenHand
             })
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _window, cx| {
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _window, cx| {
                 let host_tools = this.host_tools.clone();
                 host_tools.update(cx, |host_tools, cx| {
                     host_tools.zoom_topology_graph(event, cx);
@@ -387,6 +387,7 @@ impl WorkspaceApp {
             Vec::new()
         };
 
+        let has_background = self.background_surface_active("topology");
         // Mirrors TopologyViewEnhanced NodeCard: fixed 140x50 glass panel with centered
         // status dot, semibold 11px name, and 9px mono host line.
         div()
@@ -402,7 +403,15 @@ impl WorkspaceApp {
             } else {
                 rgba((theme.border << 8) | TOPOLOGY_PANEL_BORDER_ALPHA_50)
             })
-            .bg(rgba((theme.bg_panel << 8) | TOPOLOGY_PANEL_BG_ALPHA_20))
+            .bg(if has_background {
+                oxideterm_gpui_ui::color_for_background(
+                    theme.bg_card,
+                    true,
+                    oxideterm_gpui_ui::theme_glass_card_background_alpha(&self.tokens),
+                )
+            } else {
+                rgba((theme.bg_panel << 8) | TOPOLOGY_PANEL_BG_ALPHA_20)
+            })
             .shadow(connected_shadow)
             .cursor_pointer()
             .hover(|style| {
@@ -512,10 +521,11 @@ impl WorkspaceApp {
             false,
             {
                 let node_id = node_id.clone();
-                move |this, _event, _window, _cx| {
+                move |this, _event, _window, cx| {
                     if let Some(node_id) = node_id.clone() {
                         this.active_ssh_node_id = Some(node_id);
-                        this.active_sidebar_section = SidebarSection::Sessions;
+                        this.close_session_manager_sidebar_search(cx);
+                        this.rails.section = SidebarSection::Sessions;
                     }
                 }
             },
@@ -592,7 +602,7 @@ impl WorkspaceApp {
                 .bg(rgba((theme.bg << 8) | 0x80))
                 .child(
                     div()
-                        .max_w(px(TOPOLOGY_MENU_WIDTH - 24.0))
+                        .max_w(px(280.0))
                         .truncate()
                         .text_size(px(12.0))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -704,129 +714,5 @@ impl WorkspaceApp {
             cx,
         )
         .into_any_element()
-    }
-}
-
-impl HostToolsEntity {
-    pub(super) fn topology_transform(&self) -> TopologyTransform {
-        self.topology_transform
-    }
-
-    pub(super) fn topology_dragging(&self) -> bool {
-        self.topology_drag.is_some()
-    }
-
-    pub(super) fn topology_menu(&self) -> Option<TopologyNodeMenuState> {
-        self.topology_menu.clone()
-    }
-
-    pub(in crate::workspace) fn dismiss_topology_menu(&mut self, cx: &mut Context<Self>) -> bool {
-        // The menu contains only node display metadata and remains local to the
-        // Host Tools Entity across main-tab and detached-window renderers.
-        let changed = self.topology_menu.take().is_some();
-        if changed {
-            cx.notify();
-        }
-        changed
-    }
-
-    fn zoom_topology_graph(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) -> bool {
-        let delta = event.delta.pixel_delta(px(16.0));
-        let vertical = f32::from(delta.y);
-        if vertical == 0.0 {
-            return false;
-        }
-
-        let old = self.topology_transform;
-        let wheel_factor = (1.0 - vertical * 0.001).clamp(0.85, 1.15);
-        let next_k = (old.k * wheel_factor).clamp(TOPOLOGY_ZOOM_MIN, TOPOLOGY_ZOOM_MAX);
-        if (next_k - old.k).abs() < f32::EPSILON {
-            return false;
-        }
-
-        let cursor_x = f32::from(event.position.x);
-        let cursor_y = f32::from(event.position.y);
-        let graph_x = (cursor_x - old.x) / old.k;
-        let graph_y = (cursor_y - old.y) / old.k;
-        self.topology_transform = TopologyTransform {
-            x: cursor_x - graph_x * next_k,
-            y: cursor_y - graph_y * next_k,
-            k: next_k,
-        };
-        cx.notify();
-        true
-    }
-
-    fn begin_topology_drag(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
-        self.topology_drag = Some(TopologyDragState {
-            last_x: f32::from(event.position.x),
-            last_y: f32::from(event.position.y),
-        });
-        cx.notify();
-    }
-
-    fn pan_topology_graph(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) -> bool {
-        let Some(drag) = self.topology_drag else {
-            return false;
-        };
-        if !event.dragging() {
-            return false;
-        }
-
-        let x = f32::from(event.position.x);
-        let y = f32::from(event.position.y);
-        let dx = x - drag.last_x;
-        let dy = y - drag.last_y;
-        if dx == 0.0 && dy == 0.0 {
-            return false;
-        }
-        self.topology_transform.x += dx;
-        self.topology_transform.y += dy;
-        self.topology_drag = Some(TopologyDragState {
-            last_x: x,
-            last_y: y,
-        });
-        cx.notify();
-        true
-    }
-
-    fn end_topology_drag(&mut self, cx: &mut Context<Self>) -> bool {
-        let changed = self.topology_drag.take().is_some();
-        if changed {
-            cx.notify();
-        }
-        changed
-    }
-
-    fn open_topology_node_menu(
-        &mut self,
-        node_id: Option<NodeId>,
-        node: &TopologyLayoutNode,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        let transform = self.topology_transform;
-        let window_bounds = window.inner_window_bounds().get_bounds();
-        let max_x = (f32::from(window_bounds.size.width) - TOPOLOGY_MENU_WIDTH).max(0.0);
-        let max_y = (f32::from(window_bounds.size.height) - TOPOLOGY_MENU_MAX_HEIGHT).max(0.0);
-        let x = (topology_transform_x(node.x, transform)
-            + TOPOLOGY_NODE_WIDTH * transform.k / 2.0
-            + 8.0)
-            .min(max_x)
-            .max(0.0);
-        let y = (topology_transform_y(node.y, transform)
-            - TOPOLOGY_NODE_HEIGHT * transform.k / 2.0)
-            .min(max_y)
-            .max(0.0);
-
-        self.topology_menu = Some(TopologyNodeMenuState {
-            node_id,
-            name: node.name.clone(),
-            host: node.host.clone(),
-            view_status: node.view_status,
-            x,
-            y,
-        });
-        cx.notify();
     }
 }

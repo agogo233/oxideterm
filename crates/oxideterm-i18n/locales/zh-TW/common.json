@@ -95,7 +95,6 @@
   "layout": {
     "empty": {
       "title": "OxideTerm",
-      "subtitle": "連線、終端與遠端維運，一處完成",
       "new_connection": "新增連線",
       "new_connection_hint": "建立並儲存新的遠端連線",
       "new_local_terminal": "本機終端",
@@ -1344,9 +1343,28 @@
     "knowledge_base": "知識庫與記憶",
     "knowledge_base_desc": "索引 Markdown 或文字集合，用於語意搜尋、嵌入向量與 OxideSens 上下文。",
     "external_import": "外部連線匯入",
-    "external_import_desc": "從 SSH 設定和支援的第三方終端管理器匯入主機，並提供預覽與衝突處理。"
+    "external_import_desc": "從 SSH 設定和支援的第三方終端管理器匯入主機，並提供預覽與衝突處理。",
+    "step_overview": "產品介紹",
+    "step_disclaimer": "使用須知",
+    "badge_open_source": "免費開源 · GPL-3.0",
+    "badge_pure_rust": "純 Rust 原生開發",
+    "badge_no_webview": "無 WebView · GPUI 算繪",
+    "overview_intro": "基於純 Rust 與 GPUI 打造的免費開源原生工作台，無 Electron 與 WebView 負擔。在單一視窗內統一管理遠端終端、檔案傳輸、通道、主機監控與 AI 助手。",
+    "cat_connections": "連線與多協定",
+    "cat_files_dev": "檔案與遠端開發",
+    "cat_ops_ai": "主機維運與 AI",
+    "cat_security_ext": "安全、同步與原生擴充"
+  },
+  "connection": {
+    "pre_connect": {
+      "too_long": "連線前命令過長（最多 {limit} 位元組）",
+      "spawn_failed": "無法啟動連線前命令",
+      "timeout": "連線前命令在 {seconds} 秒後逾時",
+      "exit_code": "連線前命令失敗，結束碼 {code}"
+    }
   },
   "zen_mode": {
+    "exit": "退出禪模式",
     "hint": "禪模式 — 按 {{shortcut}} 退出",
     "hint_unbound": "禪模式 — 可在命令面板中退出"
   },
@@ -1357,12 +1375,15 @@
     "workspace": "工作區",
     "merge_into_horizontal": "併入「{{title}}」（左右分割）",
     "merge_into_vertical": "併入「{{title}}」（上下分割）",
+    "merge_side_by_side_into": "左右分割併入",
+    "merge_stacked_into": "上下分割併入",
     "move_pane_to_tab": "移至新分頁",
     "move_pane_to_window": "移至新視窗",
     "offline": "離線",
     "cancel_reconnect": "取消重新連線",
     "reconnect": "重新連線",
     "rename_tab": "重新命名分頁",
+    "edit_connection": "編輯連線",
     "rename_tab_description": "輸入名稱以識別此終端分頁。",
     "rename_tab_placeholder": "分頁名稱",
     "rename_tab_action": "重新命名",
@@ -1373,6 +1394,7 @@
     "copy_title": "複製標題",
     "detach_to_window": "移到新視窗",
     "return_to_main_window": "移回主視窗",
+    "switch_to_sidebar": "在側邊欄中顯示",
     "split_into_active_horizontal": "併入目前分頁（左右分割）",
     "split_into_active_vertical": "併入目前分頁（上下分割）",
     "detached_tab_closed": "此分頁已關閉。",

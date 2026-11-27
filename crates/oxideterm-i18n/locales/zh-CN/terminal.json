@@ -191,14 +191,10 @@
     "typeLocal": "本地",
     "typeSsh": "SSH",
     "paste": {
-      "edit": "编辑",
       "edit_title": "粘贴前编辑",
       "strip_fence": "移除代码块标记",
       "undo": "撤销",
       "redo": "重做",
-      "title": "检测到多行内容 ({{count}} 行)",
-      "more_lines": "... 还有 {{count}} 行",
-      "confirm": "确认",
       "cancel": "取消",
       "paste": "粘贴"
     },
@@ -217,6 +213,7 @@
       "copy": "复制",
       "copy_title": "复制命令输出",
       "copy_command": "复制命令",
+      "open_link": "打开链接",
       "send_to_ai": "发送到 OxideSens",
       "fill_command_bar": "填入命令栏",
       "insert_selection_into_command": "在此插入选区",

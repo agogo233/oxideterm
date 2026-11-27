@@ -57,7 +57,16 @@ fn terminal_image_data_from_decoded(
 impl GraphicsIngress {
     /// Incomplete escapes and chunked uploads belong to the preceding shell.
     pub fn reset_stream(&mut self) {
-        self.options.kitty_file_transmission.revoke();
+        self.options.kitty_file_transmission.reset_session();
+        self.clear_pending_stream();
+    }
+
+    pub fn end_stream(&mut self) {
+        self.options.kitty_file_transmission.close_session();
+        self.clear_pending_stream();
+    }
+
+    fn clear_pending_stream(&mut self) {
         self.state = ParserState::Ground;
         self.utf8_remaining = 0;
         self.kitty_chunks.clear();
@@ -151,6 +160,40 @@ impl GraphicsIngress {
         self.advance_ordered_inner(bytes, &mut emit, &mut cursor);
     }
 
+    /// Advance the ingress state for a verbatim text chunk without touching the grid.
+    /// On success the caller must apply queued grid changes before and after parsing it.
+    pub fn try_advance_plain_bytes(&mut self, bytes: &[u8]) -> bool {
+        if !self.options.enabled
+            || self.sync_buffer.is_some()
+            || bytes.is_empty()
+            || !matches!(self.state, ParserState::Ground)
+        {
+            return false;
+        }
+
+        // Leave possible OSC/DCS/APC prefixes and split escapes to the ordered parser.
+        if memchr::memchr2(0x1b, 0x90, bytes).is_some()
+            && (bytes.last() == Some(&0x1b)
+                || memchr::memmem::find(bytes, b"\x1b]").is_some()
+                || memchr::memchr3_iter(b'P', b'?', 0x90, bytes).any(|index| {
+                    match bytes[index] {
+                        b'P' => index > 0 && bytes[index - 1] == 0x1b,
+                        0x90 => utf8_tail_pending(&bytes[..index], self.utf8_remaining) == 0,
+                        _ => index >= 2 && bytes[index - 2..].starts_with(SYNC_BEGIN),
+                    }
+                })
+                || memchr::memmem::find(bytes, b"\x1b_").is_some()
+                || (2..SYNC_BEGIN.len()).any(|len| {
+                    bytes.len() >= len && SYNC_BEGIN.starts_with(&bytes[bytes.len() - len..])
+                }))
+        {
+            return false;
+        }
+
+        self.utf8_remaining = utf8_tail_pending(bytes, self.utf8_remaining);
+        true
+    }
+
     fn advance_ordered_inner<'a>(
         &mut self,
         bytes: &'a [u8],
@@ -165,40 +208,18 @@ impl GraphicsIngress {
 
         if self
             .sync_deadline
-            .is_some_and(|deadline| deadline <= std::time::Instant::now())
+            .is_some_and(|deadline| deadline <= web_time::Instant::now())
         {
             self.commit_synchronized(&mut emit, &mut cursor);
         }
 
-        if self.sync_buffer.is_none()
-            && !bytes.is_empty()
-            && matches!(self.state, ParserState::Ground)
-        {
-            // SIMD substring searches let ordinary CSI output stay borrowed. Leave
-            // possible OSC/DCS/APC prefixes and split escapes to the state machine.
-            if memchr::memchr2(0x1b, 0x90, bytes).is_none()
-                || (bytes.last() != Some(&0x1b)
-                    && memchr::memmem::find(bytes, b"\x1b]").is_none()
-                    && !memchr::memchr3_iter(b'P', b'?', 0x90, bytes).any(|index| {
-                        match bytes[index] {
-                            b'P' => index > 0 && bytes[index - 1] == 0x1b,
-                            0x90 => utf8_tail_pending(&bytes[..index], self.utf8_remaining) == 0,
-                            _ => index >= 2 && bytes[index - 2..].starts_with(SYNC_BEGIN),
-                        }
-                    })
-                    && memchr::memmem::find(bytes, b"\x1b_").is_none()
-                    && !(2..SYNC_BEGIN.len()).any(|len| {
-                        bytes.len() >= len && SYNC_BEGIN.starts_with(&bytes[bytes.len() - len..])
-                    }))
-            {
-                self.utf8_remaining = utf8_tail_pending(bytes, self.utf8_remaining);
-                emit(TerminalGraphicsSegment::Terminal(bytes.into()));
-                if self.grid_events.is_some() {
-                    let _ = cursor();
-                }
-                self.emit_grid_changes(&mut emit);
-                return;
+        if self.try_advance_plain_bytes(bytes) {
+            emit(TerminalGraphicsSegment::Terminal(bytes.into()));
+            if self.grid_events.is_some() {
+                let _ = cursor();
             }
+            self.emit_grid_changes(&mut emit);
+            return;
         }
 
         let mut terminal_bytes = Vec::with_capacity(bytes.len());
@@ -211,7 +232,7 @@ impl GraphicsIngress {
                 if buffer.ends_with(SYNC_BEGIN) {
                     let len = buffer.len() - SYNC_BEGIN.len();
                     buffer.truncate(len);
-                    self.sync_deadline = Some(std::time::Instant::now() + SYNC_TIMEOUT);
+                    self.sync_deadline = Some(web_time::Instant::now() + SYNC_TIMEOUT);
                 } else if buffer.ends_with(SYNC_END) {
                     let len = buffer.len() - SYNC_END.len();
                     buffer.truncate(len);
@@ -316,7 +337,11 @@ impl GraphicsIngress {
         self.emit_grid_changes(&mut emit);
     }
 
-    pub fn sync_deadline(&self) -> Option<std::time::Instant> {
+    pub fn options(&self) -> &GraphicsOptions {
+        &self.options
+    }
+
+    pub fn sync_deadline(&self) -> Option<web_time::Instant> {
         self.sync_deadline
     }
 
@@ -514,7 +539,7 @@ impl GraphicsIngress {
                 data.push(byte);
                 if data == SYNC_BEGIN {
                     self.sync_buffer = Some(Zeroizing::new(Vec::new()));
-                    self.sync_deadline = Some(std::time::Instant::now() + SYNC_TIMEOUT);
+                    self.sync_deadline = Some(web_time::Instant::now() + SYNC_TIMEOUT);
                 } else if SYNC_BEGIN.starts_with(&data) {
                     self.state = ParserState::SyncStart(data);
                 } else {

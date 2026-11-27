@@ -537,7 +537,12 @@ impl WorkspaceApp {
                 .into_iter()
                 .find(|credential| credential.id == matched.credential_id);
             let kind = credential
-                .map(|credential| self.settings_privilege_prompt_type_label(credential.prompt_type))
+                .map(|credential| {
+                    oxideterm_gpui_settings_view::credentials_page::settings_privilege_prompt_type_label(
+                        &self.i18n,
+                        credential.prompt_type,
+                    )
+                })
                 .unwrap_or_default();
             rows = rows.child(
                 oxideterm_gpui_ui::select::select_option(
@@ -903,8 +908,14 @@ impl WorkspaceApp {
             .panel
             .available_height
             .clone();
+        let sender_available_height = self
+            .terminal_command_sender
+            .read(cx)
+            .available_height
+            .clone();
         div()
             .size_full()
+            .relative()
             .flex()
             .flex_col()
             .child(
@@ -926,22 +937,54 @@ impl WorkspaceApp {
                     .terminal
                     .command_bar
                     .quick_bar_enabled,
-                |surface| surface.child(self.render_terminal_quick_bar(window, cx)),
+                |surface| {
+                    surface.child(oxideterm_gpui_ui::motion::slide_fade_in_y(
+                        &self.tokens,
+                        "terminal-quick-bar-enter",
+                        div()
+                            .flex_none()
+                            .child(self.render_terminal_quick_bar(window, cx)),
+                        6.0,
+                        oxideterm_gpui_ui::motion::MotionDuration::Micro,
+                    ))
+                },
             )
-            .child(self.render_terminal_command_bar(window, cx))
+            .child(oxideterm_gpui_ui::motion::slide_fade_in_y(
+                &self.tokens,
+                "terminal-command-bar-enter",
+                div()
+                    .flex_none()
+                    .child(self.render_terminal_command_bar(window, cx)),
+                8.0,
+                oxideterm_gpui_ui::motion::MotionDuration::Micro,
+            ))
             .child(self.render_terminal_quick_commands_panel(cx))
             // The toolbar is the sender header. Hidden, compact, and expanded
             // layouts all retain the same document and running jobs below it.
             .child(self.render_terminal_command_sender_panel(window, cx))
+            // Measure the parent budget even when fixed-height children overflow it.
+            .child(div().absolute().inset_0())
             .on_children_prepainted(move |bounds, window, _| {
-                // Only the terminal and dock share this budget; all other rows have already
-                // consumed their actual layout heights, including an optional quick bar.
-                if bounds.len() >= 4 {
-                    let available =
-                        f32::from(bounds[0].size.height + bounds[bounds.len() - 2].size.height);
-                    if (panel_available_height.get() - available).abs() > 0.5 {
-                        panel_available_height.set(available);
-                        window.refresh();
+                if bounds.len() >= 5 {
+                    let surface_height = f32::from(bounds.last().unwrap().size.height);
+                    let rows = &bounds[1..bounds.len() - 1];
+                    let fixed_height: f32 = rows.iter().map(|row| f32::from(row.size.height)).sum();
+                    for (budget, own_height) in [
+                        (
+                            &panel_available_height,
+                            bounds[bounds.len() - 3].size.height,
+                        ),
+                        (
+                            &sender_available_height,
+                            bounds[bounds.len() - 2].size.height,
+                        ),
+                    ] {
+                        let available =
+                            (surface_height - fixed_height + f32::from(own_height)).max(0.0);
+                        if (budget.get() - available).abs() > 0.5 {
+                            budget.set(available);
+                            window.refresh();
+                        }
                     }
                 }
             })

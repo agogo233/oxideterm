@@ -43,13 +43,12 @@ impl WorkspaceApp {
             settings_store.path(),
             settings_store.settings().onboarding_completed,
         )?;
-        let audit = audit::AuditState::new(settings_store.path().with_file_name("audit.sqlite3"));
+        let audit_state =
+            oxideterm_gpui_audit::AuditState::new(oxideterm_audit::AuditService::start(
+                settings_store.path().with_file_name("audit.sqlite3"),
+            ));
         let settings = settings_store.settings().clone();
         let i18n = I18n::new(locale_from_settings(settings.general.language));
-        // Shell history is already the user's persistence boundary; OxideTerm keeps only a
-        // process-owned index and never copies the document into credential storage.
-        let local_terminal_command_history =
-            SharedTerminalCommandHistory::from_commands(load_local_shell_history_commands());
         let (terminal_history_store, history_updates) = TerminalHistoryStore::new(
             settings_store
                 .path()
@@ -110,20 +109,21 @@ impl WorkspaceApp {
             .iter()
             .map(std::path::PathBuf::from)
             .collect();
-        let skill_registry =
-            oxideterm_skills::SkillRegistry::discover(&oxideterm_skills::SkillDiscoveryOptions {
+        let skill_registry = oxideterm_gpui_ai::state::skills::AiSkillCatalog::discover(
+            oxideterm_skills::SkillDiscoveryOptions {
                 workspace_root: skill_workspace_root.clone(),
                 settings_path: Some(settings_store.path().to_path_buf()),
                 plugin_roots,
                 disabled_paths,
-            });
-        let skill_registry = std::sync::Arc::new(parking_lot::RwLock::new(skill_registry));
+            },
+        );
         let local_shells = scan_shells();
         let system_dark = matches!(
             window.appearance(),
             gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
         );
         let tokens = tokens_from_settings(&settings, system_dark);
+        let audit = Self::mount_audit(audit_state, tokens, &i18n, cx);
         let initial_viewport_width = current_window_size(window).0;
         let initial_sidebar_width = sidebar::clamp_responsive_sidebar_width(
             settings.sidebar_ui.width as f32,
@@ -151,9 +151,12 @@ impl WorkspaceApp {
             let input_caret = input_caret.clone();
             move |_cx| ime::WorkspaceInputEntity::new(input_caret)
         });
-        let workspace_input_observation = cx.observe(&workspace_input, |_, _, cx| {
-            // The input Entity only notifies when its window-scoped caret phase changes.
-            cx.notify();
+        let workspace_input_observation = cx.observe(&workspace_input, |workspace, _, cx| {
+            if let Some(target) = workspace.active_ime_target(cx) {
+                workspace.notify_ime_target(target, cx);
+            } else {
+                cx.notify();
+            }
         });
         let detected_graphics = detect_graphics(window);
         let render_profile_override = render_profile_from_env();
@@ -165,9 +168,7 @@ impl WorkspaceApp {
         // the GPUI shared backdrop layer tied to the same render-policy switch.
         set_tauri_backdrop_blur_allowed(render_policy.allow_background_blur);
         let ssh_registry = SshConnectionRegistry::new(ConnectionPoolConfig {
-            idle_timeout: Some(Duration::from_secs(
-                settings.connection_pool.idle_timeout_secs as u64,
-            )),
+            idle_timeout: settings.connection_pool.idle_timeout(),
             ..ConnectionPoolConfig::default()
         });
         let forwarding_runtime = Arc::new(
@@ -216,55 +217,78 @@ impl WorkspaceApp {
             forwarding_runtime.clone(),
             i18n.t("ssh.form.single_channel_forwarding_unavailable"),
         );
-        let connection_flow = cx.new(ConnectionFlowEntity::new);
+        let connections = oxideterm_gpui_connections::views::ConnectionsViews::new(
+            Self::connections_view_bindings(cx.weak_entity()),
+            oxideterm_gpui_connections::views::ConnectionsEnvironment {
+                tokens,
+                i18n: i18n.clone(),
+            },
+            forwarding_runtime.handle().clone(),
+            cx,
+        );
+        let connection_flow = connections.flow.clone();
         let settings_path = settings_store.path().to_path_buf();
         let connections_path = connection_store.path().to_path_buf();
+        let appearance_edit_dark = settings
+            .appearance
+            .active_scheme(system_dark)
+            .map(oxideterm_settings::AppearanceScheme::is_dark);
         let settings_workspace = cx.new(move |cx| {
             let mut settings = settings::SettingsWorkspaceEntity::new(cx);
+            settings.appearance_edit_dark = appearance_edit_dark;
+            settings.terminal_triggers =
+                settings::TerminalTriggersSettingsState::load(&settings_path);
             settings.start_external_store_watch(settings_path, connections_path, cx);
             settings
         });
-        let settings_workspace_observation =
-            cx.observe(&settings_workspace, |_workspace, _settings, cx| {
-                // Entity-owned settings workers repaint mounted settings surfaces.
-                cx.notify();
-            });
+        let (navigation_frame, finish_navigation) = Self::navigation_editor_bindings(cx);
+        let (portable_frame, finish_portable) = Self::portable_password_bindings(cx);
+        let (theme_picker_frame, apply_theme) = Self::theme_picker_bindings(cx);
+        let settings_views = oxideterm_gpui_settings_view::views::SettingsViews::new(
+            &settings_workspace,
+            oxideterm_gpui_settings_view::views::SettingsViewBindings {
+                ai_providers: Self::ai_provider_settings_bindings(cx),
+                ai_mcp: Self::ai_mcp_settings_bindings(cx),
+                acp_probe_status: Rc::new({
+                    let owner = cx.weak_entity();
+                    move |id, cx| {
+                        owner.upgrade().is_some_and(|app| {
+                            app.read(cx)
+                                .ai
+                                .state
+                                .read(cx)
+                                .acp_agent_probe_is_pending(id)
+                        })
+                    }
+                }),
+                surface: Self::settings_surface_bindings(cx),
+                theme_editor: Self::theme_editor_bindings(cx),
+                command_specs: Self::command_specs_bindings(cx),
+                navigation_frame,
+                finish_navigation,
+                portable_frame,
+                portable_controls: oxideterm_gpui_settings_view::surface::settings_controls_source(
+                    cx.entity().downgrade(),
+                ),
+                finish_portable,
+                theme_picker_frame,
+                apply_theme,
+            },
+            cx,
+        );
+        let onboarding_view = onboarding::create_onboarding_view(
+            &settings_workspace,
+            &settings_views.theme_picker,
+            cx,
+        );
+        cx.subscribe(&settings_views.ai_confirm, |workspace, _, intent, cx| {
+            workspace.apply_ai_settings_confirmation(intent, cx);
+        })
+        .detach();
         let settings_workspace_subscription = cx.subscribe(
             &settings_workspace,
             |workspace, settings, event: &settings::SettingsWorkspaceEvent, cx| {
                 workspace.handle_settings_workspace_event(settings, event, cx);
-            },
-        );
-        let terminal_triggers =
-            settings::TerminalTriggersSettingsState::load(settings_store.path());
-        let file_manager = cx.new(|cx| FileManagerState::load(settings_store.path(), cx));
-        let file_manager_observation =
-            cx.observe(&file_manager, |_workspace, _file_manager, cx| {
-                // Entity-owned local file operations repaint every mounted file-manager surface.
-                cx.notify();
-            });
-        let file_manager_subscription = cx.subscribe(
-            &file_manager,
-            |workspace, _file_manager, event: &FileManagerWorkspaceEvent, cx| {
-                match event {
-                    FileManagerWorkspaceEvent::Error(error) => workspace.push_file_manager_toast(
-                        workspace.i18n.t("fileManager.error"),
-                        Some(error.clone()),
-                        TerminalNoticeVariant::Error,
-                        cx,
-                    ),
-                    FileManagerWorkspaceEvent::OperationSucceeded => workspace
-                        .push_file_manager_toast(
-                            workspace.i18n.t("fileManager.operationSuccess"),
-                            None,
-                            TerminalNoticeVariant::Success,
-                            cx,
-                        ),
-                    FileManagerWorkspaceEvent::OpenEntry(entry) => {
-                        workspace.open_file_manager_entry(entry.clone(), cx);
-                    }
-                }
-                cx.notify();
             },
         );
         let ssh_worker_tx = connection_flow.read(cx).ssh_worker_sender();
@@ -318,18 +342,14 @@ impl WorkspaceApp {
             &forwarding,
             |workspace, _forwarding, event: &forwards::ForwardingWorkspaceEvent, cx| {
                 workspace.handle_forwarding_workspace_event(*event, cx);
+                if matches!(event, forwards::ForwardingWorkspaceEvent::DeliveryReady) {
+                    workspace.sync_session_retention(cx);
+                }
             },
         );
-        let forwarding_observation = cx.observe(&forwarding, |_workspace, _forwarding, cx| {
-            // Entity-owned delivery and sampling state repaint every mounted
-            // forwarding surface without mirroring fields back to the root.
-            cx.notify();
-        });
         let sftp_view = cx.new(sftp::SftpWorkspaceEntity::new);
-        let sftp_observation = cx.observe(&sftp_view, |_workspace, _sftp, cx| {
-            // Entity-owned SFTP state repaints every mounted SFTP surface.
-            cx.notify();
-        });
+        let sftp_bookmarks = cx
+            .new(|_| oxideterm_gpui_sftp::SftpBookmarks::new(settings_store.path().to_path_buf()));
         let sftp_subscription = cx.subscribe(
             &sftp_view,
             |workspace, _, event: &sftp::SftpWorkspaceEvent, cx| {
@@ -350,11 +370,6 @@ impl WorkspaceApp {
                 workspace.handle_workspace_terminal_event(event, cx);
             },
         );
-        let connection_flow_observation =
-            cx.observe(&connection_flow, |_workspace, _connection_flow, cx| {
-                // Connection-flow lifecycle changes repaint mounted dialogs without root mirrors.
-                cx.notify();
-            });
         let connection_flow_subscription = cx.subscribe(
             &connection_flow,
             move |workspace, _connection_flow, event: &ConnectionFlowEvent, cx| {
@@ -362,15 +377,20 @@ impl WorkspaceApp {
                     ConnectionFlowEvent::ConnectionFormClosed => {
                         // Apply runtime cleanup after the Entity has already cleared ownership.
                         workspace.cleanup_cancelled_proxy_connect_runs(cx);
+                        workspace.sync_session_retention(cx);
                         if workspace.active_pane(cx).is_some() {
                             workspace.needs_active_pane_focus = true;
                         }
+                        cx.notify();
                     }
                     ConnectionFlowEvent::WorkerResultsReady => {
                         workspace.enqueue_connection_flow_window_effect(cx);
                     }
+                    ConnectionFlowEvent::ModalBoundaryChanged => {
+                        // Window shortcuts and connection cards follow modal presence, not prompt edits.
+                        cx.notify();
+                    }
                 }
-                cx.notify();
             },
         );
         let (profiler_update_tx, profiler_update_rx) = tokio::sync::mpsc::channel(1);
@@ -390,12 +410,14 @@ impl WorkspaceApp {
             host_tools.set_messages(host_tools_messages);
             host_tools
         });
-        let session_manager = cx.new(SessionManagerState::new);
-        let session_manager_observation =
-            cx.observe(&session_manager, |_workspace, _session_manager, cx| {
-                // Entity-owned manager state repaints every mounted manager surface.
-                cx.notify();
-            });
+        let host_tool_dialogs = Self::mount_host_tool_dialogs(
+            host_tools.clone(),
+            tokens,
+            i18n.clone(),
+            settings_mono_font_family(&settings),
+            cx,
+        );
+        let session_manager = connections.session_manager.clone();
         let session_manager_subscription = cx.subscribe(
             &session_manager,
             |workspace, _session_manager, event: &SessionManagerWorkspaceEvent, cx| {
@@ -407,10 +429,9 @@ impl WorkspaceApp {
         let graphics = cx.new(|cx| {
             GraphicsWorkspaceEntity::new(graphics_backend, forwarding_runtime.clone(), cx)
         });
-        let graphics_observation = cx.observe(&graphics, |_workspace, _graphics, cx| {
-            // Entity-owned session and frame delivery repaints mounted graphics surfaces.
-            cx.notify();
-        });
+        let graphics_owner = cx.weak_entity();
+        let graphics_surface =
+            cx.new(|cx| graphics::GraphicsSurfaceView::new(graphics.clone(), graphics_owner, cx));
         let graphics_subscription = cx.subscribe(
             &graphics,
             |workspace, _graphics, event: &graphics::GraphicsWorkspaceEvent, cx| match event {
@@ -454,10 +475,8 @@ impl WorkspaceApp {
         )?;
         let cloud_sync =
             cx.new(|cx| cloud_sync::CloudSyncWorkspaceEntity::new(cloud_sync_store, cx));
-        let cloud_sync_observation = cx.observe(&cloud_sync, |_workspace, _cloud_sync, cx| {
-            // Entity-owned delivery and timers repaint every mounted Cloud Sync surface.
-            cx.notify();
-        });
+        let cloud_sync_panel = Self::mount_cloud_sync_panel(&cloud_sync, cx);
+        let cloud_sync_confirm = Self::mount_cloud_sync_confirm(&cloud_sync, cx);
         let cloud_sync_subscription = cx.subscribe(
             &cloud_sync,
             |workspace, _cloud_sync, event: &cloud_sync::CloudSyncWorkspaceEvent, cx| {
@@ -480,46 +499,82 @@ impl WorkspaceApp {
             // A pre-gallery GPUI setting may still point directly at a user file.
             background_images.insert(0, active_path.clone());
         }
-        // Purge any full-resolution decode the pre-downscale background renderer
-        // may have pinned in the GPUI asset system during an earlier version's
-        // process. Harmless and idempotent when nothing is cached.
-        if let Some(background_image) = settings.terminal.background_image.as_deref() {
-            cx.remove_asset::<gpui::ImgResourceLoader>(&gpui::Resource::from(
-                std::path::PathBuf::from(background_image),
-            ));
-        }
         settings_workspace.update(cx, |settings, _cx| {
             settings.initialize_background_gallery(background_images);
         });
-        let app_lock = app_lock::AppLockState::load(oxideterm_app_lock::AppLockStore::new());
+        let app_lock = app_lock::AppLockState::load(
+            oxideterm_app_lock::AppLockStore::new(),
+            settings_store.path(),
+        );
         let ai_key_store = oxideterm_ai::AiProviderKeyStore::new();
         let ai_entity = cx.new(|cx| {
-            let mut entity = ai_state::AiWorkspaceEntity::new_with_agent_fs(
-                forwarding_runtime.clone(),
-                ai_key_store,
-                ai_agent_fs,
-                cx,
-            );
-            entity.configure_chat_surface(
-                initial_context_sidebar_width,
-                Some(current_window_size(window)),
-            );
+            let mut entity =
+                ai_state::AiWorkspaceEntity::new(forwarding_runtime.clone(), ai_key_store, cx);
+            entity.replace_overlay_window_size(current_window_size(window));
             entity
+        });
+        let knowledge_page = ai_entity.read(cx).knowledge_page().clone();
+        settings_views.surface.update(cx, |surface, cx| {
+            surface.follow_knowledge_progress(&knowledge_page, cx);
+        });
+        cx.subscribe(&knowledge_page, |app, _, event, cx| {
+            use oxideterm_gpui_ai::knowledge::page::KnowledgePageEvent;
+            match event {
+                KnowledgePageEvent::ModalClosed => cx.notify(),
+                KnowledgePageEvent::ReindexFailed => app.push_ai_settings_toast(
+                    app.i18n.t("settings_view.knowledge.error_reindex"),
+                    TerminalNoticeVariant::Error,
+                    cx,
+                ),
+            }
+        })
+        .detach();
+        let chat_header = Self::mount_ai_chat_header(&ai_entity, cx);
+        let (composer_editor, message_editor) = Self::mount_ai_editors(&ai_entity, cx);
+        let model_picker = Self::mount_ai_model_picker(&ai_entity, cx);
+        let stream_owner = cx.weak_entity();
+        ai_entity.update(cx, |ai, _| {
+            ai.set_chat_stream_frame(Rc::new(move |cx| {
+                let workspace = stream_owner.upgrade()?.read(cx);
+                let settings = &workspace.settings_store.settings().ai;
+                Some(oxideterm_gpui_ai::stream::AiChatStreamFrame {
+                    i18n: workspace.i18n.clone(),
+                    tool_use_enabled: settings.tool_use.enabled,
+                    provider_id: settings.active_provider_id.clone(),
+                    model: settings.active_model.clone(),
+                })
+            }));
         });
         let ai_entity_subscription = cx.subscribe(
             &ai_entity,
-            |workspace, _ai_entity, event: &ai_state::AiWorkspaceEvent, cx| {
-                workspace.enqueue_ai_window_effect(event, cx);
+            |workspace, ai_entity, event: &ai_state::AiWorkspaceEvent, cx| match event {
+                ai_state::AiWorkspaceEvent::CompactionDeliveryReady => {
+                    let deliveries =
+                        ai_entity.update(cx, |state, _| state.take_compaction_deliveries());
+                    workspace.apply_ai_compaction_deliveries(deliveries, cx);
+                }
+                ai_state::AiWorkspaceEvent::CompactionStateChanged => {}
+                _ => workspace.enqueue_ai_window_effect(event, cx),
             },
         );
         let acp_entity =
-            cx.new(|cx| acp_workspace::AcpWorkspaceEntity::new(forwarding_runtime.clone(), cx));
-        let acp_entity_subscription = cx.subscribe(
-            &acp_entity,
-            |workspace, _acp_entity, _event: &acp_workspace::AcpWorkspaceEvent, cx| {
-                workspace.forward_acp_workspace_deliveries(cx);
+            cx.new(|cx| acp_workspace::new_acp_workspace(forwarding_runtime.clone(), cx));
+        ai_entity.update(cx, |_, cx| {
+            ai_state::AiWorkspaceEntity::follow_acp(&acp_entity, cx);
+        });
+        cx.subscribe(
+            &ai_entity,
+            |workspace, _, event: &oxideterm_gpui_ai::acp::AcpWindowRequest, cx| match event {
+                oxideterm_gpui_ai::acp::AcpWindowRequest::NotifyControlFailure => {
+                    workspace.push_ai_settings_toast(
+                        workspace.i18n.t("settings_view.ai.acp_agent_error_unknown"),
+                        TerminalNoticeVariant::Error,
+                        cx,
+                    );
+                }
             },
-        );
+        )
+        .detach();
         let ai_background_tasks = cx.new(|cx| {
             ai_background_tasks::AiBackgroundTaskEntity::new(forwarding_runtime.clone(), cx)
         });
@@ -529,8 +584,136 @@ impl WorkspaceApp {
                 workspace.handle_ai_background_task_event(*event, cx);
             },
         );
+        let background_owner = cx.weak_entity();
+        let background_view = cx.new(|cx| {
+            use oxideterm_gpui_ai::background::{AiBackgroundTaskFrame, AiBackgroundTaskView};
+            let initial = AiBackgroundTaskFrame {
+                tokens,
+                i18n: i18n.clone(),
+                background: rgb(tokens.ui.shell_bg()),
+            };
+            AiBackgroundTaskView::new(
+                ai_entity.clone(),
+                ai_background_tasks.clone(),
+                Rc::new(move |cx| {
+                    let workspace = background_owner.upgrade()?;
+                    let workspace = workspace.read(cx);
+                    Some(AiBackgroundTaskFrame {
+                        tokens: workspace.tokens,
+                        i18n: workspace.i18n.clone(),
+                        background: workspace
+                            .context_sidebar_content_background(workspace.tokens.ui.shell_bg()),
+                    })
+                }),
+                initial,
+                cx,
+            )
+        });
+        let transcript = Self::mount_ai_transcript(
+            &ai_entity,
+            message_editor,
+            oxideterm_gpui_ai::sidebar::transcript::AiSidebarChildren {
+                header: chat_header,
+                background: background_view,
+                model_trigger: model_picker.sidebar.clone(),
+                composer: composer_editor,
+            },
+            tokens,
+            i18n.clone(),
+            forwarding_runtime.clone(),
+            cx,
+        );
+        let inline_owner = cx.weak_entity();
+        let inline_request_owner = inline_owner.clone();
+        let inline_anchor_owner = inline_owner.clone();
+        let inline_target = ime::WorkspaceImeTarget::AiInlinePrompt;
+        let inline_panel = cx.new(|cx| {
+            use oxideterm_gpui_ai::inline::{
+                AiInlineCursorAnchor, AiInlinePanelFrame, AiInlinePanelView, AiInlineWindowRequest,
+            };
+            AiInlinePanelView::new(
+                ai_entity.clone(),
+                model_picker.inline.clone(),
+                model_picker.menu.clone(),
+                Rc::new(move |anchor, window, cx| {
+                    let owner = inline_anchor_owner.clone();
+                    window.defer(cx, move |_, cx| {
+                        let _ =
+                            owner.update(cx, |app, cx| app.update_text_input_anchor(anchor, cx));
+                    });
+                }),
+                Rc::new(move |cx| {
+                    let workspace = inline_owner.upgrade()?;
+                    let workspace = workspace.read(cx);
+                    Some(AiInlinePanelFrame {
+                        tokens: workspace.tokens,
+                        i18n: workspace.i18n.clone(),
+                        mono_font: settings_mono_font_family(workspace.settings_store.settings()),
+                        cursor: workspace
+                            .terminal_ai_inline_target_pane(cx)
+                            .and_then(|pane| pane.read(cx).cursor_anchor())
+                            .map(|anchor| AiInlineCursorAnchor {
+                                y: anchor.y,
+                                line_height: anchor.line_height,
+                                container_width: anchor.container_width,
+                                container_height: anchor.container_height,
+                            }),
+                        submit_label: workspace.terminal_ai_keybinding_label("terminal.aiSubmit"),
+                        insert_label: workspace.terminal_ai_keybinding_label("terminal.aiInsert"),
+                        input_anchor: inline_target.anchor_id(),
+                        viewport: workspace
+                            .text_input_anchors
+                            .viewport(inline_target.anchor_id()),
+                        active_offset: workspace.ime_active_offset_for_target(inline_target, cx),
+                        selected_range: workspace.ime_selected_range_for_target(inline_target, cx),
+                        marked_text: workspace
+                            .marked_text_for_target(inline_target, cx)
+                            .map(str::to_owned),
+                        caret_visible: workspace.input_caret.visible(),
+                    })
+                }),
+                Rc::new(move |request, window, cx| {
+                    let _ = inline_request_owner.update(cx, |workspace, cx| match request {
+                        AiInlineWindowRequest::Close => {
+                            workspace.close_terminal_ai_inline_panel(window, cx)
+                        }
+                        AiInlineWindowRequest::PromptPointer(event) => {
+                            workspace.ime_marked_text = None;
+                            window.focus(&workspace.focus_handle, cx);
+                            workspace.begin_ime_selection_from_mouse_down(
+                                inline_target,
+                                &event,
+                                window,
+                                cx,
+                            );
+                        }
+                        AiInlineWindowRequest::PromptDrag(event) => {
+                            workspace.update_ime_selection_drag_from_mouse_move(&event, window, cx);
+                        }
+
+                        AiInlineWindowRequest::Insert => {
+                            workspace.insert_terminal_ai_inline_response(window, cx);
+                        }
+                        AiInlineWindowRequest::Execute => {
+                            workspace.execute_terminal_ai_inline_response(window, cx);
+                        }
+                        AiInlineWindowRequest::Regenerate => {
+                            workspace.regenerate_terminal_ai_inline_response(cx);
+                        }
+                    });
+                }),
+                tokens,
+                i18n.clone(),
+                cx,
+            )
+        });
         let ai_runtime_context = cx.new(|cx| {
-            ai_runtime_context::AiRuntimeContextEntity::attach_release_shutdown(cx);
+            cx.on_release(
+                |authority: &mut ai_runtime_context::AiRuntimeContextEntity, _| {
+                    authority.shutdown()
+                },
+            )
+            .detach();
             ai_runtime_context::AiRuntimeContextEntity::new()
         });
         let plugin_task_runtime = forwarding_runtime.clone();
@@ -578,6 +761,25 @@ impl WorkspaceApp {
             },
         );
         plugin_entity.update(cx, |plugins, _cx| plugins.start_compatibility_refresh());
+        let text_input_anchors = TextInputAnchorStore::default();
+        quick_commands::mount(
+            &terminal,
+            tokens,
+            &i18n,
+            settings_store.settings(),
+            &focus_handle,
+            &text_input_anchors,
+            cx,
+        );
+        let file_manager = file_manager::mount(
+            &settings_store,
+            tokens,
+            &i18n,
+            &text_input_anchors,
+            &plugin_entity,
+            &forwarding_runtime,
+            cx,
+        );
         let tab_host = cx.new(|_| tabs::WorkspaceTabHostEntity::new());
         let tab_host_subscription = cx.subscribe(
             &tab_host,
@@ -587,7 +789,24 @@ impl WorkspaceApp {
         );
         let command_palette =
             cx.new(|_| command_palette::CommandPaletteEntity::new(forwarding_runtime.clone()));
-        let command_palette_observation = cx.observe(&command_palette, |_, _, cx| cx.notify());
+        let palette_surface = Self::palette_surface(&command_palette, cx);
+        let command_palette_observation = cx.subscribe_in(
+            &command_palette,
+            window,
+            |app, palette, _: &oxideterm_gpui_shell::palette::PaletteClosed, window, cx| {
+                if !palette.read(cx).is_open() {
+                    let restore = app.active_window_modal_owner(cx).is_none();
+                    palette.update(cx, |p, cx| {
+                        if restore {
+                            p.focus.restore(&app.focus_handle, window, cx)
+                        } else {
+                            p.focus.forget()
+                        }
+                    });
+                }
+                cx.notify();
+            },
+        );
         let sender_context_menu_labels = oxideterm_gpui_editor::EditorContextMenuLabels {
             copy: i18n.t("menu.copy"),
             cut: i18n.t("fileManager.cut"),
@@ -608,7 +827,7 @@ impl WorkspaceApp {
         let terminal_command_sender_observation =
             cx.observe(&terminal_command_sender, |_, _, cx| cx.notify());
         let ide_workspace = cx.new({
-            let fs = ai_entity.read(cx).agent_fs().clone();
+            let fs = ai_agent_fs;
             let backend_runtime = forwarding_runtime.clone();
             move |_| ide::IdeWorkspaceEntity::new(fs, backend_runtime)
         });
@@ -620,10 +839,58 @@ impl WorkspaceApp {
         );
         // The Knowledge workspace is tab-owned so its navigator and editor survive activity-bar
         // navigation without occupying the global context sidebar.
-        let knowledge_workspace = cx.new(|_| knowledge::KnowledgeWorkspaceEntity::default());
+        let knowledge_bindings = Self::knowledge_bindings(knowledge_page, cx);
+        let knowledge_state = cx
+            .new(|_| oxideterm_gpui_ai::knowledge::workspace::KnowledgeWorkspaceEntity::default());
+        let knowledge_view = cx.new(|cx| {
+            oxideterm_gpui_ai::knowledge::workspace::KnowledgeWorkspaceView::new(
+                knowledge_state.clone(),
+                knowledge_bindings,
+                focus_handle.clone(),
+                cx,
+            )
+        });
+        let knowledge_workspace = oxideterm_gpui_ai::knowledge::workspace::KnowledgeViews {
+            state: knowledge_state,
+            view: knowledge_view,
+        };
+        let host = cx.weak_entity();
+        let request_host = host.clone();
+        let drop_host = host.clone();
+        let main_window_tabs = cx.new(|_| {
+            MeasuredTabStrip::new(
+                move |state, window, cx| {
+                    host.update(cx, |host, cx| host.tab_strip_frame(state, window, cx))
+                        .ok()
+                },
+                move |request, window, cx| {
+                    let _ = request_host
+                        .update(cx, |host, cx| host.handle_tab_request(request, window, cx));
+                },
+            )
+            .with_content_drop(move |event, window, cx| {
+                use oxideterm_gpui_shell::tabs::strip::TabContentDrop;
+                drop_host
+                    .update(cx, |host, cx| match event {
+                        TabContentDrop::Probe(drag, event) => {
+                            let previous = host.split_drop_target;
+                            let over = host.update_tab_split_destination(drag, event, window, cx);
+                            if host.split_drop_target != previous {
+                                cx.notify()
+                            }
+                            over
+                        }
+                        TabContentDrop::Commit(tab, point) => {
+                            host.finish_tab_split_drop(tab, point, window, cx)
+                        }
+                    })
+                    .unwrap_or(false)
+            })
+        });
         let mut workspace = Self {
             focus_handle,
-            main_window_tabs: WorkspaceWindowTabState::new(),
+            main_window_tabs,
+            tab_context_menu: None,
             tab_rename_dialog: None,
             detached_tab_return_drag: None,
             detached_tab_return_handoff: None,
@@ -641,9 +908,6 @@ impl WorkspaceApp {
             pending_privilege_totp: None,
             privilege_prompt_sync_task: None,
             terminal_highlight_popover_open: false,
-            terminal_trigger_settings_pane: None,
-            terminal_trigger_shell_confirmation_pending: false,
-            terminal_triggers,
             terminal_trigger_runtime:
                 terminal_triggers_runtime::TerminalTriggerRuntimeState::default(),
             terminal_saved_connection_refs: HashMap::new(),
@@ -653,7 +917,7 @@ impl WorkspaceApp {
             terminal_selection_highlight_section_expanded: true,
             terminal_command_sender,
             _terminal_command_sender_observation: terminal_command_sender_observation,
-            local_terminal_command_history,
+            local_terminal_histories: HashMap::new(),
             terminal_history_store,
             _terminal_history_updates: terminal_history_updates,
             terminal_history_all_connections: false,
@@ -662,12 +926,15 @@ impl WorkspaceApp {
             detached_local_terminal_order: Vec::new(),
             serial_terminal_configs: HashMap::new(),
             telnet_terminal_profile_ids: HashMap::new(),
+            session_retention: Default::default(),
             standalone_connections: standalone_connections::StandaloneConnectionRegistry::default(),
             detached_local_terminals_popover_open: false,
             command_palette,
+            palette_surface,
             _command_palette_observation: command_palette_observation,
             version_migration,
             onboarding: OnboardingState::from_settings(&settings),
+            onboarding_view,
             shortcuts_modal: ShortcutsModalState {
                 open: false,
                 presence: oxideterm_gpui_ui::motion::ExitPresence::visible(),
@@ -677,12 +944,10 @@ impl WorkspaceApp {
                 scroll_handle: UniformListScrollHandle::new(),
             },
             settings_workspace,
-            _settings_workspace_observation: settings_workspace_observation,
+            settings_views,
             _settings_workspace_subscription: settings_workspace_subscription,
             segmented_control_user_motion:
                 selection_motion::UserSegmentedControlMotionState::default(),
-            ai_text_editor_dialog: None,
-            ai_text_editor: None,
             // Detached local terminals are a bounded popover list, but the
             // number of retained background shells is user-driven, so keep it
             // on the same ListState path as other browser-style popovers.
@@ -703,53 +968,51 @@ impl WorkspaceApp {
             _plugin_entity_subscription: plugin_entity_subscription,
             split_drag: None,
             disclosure_motions: disclosure_motion::DisclosureMotions::default(),
-            sidebar_resizing: false,
+            rails: WorkspaceRails::new(
+                RailState::new(
+                    RailSide::Left,
+                    initial_sidebar_width,
+                    settings.sidebar_ui.collapsed,
+                    !settings.sidebar_ui.collapsed,
+                    &tokens,
+                ),
+                RailState::new(
+                    RailSide::Right,
+                    initial_context_sidebar_width,
+                    settings.sidebar_ui.ai_sidebar_collapsed,
+                    !settings.sidebar_ui.ai_sidebar_collapsed
+                        && !settings.sidebar_ui.zen_mode
+                        && settings.ai.enabled,
+                    &tokens,
+                ),
+                SidebarSection::from_settings_key(&settings.sidebar_ui.active_section),
+                ContextSidebarPanel::Assistant,
+            ),
             embedded_sftp_sidebar_resizing: false,
-            sidebar_resize_hotzone_hovered: false,
-            sidebar_collapsed: settings.sidebar_ui.collapsed,
-            sidebar_rendered: !settings.sidebar_ui.collapsed,
-            sidebar_motion_generation: 0,
-            sidebar_motion: oxideterm_gpui_ui::motion::SidebarMotion::new(
-                if settings.sidebar_ui.collapsed {
-                    0.0
-                } else {
-                    initial_sidebar_width - tokens.metrics.activity_bar_width
-                },
-            ),
-            sidebar_width: initial_sidebar_width,
-            context_sidebar_rendered: !settings.sidebar_ui.ai_sidebar_collapsed
-                && !settings.sidebar_ui.zen_mode
-                && settings.ai.enabled,
-            context_sidebar_motion_generation: 0,
-            context_sidebar_motion: oxideterm_gpui_ui::motion::SidebarMotion::new(
-                if settings.sidebar_ui.ai_sidebar_collapsed
-                    || settings.sidebar_ui.zen_mode
-                    || !settings.ai.enabled
-                {
-                    0.0
-                } else {
-                    initial_context_sidebar_width
-                },
-            ),
-            ai_entity,
-            acp_entity,
+            zen_exit: zen_exit::ZenExitAffordance::default(),
+            ai: AiWorkspaceViews {
+                conversations: oxideterm_gpui_ai::conversation::AiConversationController::new(
+                    ai_entity.clone(),
+                    ai_runtime_context.clone(),
+                    acp_entity.clone(),
+                    ai_background_tasks.clone(),
+                ),
+                state: ai_entity,
+                acp: acp_entity,
+                background: ai_background_tasks,
+                inline_panel,
+                transcript,
+                model_picker,
+                authority: ai_runtime_context,
+                skills: skill_registry,
+                _state_subscription: ai_entity_subscription,
+                _background_subscription: ai_background_tasks_subscription,
+            },
             mosh_plugin_sessions: Arc::new(oxideterm_mosh::MoshPluginSessions::default()),
             plugin_overlay_members: HashMap::new(),
             plugin_overlay_generation: 0,
             plugin_toolbar_states: HashMap::new(),
-            skill_registry,
-            skill_workspace_root,
-            loaded_conversation_skills: HashMap::new(),
-            ai_background_tasks,
-            _ai_background_tasks_subscription: ai_background_tasks_subscription,
-            ai_runtime_context,
-            _ai_entity_subscription: ai_entity_subscription,
-            _acp_entity_subscription: acp_entity_subscription,
-            active_context_sidebar_panel: ContextSidebarPanel::Assistant,
             needs_active_pane_focus: false,
-            active_sidebar_section: SidebarSection::from_settings_key(
-                &settings.sidebar_ui.active_section,
-            ),
             active_surface: ActiveSurface::Terminal,
             active_session_sidebar_view_mode: ActiveSessionSidebarViewMode::Tree,
             session_sort_menu_open: false,
@@ -757,15 +1020,9 @@ impl WorkspaceApp {
             context_tools_menu_scroll: ScrollHandle::new(),
             session_search_open: false,
             session_search_query: String::new(),
-            active_session_sidebar_focused_node_id: settings
-                .tree_ui
-                .focused_node_id
-                .clone()
-                .map(NodeId::new),
-            // Session sidebar is a browser-style tree/focus list from Tauri's
-            // Sidebar.tsx. The same ListState is resynced by mode-specific
-            // row signatures so switching views does not leave stale row
-            // measurements behind.
+            session_manager_handoff_to_sidebar: false,
+            // Mode-specific row signatures invalidate stale measurements
+            // when switching between tree and host layouts.
             active_session_sidebar_list_state: ListState::new(
                 ACTIVE_SESSION_SIDEBAR_LIST_INITIAL_ITEM_COUNT,
                 ListAlignment::Top,
@@ -777,42 +1034,14 @@ impl WorkspaceApp {
             )
             .measure_all(),
             active_session_sidebar_list_cache: RefCell::new(VirtualListSignatureCache::default()),
-            // Collections and documents scroll independently so an empty document result can own
-            // the full remaining navigator region instead of becoming one short list row.
-            knowledge_workspace_list_state: ListState::new(
-                KNOWLEDGE_WORKSPACE_SECTION_COUNT,
-                ListAlignment::Top,
-                TauriVirtualListSpec::new(
-                    px(KNOWLEDGE_WORKSPACE_SECTION_ESTIMATED_HEIGHT),
-                    KNOWLEDGE_WORKSPACE_SECTION_OVERSCAN,
-                )
-                .overdraw(),
-            )
-            .measure_all(),
             open_settings_select: None,
-            settings_theme_preview: None,
-            settings_theme_scroll: ScrollHandle::new(),
             open_settings_select_owner_window_id: None,
             settings_select_focus_origin: None,
-            // Settings tabs are variable-height browser sections, not a single
-            // flex tree. Initialize the shared GPUI ListState here and let the
-            // settings surface reset it by active tab/signature during render.
-            settings_section_list_state: ListState::new(
-                SETTINGS_SECTION_LIST_INITIAL_ITEM_COUNT,
-                ListAlignment::Top,
-                TauriVirtualListSpec::new(
-                    px(SETTINGS_SECTION_LIST_ESTIMATED_HEIGHT),
-                    SETTINGS_SECTION_LIST_OVERSCAN,
-                )
-                .overdraw(),
-            )
-            .measure_all(),
-            settings_section_list_cache: RefCell::new(VirtualListSignatureCache::default()),
             standard_confirm_focused_action: None,
             skip_future_ssh_close_confirmations: false,
             select_anchors: HashMap::new(),
             settings_select_anchors: HashMap::new(),
-            text_input_anchors: TextInputAnchorStore::default(),
+            text_input_anchors,
             selectable_text_values: HashMap::new(),
             selectable_text_layouts: HashMap::new(),
             selectable_text_fragments: HashMap::new(),
@@ -833,19 +1062,15 @@ impl WorkspaceApp {
             ime_drag_selection: None,
             focused_settings_input: None,
             settings_input_draft: String::new(),
-            terminal_command_specs_editor_open: false,
-            settings_slider_drag: None,
             workspace_input,
             _workspace_input_observation: workspace_input_observation,
             input_caret,
-            settings_legal_notice_scroll: MarkdownVirtualListScrollHandle::new(),
             _window_intents: window_intents,
             _window_intent_subscription: window_intent_subscription,
             _window_button_layout_subscription: window_button_layout_subscription,
             window_registry,
             window_effect_delivery_scheduled: false,
-            connection_flow,
-            _connection_flow_observation: connection_flow_observation,
+            connections,
             _connection_flow_subscription: connection_flow_subscription,
             workspace_runtime,
             _workspace_runtime_subscription: workspace_runtime_subscription,
@@ -860,15 +1085,7 @@ impl WorkspaceApp {
             node_router,
             notification_center: NotificationCenterState::default(),
             audit,
-            notification_sidebar_list_state: tauri_virtual_list_state(
-                0,
-                ListAlignment::Top,
-                TauriVirtualListSpec::new(
-                    px(NOTIFICATION_SIDEBAR_ROW_HEIGHT_ESTIMATE),
-                    NOTIFICATION_SIDEBAR_VIRTUAL_OVERSCAN,
-                ),
-            ),
-            notification_sidebar_list_cache: RefCell::new(VirtualListSignatureCache::default()),
+            notification_surface: RefCell::default(),
             ssh_nodes: HashMap::new(),
             saved_ssh_nodes: HashMap::new(),
             expanded_ssh_nodes: HashSet::new(),
@@ -876,20 +1093,22 @@ impl WorkspaceApp {
             expanded_standalone_connections: HashSet::new(),
             local_session_group_expanded: true,
             active_ssh_node_id: None,
+            active_session_selection: HashSet::new(),
+            active_session_selection_anchor: None,
+            active_session_selection_summary: None,
+            active_session_context_menu: None,
             next_ssh_node_id: 1,
             forwarding,
-            _forwarding_subscriptions: vec![forwarding_subscription, forwarding_observation],
+            _forwarding_subscription: forwarding_subscription,
             file_manager,
-            _file_manager_observation: file_manager_observation,
-            _file_manager_subscription: file_manager_subscription,
             sftp_tab_nodes: HashMap::new(),
+            sftp_surface_leases: HashMap::new(),
             standalone_sftp_tabs: HashMap::new(),
             standalone_sftp_sessions: HashMap::new(),
             ftp_sessions: HashMap::new(),
             dedicated_sftp_connections: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             ssh_consumer_prompt_handler,
             ssh_consumer_managed_key_resolver,
-            pending_standalone_sftp_pair_launches: HashMap::new(),
             embedded_sftp_node_id: None,
             embedded_sftp_pinned: false,
             sftp_presentation_request: None,
@@ -900,26 +1119,22 @@ impl WorkspaceApp {
             sftp_pages: HashMap::new(),
             sftp_dispatch_surface: Rc::new(Cell::new(None)),
             sftp_focused_surface: sftp::SftpSurfaceId::Sidebar,
-            sftp_path_bookmarks: Vec::new(),
-            sftp_path_bookmarks_loaded: false,
-            _sftp_observation: sftp_observation,
+            sftp_bookmarks,
             _sftp_subscription: sftp_subscription,
             graphics,
-            _graphics_observation: graphics_observation,
+            graphics_surface,
             _graphics_subscription: graphics_subscription,
             host_tools,
+            host_tool_dialogs,
             _host_tools_subscription: host_tools_subscription,
             cloud_sync,
-            _cloud_sync_observation: cloud_sync_observation,
+            cloud_sync_panel,
+            cloud_sync_confirm,
             _cloud_sync_subscription: cloud_sync_subscription,
             i18n,
             tokens,
-            theme_transition_task: None,
+            theme_transition: None,
             system_dark,
-            appearance_edit_dark: settings
-                .appearance
-                .active_scheme(system_dark)
-                .map(oxideterm_settings::AppearanceScheme::is_dark),
             active_background: settings.resolved_background(system_dark),
             detected_graphics,
             render_profile_override,
@@ -933,11 +1148,8 @@ impl WorkspaceApp {
             window_state_save_task: None,
             connection_store,
             ssh_config_sync_service: None,
-            session_manager,
-            _session_manager_observation: session_manager_observation,
             _session_manager_subscription: session_manager_subscription,
             remote_desktop,
-            remote_desktop_resize_menu_tab_id: None,
             local_shells,
             local_shell_launcher_open: false,
             local_shell_launcher_selected_id: None,
@@ -953,14 +1165,21 @@ impl WorkspaceApp {
             this.update_ai_sidebar_overlay_for_window_bounds(window, cx);
             this.capture_main_window_state(window, cx);
         });
-        let ai_knowledge_activation = cx.observe_window_activation(window, |this, window, cx| {
-            if window.is_window_active() {
-                this.knowledge_sync_external_edit(false, cx);
-            }
+        let workspace_window_activation =
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.knowledge_sync_external_edit(false, cx);
+                } else {
+                    // A release in another window need not reach this workspace.
+                    this.finish_rail_resize(cx);
+                }
+            });
+        workspace.ai.state.update(cx, |ai, _cx| {
+            ai.retain_window_observers(workspace_window_bounds, workspace_window_activation);
         });
-        workspace.ai_entity.update(cx, |ai, _cx| {
-            ai.retain_window_observers(workspace_window_bounds, ai_knowledge_activation);
-        });
+        if workspace.app_lock.locked {
+            workspace.focus_app_lock_screen(window, cx);
+        }
         workspace.sync_ai_workspace_visibility(cx);
         if workspace.ai_sidebar_visible() {
             workspace.ensure_ai_chat_initialized(cx);
@@ -972,14 +1191,22 @@ impl WorkspaceApp {
         workspace.bootstrap_cloud_sync_controller(cx);
         workspace.start_public_mcp_delivery(cx);
         workspace.sync_ssh_config_sync_service();
-        workspace.start_audit_delivery(cx);
+        if workspace.rails.section == SidebarSection::Connections
+            && !workspace.rails.left.collapsed()
+        {
+            workspace.refresh_session_manager_ssh_config_hosts(cx);
+        }
         workspace.restore_session_tree_snapshot();
         workspace.start_startup_ssh_tunnels(window, cx);
+        if workspace.onboarding.open {
+            workspace.ensure_onboarding_tab(Some(window), cx);
+        }
         workspace.standalone_connections =
             standalone_connections::StandaloneConnectionRegistry::restore(
                 default_session_tree_path().with_file_name("standalone_sessions.json"),
                 &workspace.connection_store,
             );
+        workspace.configure_session_retention(cx);
         workspace.sync_terminal_command_sender_appearance(cx);
         workspace.sync_active_terminal_metadata_context(cx);
         workspace.sync_active_terminal_recording_elapsed_tick(cx);
@@ -991,13 +1218,13 @@ impl WorkspaceApp {
             workspace.shutdown_terminal_trigger_runtime();
             // Shutdown ordering is security-sensitive: late broker callbacks
             // fail before user-decision waiters and owner projections disappear.
-            workspace.ai_runtime_context.update(cx, |runtime, _cx| {
+            workspace.ai.authority.update(cx, |runtime, _cx| {
                 runtime.stop_accepting_and_finish_tool_sessions();
             });
-            workspace.ai_entity.update(cx, |ai, _cx| {
+            workspace.ai.state.update(cx, |ai, _cx| {
                 ai.cancel_chat_stream();
             });
-            workspace.ai_runtime_context.update(cx, |runtime, _cx| {
+            workspace.ai.authority.update(cx, |runtime, _cx| {
                 runtime.revoke_registered_owner_projections();
             });
         })
@@ -1020,12 +1247,7 @@ impl WorkspaceApp {
                 "failed to load bundled CJK terminal fallback; falling back to system fonts: {error}"
             );
         }
-        let mut preferences =
-            self.terminal_preferences_for_background_key(tab_background_key(kind), cx);
-        if *kind == TabKind::LocalTerminal {
-            preferences.command_history = self.local_terminal_command_history.clone();
-        }
-        preferences
+        self.terminal_preferences_for_background_key(tab_background_key(kind), cx)
     }
 
     pub(crate) fn terminal_preferences_for_pane(
@@ -1062,7 +1284,8 @@ impl WorkspaceApp {
             .filter(|pane| {
                 matches!(
                     pane.session_kind(),
-                    TerminalSessionKind::Telnet
+                    TerminalSessionKind::LocalPty
+                        | TerminalSessionKind::Telnet
                         | TerminalSessionKind::Serial
                         | TerminalSessionKind::Ble
                         | TerminalSessionKind::Mosh
@@ -1074,7 +1297,6 @@ impl WorkspaceApp {
             return preferences;
         }
         preferences.command_history = match kind {
-            TabKind::LocalTerminal => self.local_terminal_command_history.clone(),
             TabKind::SshTerminal => session_id
                 .and_then(|session_id| {
                     self.workspace_runtime
@@ -1259,6 +1481,7 @@ impl WorkspaceApp {
             font_ligatures: terminal.font_ligatures,
             font_size: terminal.font_size as f32,
             font_weight: terminal.font_weight as f32,
+            character_spacing: terminal.character_spacing as f32,
             line_height: terminal.line_height as f32,
             padding_horizontal: terminal.padding_horizontal as f32,
             padding_vertical: terminal.padding_vertical as f32,
@@ -1270,13 +1493,23 @@ impl WorkspaceApp {
             cursor_blink: terminal.cursor_blink,
             scrollback_lines: terminal.scrollback.clamp(500, 20_000) as usize,
             smooth_scroll: terminal.smooth_scroll,
+            optical_bloom: terminal.optical_bloom,
+            crt_effect: terminal.crt_effect,
+            bell_style: match terminal.bell_style {
+                SettingsTerminalBellStyle::Off => TerminalBellStyle::Off,
+                SettingsTerminalBellStyle::SoftFlash => TerminalBellStyle::SoftFlash,
+                SettingsTerminalBellStyle::EdgeGlow => TerminalBellStyle::EdgeGlow,
+                SettingsTerminalBellStyle::CursorPulse => TerminalBellStyle::CursorPulse,
+                SettingsTerminalBellStyle::HeaderStrip => TerminalBellStyle::HeaderStrip,
+            },
+            bell_policy: TerminalBellPolicy::Inherit,
             paste_protection: terminal.paste_protection,
             smart_copy: terminal.smart_copy,
             osc52_clipboard: terminal.osc52_clipboard,
             osc52_clipboard_read: terminal.osc52_clipboard_read,
             copy_on_select: terminal.copy_on_select,
             middle_click_paste: terminal.middle_click_paste,
-            right_click_paste: terminal.right_click_paste,
+            right_click_action: terminal.right_click_action(),
             open_links_with_modifier: terminal.open_links_with_modifier,
             detect_file_paths_as_links: terminal.detect_file_paths_as_links,
             timestamp_hover: terminal.timestamp_hover,
@@ -1311,7 +1544,6 @@ impl WorkspaceApp {
             ),
             transparent_background: self.window_background_preferences().is_some(),
             paste_labels: TerminalPasteLabels {
-                edit: self.i18n.t("terminal.paste.edit"),
                 edit_title: self.i18n.t("terminal.paste.edit_title"),
                 strip_fence: self.i18n.t("terminal.paste.strip_fence"),
                 undo: self.i18n.t("terminal.paste.undo"),
@@ -1322,9 +1554,6 @@ impl WorkspaceApp {
                     paste: self.i18n.t("menu.paste"),
                     select_all: self.i18n.t("fileManager.selectAll"),
                 },
-                title_template: self.i18n.t("terminal.paste.title"),
-                more_lines_template: self.i18n.t("terminal.paste.more_lines"),
-                confirm: self.i18n.t("terminal.paste.confirm"),
                 cancel: self.i18n.t("terminal.paste.cancel"),
                 paste: self.i18n.t("terminal.paste.paste"),
             },
@@ -1371,6 +1600,7 @@ impl WorkspaceApp {
             },
             command_selection_labels: TerminalCommandSelectionLabels {
                 actions: self.i18n.t("terminal.command_selection.actions"),
+                open_link: self.i18n.t("terminal.command_selection.open_link"),
                 copy: self.i18n.t("terminal.command_selection.copy"),
                 copy_title: self.i18n.t("terminal.command_selection.copy_title"),
                 copy_command: self.i18n.t("terminal.command_selection.copy_command"),
@@ -1674,7 +1904,10 @@ impl WorkspaceApp {
         if !self.render_policy.allow_background_images {
             return None;
         }
-        background_preferences_for_style(&self.active_background, &self.tokens)
+        oxideterm_gpui_settings_view::appearance_page::background_preferences_for_style(
+            &self.active_background,
+            &self.tokens,
+        )
     }
 }
 
@@ -1737,6 +1970,11 @@ pub(in crate::workspace) fn terminal_preference_overrides(
             ConnectionTerminalSessionLogPolicy::Inherit => None,
         },
         session_log_context: None,
+        bell_policy: Some(match options.bell_policy {
+            ConnectionTerminalBellPolicy::Inherit => TerminalBellPolicy::Inherit,
+            ConnectionTerminalBellPolicy::Silent => TerminalBellPolicy::Silent,
+            ConnectionTerminalBellPolicy::TabHighlight => TerminalBellPolicy::TabHighlight,
+        }),
     }
 }
 
@@ -1790,21 +2028,6 @@ fn semantic_shell_dialect(shell_id: &str) -> SemanticShellDialect {
 #[cfg(test)]
 mod semantic_scheme_tests {
     use super::*;
-
-    #[test]
-    fn local_shell_ids_select_the_matching_tree_sitter_dialect() {
-        assert_eq!(semantic_shell_dialect("bash"), SemanticShellDialect::Bash);
-        assert_eq!(
-            semantic_shell_dialect("pwsh"),
-            SemanticShellDialect::PowerShell
-        );
-        assert_eq!(semantic_shell_dialect("zsh"), SemanticShellDialect::Zsh);
-        assert_eq!(semantic_shell_dialect("fish"), SemanticShellDialect::Fish);
-        assert_eq!(
-            semantic_shell_dialect("custom-shell"),
-            SemanticShellDialect::Auto
-        );
-    }
 
     #[test]
     fn connection_highlight_rule_set_resolves_to_terminal_override() {

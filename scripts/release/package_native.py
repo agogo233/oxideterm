@@ -7,6 +7,7 @@ import base64
 import json
 import os
 import plistlib
+import re
 import shutil
 import stat
 import subprocess
@@ -21,7 +22,6 @@ from conpty_runtime import stage_runtime as stage_conpty_runtime
 
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
-APP_MANIFEST = ROOT_DIR / "crates" / "oxideterm-gpui-app" / "Cargo.toml"
 RESOURCE_DIR = ROOT_DIR / "crates" / "oxideterm-gpui-app" / "resources"
 MACOS_INFO_PLIST_EXTENSION_DIR = RESOURCE_DIR / "info"
 MACOS_ENTITLEMENTS = RESOURCE_DIR / "OxideTerm.entitlements"
@@ -43,8 +43,10 @@ MACOS_DMG_CREATE_RETRY_DELAY_SECONDS = 2
 MACOS_RESOURCE_BUSY_EXIT_CODE = 16
 DIST_DIR = ROOT_DIR / "dist"
 BASE_APP_NAME = "OxideTerm"
-STABLE_APP_IDENTIFIER = "com.oxideterm.app"
+STANDARD_APP_IDENTIFIER = "com.oxideterm.app"
+APP_PACKAGE = "oxideterm-gpui-app"
 APP_BIN = "oxideterm-native"
+CLI_PACKAGE = "oxideterm-cli"
 CLI_BIN = "oxideterm"
 CONNECTION_URI_SCHEMES = ("ssh", "telnet", "mosh", "rdp", "vnc")
 AGENT_RESOURCE_DIR = "agents"
@@ -295,6 +297,8 @@ def release_channel(raw: str, version: str) -> str:
     version_lower = version.lower()
     if raw_lower.startswith("gpui-v") or "gpui-preview" in version_lower:
         return "gpui-preview"
+    if version_lower.partition("-")[2].partition(".")[0] == "beta":
+        return "beta"
     if raw_lower.startswith("native-v") or "native-preview" in version_lower or "rustnative-preview" in version_lower:
         return "native-preview"
     if "-" in version:
@@ -304,17 +308,18 @@ def release_channel(raw: str, version: str) -> str:
 
 def release_identity(raw: str, version: str) -> ReleaseIdentity:
     channel = release_channel(raw, version)
-    if channel == "stable":
+    # Beta replaces the standard installation without becoming a stable release.
+    if channel in {"stable", "beta"}:
         return ReleaseIdentity(
             channel=channel,
             app_name=BASE_APP_NAME,
-            app_identifier=STABLE_APP_IDENTIFIER,
+            app_identifier=STANDARD_APP_IDENTIFIER,
             windows_install_dir=rf"$LOCALAPPDATA\Programs\{BASE_APP_NAME}",
             windows_registry_key=BASE_APP_NAME,
             windows_uninstall_key=BASE_APP_NAME,
             linux_package_name="oxideterm",
             linux_install_dir="oxideterm",
-            linux_desktop_id=STABLE_APP_IDENTIFIER,
+            linux_desktop_id=STANDARD_APP_IDENTIFIER,
             linux_icon_name="oxideterm",
         )
 
@@ -469,43 +474,38 @@ def native_cargo_build_env(target: str) -> dict[str, str]:
     return env
 
 
-def build_cli(target: str, target_was_explicit: bool) -> Path:
-    args = ["cargo", "build", "-p", "oxideterm-cli", "--release"]
-    if target_was_explicit:
-        args.extend(["--target", target])
-    run(args, env=native_cargo_build_env(target))
-
-    source = release_binary(target, target_was_explicit, CLI_BIN)
-    if not source.exists():
-        raise FileNotFoundError(f"CLI binary not found: {source}")
-
-    out_dir = RESOURCE_DIR / "cli-bin" / target
-    out_dir.mkdir(parents=True, exist_ok=True)
-    dest = out_dir / source.name
-    shutil.copy2(source, dest)
-    make_executable(dest)
-    print(f"CLI artifact written to {dest}")
-    return dest
-
-
-def build_app(target: str, target_was_explicit: bool) -> Path:
+def build_release_binaries(target: str, target_was_explicit: bool) -> Path:
+    # Build both release binaries in one Cargo invocation so workspace feature
+    # unification happens once and shared dependencies are not compiled twice.
     args = [
         "cargo",
         "build",
-        "--manifest-path",
-        str(APP_MANIFEST),
-        "--bin",
-        APP_BIN,
         "--release",
+        "-p",
+        CLI_PACKAGE,
+        "-p",
+        APP_PACKAGE,
+        "--bins",
     ]
     if target_was_explicit:
         args.extend(["--target", target])
     run(args, env=native_cargo_build_env(target))
 
-    source = release_binary(target, target_was_explicit, APP_BIN)
-    if not source.exists():
-        raise FileNotFoundError(f"app binary not found: {source}")
-    return source
+    cli_source = release_binary(target, target_was_explicit, CLI_BIN)
+    if not cli_source.exists():
+        raise FileNotFoundError(f"CLI binary not found: {cli_source}")
+    cli_out_dir = RESOURCE_DIR / "cli-bin" / target
+    cli_out_dir.mkdir(parents=True, exist_ok=True)
+    cli_dest = cli_out_dir / cli_source.name
+    shutil.copy2(cli_source, cli_dest)
+    make_executable(cli_dest)
+    print(f"CLI artifact written to {cli_dest}")
+
+    app_binary = release_binary(target, target_was_explicit, APP_BIN)
+    if not app_binary.exists():
+        raise FileNotFoundError(f"app binary not found: {app_binary}")
+
+    return app_binary
 
 
 def zip_directory(src: Path, dest: Path) -> None:
@@ -600,6 +600,16 @@ def merge_macos_info_plist_extensions(plist: dict) -> dict:
     return merged
 
 
+def macos_bundle_version_fields(version: str) -> dict[str, str]:
+    # macOS bundle version fields use the numeric core, not the release channel.
+    numeric_version = version.partition("+")[0].partition("-")[0]
+    return {
+        "CFBundleShortVersionString": numeric_version,
+        "CFBundleVersion": numeric_version,
+        "OxideTermVersion": version,
+    }
+
+
 def build_macos_info_plist(version: str, identity: ReleaseIdentity) -> dict:
     plist = {
         "CFBundleDevelopmentRegion": "en",
@@ -610,8 +620,7 @@ def build_macos_info_plist(version: str, identity: ReleaseIdentity) -> dict:
         "CFBundleInfoDictionaryVersion": "6.0",
         "CFBundleName": identity.app_name,
         "CFBundlePackageType": "APPL",
-        "CFBundleShortVersionString": version,
-        "CFBundleVersion": version,
+        **macos_bundle_version_fields(version),
         "LSMinimumSystemVersion": MACOS_DEPLOYMENT_TARGET,
         "NSHighResolutionCapable": True,
         "CFBundleURLTypes": [
@@ -625,24 +634,30 @@ def build_macos_info_plist(version: str, identity: ReleaseIdentity) -> dict:
     return merge_macos_info_plist_extensions(plist)
 
 
-def macos_codesign_command(codesign: str, app_dir: Path) -> list[str]:
-    command = [codesign, "--force", "--deep"]
-    signing_identity = os.environ.get("MACOS_CODESIGN_IDENTITY", "-").strip() or "-"
+def macos_signing_identity() -> str:
+    return os.environ.get("MACOS_CODESIGN_IDENTITY", "-").strip() or "-"
+
+
+def macos_codesign_command(
+    codesign: str, path: Path, *, entitlements: Path | None = None
+) -> list[str]:
+    command = [codesign, "--force"]
+    signing_identity = macos_signing_identity()
     if signing_identity != "-":
-        command.extend(["--options", "runtime", "--timestamp"])
-    if MACOS_ENTITLEMENTS.exists():
-        # Keep ad-hoc preview builds aligned with the app bundle metadata.
-        # Without these entitlements, macOS can block local/private-network
-        # traffic even when Info.plist contains the usage description.
-        command.extend(["--entitlements", str(MACOS_ENTITLEMENTS)])
-    command.extend(["--sign", signing_identity, str(app_dir)])
+        if path.suffix != ".dmg":
+            command.extend(["--options", "runtime"])
+        command.append("--timestamp")
+        if keychain := os.environ.get("MACOS_SIGNING_KEYCHAIN"):
+            command.extend(["--keychain", keychain])
+    if entitlements is not None:
+        command.extend(["--entitlements", str(entitlements)])
+    command.extend(["--sign", signing_identity, str(path)])
     return command
 
 
 def should_include_macos_unsigned_install_notice(identity: ReleaseIdentity) -> bool:
-    """Include Gatekeeper help only in an unsigned stable-release DMG."""
-    signing_identity = os.environ.get("MACOS_CODESIGN_IDENTITY", "-").strip() or "-"
-    return identity.channel == "stable" and signing_identity == "-"
+    """Include Gatekeeper help in an unsigned DMG for the standard app."""
+    return identity.app_identifier == STANDARD_APP_IDENTIFIER and macos_signing_identity() == "-"
 
 
 def copy_macos_unsigned_install_notice(
@@ -665,7 +680,7 @@ def copy_macos_unsigned_install_notice(
 
 
 def macos_dmg_finder_script() -> str:
-    """Return the Finder layout script for the unsigned stable DMG."""
+    """Return the Finder layout script for the unsigned standard app DMG."""
     return f'''
 on run argv
     set mountPath to item 1 of argv
@@ -741,7 +756,7 @@ def create_macos_dmg(
 ) -> None:
     """Create a compressed DMG, applying Finder chrome when it is available."""
     if not should_include_macos_unsigned_install_notice(identity):
-        create_macos_disk_image(dmg_root, dmg_path, identity.app_name, "UDZO")
+        create_macos_disk_image(dmg_root, dmg_path, identity.app_name, "ULMO")
         return
 
     writable_dmg = dmg_path.with_name(f".{dmg_path.stem}.writable.dmg")
@@ -789,9 +804,7 @@ def create_macos_dmg(
             str(writable_dmg),
             "-ov",
             "-format",
-            "UDZO",
-            "-imagekey",
-            "zlib-level=9",
+            "ULMO",
             "-o",
             str(dmg_path),
         ]
@@ -799,17 +812,16 @@ def create_macos_dmg(
     writable_dmg.unlink(missing_ok=True)
 
 
-def sign_macos_path(path: Path) -> None:
+def sign_macos_path(path: Path, *, entitlements: Path | None = None) -> None:
     codesign = require_tool("codesign")
     # Ad-hoc signing does not notarize the app, but it keeps stripped preview
     # bundles launchable on Apple Silicon instead of producing a damaged-app error.
-    run(macos_codesign_command(codesign, path))
-    run([codesign, "--verify", "--verbose", str(path)])
+    run(macos_codesign_command(codesign, path, entitlements=entitlements))
 
 
 def is_macos_binary(path: Path) -> bool:
     """Return whether `path` contains Mach-O code that needs its own signature."""
-    if not path.is_file():
+    if path.is_symlink() or not path.is_file():
         return False
     file_tool = require_tool("file")
     description = subprocess.check_output(
@@ -818,54 +830,138 @@ def is_macos_binary(path: Path) -> bool:
     return "Mach-O" in description
 
 
-def sign_macos_portable_tree(package_root: Path) -> None:
+def macos_binary_paths(root: Path) -> list[Path]:
+    return [path for path in sorted(root.rglob("*")) if is_macos_binary(path)]
+
+
+def verify_macos_signature(
+    path: Path, *, deep: bool = False, developer_id: bool = True
+) -> None:
+    command = [require_tool("codesign"), "--verify", "--strict"]
+    if deep:
+        command.append("--deep")
+    if developer_id:
+        command.append(
+            "-R=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
+        )
+    result = subprocess.run(
+        [*command, str(path)], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"macOS signature verification failed for {path}:\n{result.stdout.strip()}")
+
+
+def verify_macos_app_signature(app_dir: Path, *, developer_id: bool = True) -> None:
+    verify_macos_signature(app_dir, deep=True, developer_id=developer_id)
+    # Resources code is sealed as data and isn't recursively verified by codesign.
+    for path in macos_binary_paths(app_dir / "Contents" / "Resources"):
+        verify_macos_signature(path, developer_id=developer_id)
+
+
+def sign_macos_app_bundle(app_dir: Path) -> None:
+    contents = app_dir / "Contents"
+    main_executable = contents / "MacOS" / APP_BIN
+    for path in macos_binary_paths(contents):
+        if path != main_executable:
+            sign_macos_path(path)
+
+    nested_bundles = (
+        path for path in contents.rglob("*")
+        if path.suffix in {".framework", ".app", ".xpc", ".appex"}
+        and path.is_dir() and not path.is_symlink()
+    )
+    for bundle in sorted(nested_bundles, key=lambda path: (-len(path.parts), path)):
+        sign_macos_path(bundle)
+
+    # Signing the bundle signs its main executable. Helpers don't run Wasmtime.
+    sign_macos_path(app_dir, entitlements=MACOS_ENTITLEMENTS)
+    verify_macos_app_signature(app_dir, developer_id=macos_signing_identity() != "-")
+
+
+def sign_macos_portable_tree(package_root: Path, main_executable: Path) -> None:
     """Sign every Mach-O payload because a portable directory is not a bundle."""
-    for candidate in sorted(package_root.rglob("*")):
-        if is_macos_binary(candidate):
-            sign_macos_path(candidate)
+    developer_id = macos_signing_identity() != "-"
+    for path in macos_binary_paths(package_root):
+        entitlements = MACOS_ENTITLEMENTS if path == main_executable else None
+        sign_macos_path(path, entitlements=entitlements)
+        verify_macos_signature(path, developer_id=developer_id)
 
 
-def notarize_macos_portable_tree(package_root: Path) -> None:
-    """Submit signed command-line payloads in Apple's supported ZIP container."""
-    submission = DIST_DIR / f".{package_root.name}-notarization.zip"
-    zip_macos_app_bundle(package_root, submission)
-    try:
-        notarize_macos_artifact(submission, staple=False)
-    finally:
-        submission.unlink(missing_ok=True)
-
-
-def notarize_macos_artifact(path: Path, *, staple: bool) -> bool:
-    """Submit an artifact when App Store Connect API credentials are configured."""
+def macos_notary_options() -> list[str] | None:
     key_path = os.environ.get("MACOS_NOTARY_KEY_PATH", "").strip()
     key_id = os.environ.get("MACOS_NOTARY_KEY_ID", "").strip()
     issuer_id = os.environ.get("MACOS_NOTARY_ISSUER_ID", "").strip()
     configured = [bool(key_path), bool(key_id), bool(issuer_id)]
     if not any(configured):
-        return False
+        return None
     if not all(configured):
         raise RuntimeError("macOS notarization requires key path, key id, and issuer id")
-    if os.environ.get("MACOS_CODESIGN_IDENTITY", "-").strip() in ("", "-"):
+    if macos_signing_identity() == "-":
         raise RuntimeError("macOS notarization requires a Developer ID signing identity")
+    return ["--key", key_path, "--key-id", key_id, "--issuer", issuer_id]
 
-    run(
-        [
-            "xcrun",
-            "notarytool",
-            "submit",
-            str(path),
-            "--key",
-            key_path,
-            "--key-id",
-            key_id,
-            "--issuer",
-            issuer_id,
-            "--wait",
-        ]
-    )
-    if staple:
+
+def macos_notary_request(action: str, target: str, options: list[str]) -> dict:
+    # An interrupted wait only loses the connection, not the submission.
+    retries = iter((10, 30) if action == "wait" else ())
+    while True:
+        response = subprocess.run(
+            [
+                "xcrun", "notarytool", action, target,
+                *options, "--output-format", "json",
+            ],
+            cwd=ROOT_DIR,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+        )
+        print(response.stdout, end="", flush=True)
+        print(response.stderr, end="", file=sys.stderr, flush=True)
+        if response.returncode == 0:
+            return json.loads(response.stdout)
+        if re.search(r"NSURLErrorDomain Code=-(?:1001|1005|1009)\b", response.stderr):
+            delay = next(retries, None)
+            if delay is not None:
+                print(f"Retrying notarization status for {target} in {delay}s.", flush=True)
+                time.sleep(delay)
+                continue
+        raise RuntimeError(f"notarytool {action} failed (exit {response.returncode})")
+
+
+def wait_for_macos_notarization(path: Path, submission_id: str, options: list[str]) -> None:
+    try:
+        status = macos_notary_request("wait", submission_id, options)["status"]
+        if status != "Accepted":
+            raise RuntimeError(f"macOS notarization for {path.name} ended with status {status}")
+    except (RuntimeError, OSError, ValueError, KeyError):
+        try:
+            macos_notary_request("log", submission_id, options)
+        except (RuntimeError, OSError, ValueError) as log_error:
+            print(f"Could not retrieve notarization log for {submission_id}: {log_error}", flush=True)
+        raise
+
+
+def notarize_macos_distribution(
+    app_dir: Path, disk_image: Path, portable_dir: Path, options: list[str]
+) -> None:
+    # Notary accepts ZIP for loose binaries, not the tarball we distribute.
+    portable_zip = DIST_DIR / f".{portable_dir.name}-notarization.zip"
+    try:
+        zip_macos_app_bundle(portable_dir, portable_zip)
+        submissions = []
+        for path in (disk_image, portable_zip):
+            print(f"Submitting {path.name} for macOS notarization.", flush=True)
+            submission_id = macos_notary_request("submit", str(path), options)["id"]
+            submissions.append((path, submission_id))
+        for path, submission_id in submissions:
+            wait_for_macos_notarization(path, submission_id, options)
+    finally:
+        portable_zip.unlink(missing_ok=True)
+
+    # The disk image submission covers the same signed app we ship in the update ZIP.
+    for path in (disk_image, app_dir):
         run(["xcrun", "stapler", "staple", str(path)])
-    return True
 
 
 def find_signtool() -> str | None:
@@ -928,12 +1024,12 @@ def archive_macos_tauri_bundle(app_dir: Path, dest: Path) -> None:
         archive.add(app_dir, arcname=app_dir.name)
 
 
-def create_portable_package(
+def stage_portable_package(
     binary: Path,
     target: str,
     version: str,
     label: str,
-) -> None:
+) -> Path:
     package_root = DIST_DIR / f"OxideTerm_{version}_{label}_portable"
     if package_root.exists():
         shutil.rmtree(package_root)
@@ -953,19 +1049,28 @@ def create_portable_package(
     if "apple-darwin" in target:
         # Standalone helpers are outside an app bundle, so each Mach-O file must
         # be signed and included in its own notarization submission.
-        sign_macos_portable_tree(package_root)
-        notarize_macos_portable_tree(package_root)
+        sign_macos_portable_tree(package_root, binary_dest)
+    return package_root
 
+
+def archive_portable_package(package_root: Path, target: str) -> None:
     if "windows" in target:
         archive_windows_portable(
             package_root,
-            DIST_DIR / f"OxideTerm_{version}_{label}_portable.zip",
+            package_root.with_name(f"{package_root.name}.zip"),
         )
     else:
-        archive_path = DIST_DIR / f"OxideTerm_{version}_{label}_portable.tar.gz"
+        archive_path = package_root.with_name(f"{package_root.name}.tar.gz")
         with tarfile.open(archive_path, "w:gz") as archive:
             archive.add(package_root, arcname=package_root.name)
     shutil.rmtree(package_root)
+
+
+def create_portable_package(
+    binary: Path, target: str, version: str, label: str
+) -> None:
+    package_root = stage_portable_package(binary, target, version, label)
+    archive_portable_package(package_root, target)
 
 
 def stage_windows_installer_root(
@@ -1084,10 +1189,10 @@ def windows_installer_script(
     installer_path: Path,
     icon_path: Path,
 ) -> str:
-    # The NSIS package mirrors Tauri's current-user install mode while keeping
-    # each native release channel isolated in its own registry/install scope.
+    # The standard NSIS installer mirrors Tauri's current-user install scope.
+    # Standalone preview builds leave the standard installation alone.
     legacy_upgrade_init = ""
-    if identity.channel == "stable":
+    if identity.app_identifier == STANDARD_APP_IDENTIFIER:
         legacy_upgrade_init = rf"""
   ${{If}} ${{FileExists}} "$LOCALAPPDATA\OxideTerm\oxideterm.exe"
     StrCpy $INSTDIR "$LOCALAPPDATA\OxideTerm"
@@ -1109,6 +1214,7 @@ def windows_installer_script(
     return f"""
 Unicode true
 RequestExecutionLevel user
+SetCompressor /SOLID lzma
 !define MUI_ICON "{modern_ui_icon}"
 !define MUI_UNICON "{modern_ui_icon}"
 !include MUI2.nsh
@@ -1220,9 +1326,9 @@ SectionEnd
 """.strip()
 
 
-def create_macos_app(
-    binary: Path, target: str, version: str, label: str, identity: ReleaseIdentity
-) -> None:
+def stage_macos_app(
+    binary: Path, target: str, version: str, identity: ReleaseIdentity
+) -> Path:
     app_dir = DIST_DIR / f"{identity.app_name}.app"
     if app_dir.exists():
         shutil.rmtree(app_dir)
@@ -1245,37 +1351,46 @@ def create_macos_app(
     with (contents / "Info.plist").open("wb") as file:
         plistlib.dump(plist, file)
 
-    sign_macos_path(app_dir)
-    app_zip = DIST_DIR / f"OxideTerm_{version}_{label}.app.zip"
-    zip_macos_app_bundle(app_dir, app_zip)
-    if notarize_macos_artifact(app_zip, staple=False):
-        # The ZIP is only the submission container. Staple the accepted ticket
-        # to the application itself, then rebuild the distributable archive.
-        run(["xcrun", "stapler", "staple", str(app_dir)])
-        zip_macos_app_bundle(app_dir, app_zip)
+    sign_macos_app_bundle(app_dir)
+    return app_dir
 
-    if identity.channel == "stable":
-        # OxideTerm 1.x uses Tauri's app.tar.gz installer contract. Keep this
-        # bridge asset beside the native ZIP until the 1.x population retires.
-        archive_macos_tauri_bundle(
-            app_dir,
-            DIST_DIR / f"OxideTerm_{version}_{label}.app.tar.gz",
-        )
 
-    if shutil.which("hdiutil"):
+def create_macos_distribution(
+    binary: Path, target: str, version: str,
+    label: str, identity: ReleaseIdentity,
+) -> None:
+    notary_options = macos_notary_options()
+    if notary_options is not None:
+        require_tool("hdiutil")
+
+    portable_dir = stage_portable_package(binary, target, version, label)
+    app_dir = stage_macos_app(binary, target, version, identity)
+    artifact_prefix = f"OxideTerm_{version}_{label}"
+
+    if notary_options is not None or shutil.which("hdiutil"):
         dmg_root = DIST_DIR / f"dmg-{label}"
         if dmg_root.exists():
             shutil.rmtree(dmg_root)
         dmg_root.mkdir()
-        shutil.copytree(app_dir, dmg_root / f"{identity.app_name}.app")
+        ditto = require_tool("ditto")
+        run([ditto, str(app_dir), str(dmg_root / app_dir.name)])
         (dmg_root / "Applications").symlink_to("/Applications")
         copy_macos_unsigned_install_notice(dmg_root, identity)
-        dmg_path = DIST_DIR / f"OxideTerm_{version}_{label}.dmg"
+        dmg_path = DIST_DIR / f"{artifact_prefix}.dmg"
         create_macos_dmg(dmg_root, dmg_path, identity)
-        notarize_macos_artifact(dmg_path, staple=True)
         shutil.rmtree(dmg_root)
+        if macos_signing_identity() != "-":
+            sign_macos_path(dmg_path)
+            verify_macos_signature(dmg_path)
+        if notary_options is not None:
+            notarize_macos_distribution(app_dir, dmg_path, portable_dir, notary_options)
 
+    zip_macos_app_bundle(app_dir, DIST_DIR / f"{artifact_prefix}.app.zip")
+    if identity.channel == "stable":
+        # OxideTerm 1.x uses Tauri's app.tar.gz installer contract.
+        archive_macos_tauri_bundle(app_dir, DIST_DIR / f"{artifact_prefix}.app.tar.gz")
     shutil.rmtree(app_dir)
+    archive_portable_package(portable_dir, target)
 
 
 def linux_deb_arch(target: str) -> str:
@@ -1381,8 +1496,7 @@ def linux_appimage_arch(target: str) -> str:
 
 
 def write_linux_desktop_file(path: Path, identity: ReleaseIdentity, exec_value: str) -> None:
-    # The desktop id and icon name are channel-specific so preview installs do
-    # not overwrite the future stable Linux desktop entry.
+    # Standalone preview packages must not overwrite the standard desktop entry.
     path.write_text(
         "\n".join(
             [
@@ -1791,18 +1905,14 @@ def main() -> None:
         f"==> Packaging {identity.app_name} {version} ({identity.channel}) for {target}",
         flush=True,
     )
-    build_cli(target, target_was_explicit)
-    app_binary = build_app(target, target_was_explicit)
+    app_binary = build_release_binaries(target, target_was_explicit)
     if "windows" in target:
         sign_windows_file(app_binary)
         create_windows_installer(app_binary, target, version, label, identity)
     if "apple-darwin" in target:
-        sign_macos_path(app_binary)
-    # Every target should publish a self-contained portable artifact; Windows
-    # additionally ships an NSIS installer for users who prefer installation.
-    create_portable_package(app_binary, target, version, label)
-    if "apple-darwin" in target:
-        create_macos_app(app_binary, target, version, label, identity)
+        create_macos_distribution(app_binary, target, version, label, identity)
+    else:
+        create_portable_package(app_binary, target, version, label)
     if "linux" in target:
         create_linux_appimage(app_binary, target, version, label, identity)
         create_linux_deb(app_binary, target, version, label, identity)

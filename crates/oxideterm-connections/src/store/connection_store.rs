@@ -249,11 +249,25 @@ impl ConnectionStore {
             options.connect_timeout_seconds = (request.connect_timeout_seconds
                 != DEFAULT_SSH_CONNECT_TIMEOUT_SECONDS)
                 .then_some(request.connect_timeout_seconds.max(1));
+            options.keep_alive_interval =
+                if request.keep_alive_interval_seconds == DEFAULT_SSH_KEEP_ALIVE_INTERVAL_SECONDS {
+                    0
+                } else {
+                    request.keep_alive_interval_seconds.max(1)
+                };
+            options.keep_alive_count_max = (request.keep_alive_count_max
+                != DEFAULT_SSH_KEEP_ALIVE_COUNT_MAX)
+                .then_some(request.keep_alive_count_max.max(1));
             options.agent_forwarding = request.agent_forwarding;
             options.identity_agent = request.identity_agent;
             options.agent_forwarding_socket = request.agent_forwarding_socket;
             options.legacy_ssh_compatibility = request.legacy_ssh_compatibility;
             request.ssh_algorithms.validate()?;
+            options.compression = request
+                .ssh_algorithms
+                .compression
+                .first()
+                .is_some_and(|name| name != "none");
             options.ssh_algorithms = request.ssh_algorithms;
             options.totp_credential_id = request.totp_credential_id;
             options.dedicated_new_terminal_connection = request.dedicated_new_terminal_connection;
@@ -303,6 +317,8 @@ impl ConnectionStore {
             // Tauri stores this command under options; the top-level field remains
             // readable for old native plaintext stores but is no longer emitted.
             options.post_connect_command = post_connect_command;
+            options.pre_connect_command =
+                normalize_optional_text(request.pre_connect_command);
             let connection = SavedConnection {
                 id: id.clone(),
                 version: existing
@@ -1227,6 +1243,7 @@ impl ConnectionStore {
                 profile.output_line_ending = line_ending;
             }
             profile.terminal = request.terminal;
+            profile.pre_connect_command = normalize_optional_text(request.pre_connect_command);
             profile.connect_on_open = request.connect_on_open.unwrap_or(false);
             if !self
                 .data
@@ -1385,6 +1402,7 @@ impl ConnectionStore {
             profile.platform_identifier = normalize_optional_text(request.platform_identifier);
             profile.service_uuid = request.service_uuid.trim().to_string();
             profile.terminal = request.terminal;
+            profile.pre_connect_command = normalize_optional_text(request.pre_connect_command);
             if let Some(value) = request.input_line_ending {
                 profile.input_line_ending = value;
             }
@@ -1527,6 +1545,7 @@ impl ConnectionStore {
             )?;
             let next_proxy_ids = collect_keychain_ids_for_upstream_proxy(&profile.upstream_proxy);
             profile.terminal = request.terminal;
+            profile.pre_connect_command = normalize_optional_text(request.pre_connect_command);
             profile.connect_on_open = request.connect_on_open.unwrap_or(false);
             if !self
                 .data
@@ -1799,6 +1818,7 @@ impl ConnectionStore {
             profile.identity_agent = normalize_optional_text(request.identity_agent);
             profile.legacy_ssh_compatibility = request.legacy_ssh_compatibility;
             profile.terminal = request.terminal;
+            profile.pre_connect_command = normalize_optional_text(request.pre_connect_command);
             profile.updated_at = now;
             profile.validate()?;
 
@@ -2187,6 +2207,7 @@ impl ConnectionStore {
             profile.initial_remote_path = normalize_optional_text(request.initial_remote_path);
             profile.transfer_mode = request.transfer_mode;
             profile.secondary_endpoint = secondary_endpoint;
+            profile.pre_connect_command = normalize_optional_text(request.pre_connect_command);
             profile.updated_at = now;
             profile.validate()?;
 
@@ -2390,12 +2411,17 @@ impl ConnectionStore {
                 bail!("Cannot replace and clear a remote desktop credential in one update");
             }
             let requested_credential_ref = normalize_optional_text(request.credential_ref);
-            let mut credential_ref = if request.clear_credential {
+            let empty_password = match &request.credential {
+                Some(value) => value.is_empty(),
+                None => !request.clear_credential && requested_credential_ref.is_none()
+                    && existing.as_ref().is_some_and(|profile| profile.empty_password),
+            };
+            let mut credential_ref = if empty_password || request.clear_credential {
                 None
             } else {
                 requested_credential_ref.or_else(|| old_credential_ref.clone())
             };
-            if request.credential.is_some() && credential_ref.is_none() {
+            if !empty_password && request.credential.is_some() && credential_ref.is_none() {
                 credential_ref = Some(remote_desktop_credential_ref(&id));
             }
 
@@ -2423,9 +2449,11 @@ impl ConnectionStore {
             profile.ssh_gateway_connection_id =
                 normalize_optional_text(request.ssh_gateway_connection_id);
             profile.credential_ref = credential_ref.clone();
+            profile.empty_password = empty_password;
             profile.upstream_proxy = policy;
             profile.read_only = request.read_only;
             profile.session_options = request.session_options;
+            profile.pre_connect_command = normalize_optional_text(request.pre_connect_command);
             profile.updated_at = now;
             profile.validate()?;
             profile.upstream_proxy = self.materialize_upstream_proxy_policy(
@@ -2464,6 +2492,7 @@ impl ConnectionStore {
 
             if old_credential_ref != credential_ref
                 && let Some(stale_reference) = old_credential_ref
+                && !self.credential_reference_ids().contains(&stale_reference)
             {
                 self.delete_or_queue_connection_keychain_entry(stale_reference)?;
             }
@@ -2587,6 +2616,7 @@ impl ConnectionStore {
             .find(|profile| profile.id == profile_id)
             .expect("remote desktop profile checked above");
         profile.credential_ref = Some(reference.clone());
+        profile.empty_password = false;
         profile.updated_at = Utc::now();
         self.save()?;
         Ok(reference)
@@ -2596,10 +2626,13 @@ impl ConnectionStore {
     }
 
     pub fn get_remote_desktop_credential(&self, profile_id: &str) -> Result<Option<SecretString>> {
-        let Some(reference) = self
-            .get_remote_desktop_profile(profile_id)
-            .and_then(|profile| profile.credential_ref.as_deref())
-        else {
+        let Some(profile) = self.get_remote_desktop_profile(profile_id) else {
+            return Ok(None);
+        };
+        if profile.empty_password {
+            return Ok(Some(SecretString::default()));
+        }
+        let Some(reference) = profile.credential_ref.as_deref() else {
             return Ok(None);
         };
         self.keychain.get_optional(reference)
@@ -2622,13 +2655,16 @@ impl ConnectionStore {
         else {
             return Ok(false);
         };
-        let Some(reference) = profile.credential_ref.take() else {
+        let reference = profile.credential_ref.take();
+        if !std::mem::take(&mut profile.empty_password) && reference.is_none() {
             return Ok(false);
-        };
+        }
         profile.updated_at = Utc::now();
         self.record_cleared_credentials(previous_credentials);
         self.save()?;
-        self.delete_or_queue_connection_keychain_entry(reference)?;
+        if let Some(reference) = reference {
+            self.delete_or_queue_connection_keychain_entry(reference)?;
+        }
         Ok(true)
         })();
         audit.changed(&audit_result);
@@ -3668,37 +3704,25 @@ impl ConnectionStore {
         origin: ManagedSshKeyOrigin,
         fallback_name: &str,
     ) -> Result<ManagedSshKeyInfo> {
-        let decoded_key = decode_managed_private_key(&private_key, passphrase.as_ref())?;
-        let fingerprint = fingerprint_public_key(decoded_key.public_key());
-        let public_key = public_key_line_from_private_key(&decoded_key);
+        let ImportedManagedSshKey { key, secret } = prepare_managed_ssh_key(
+            private_key,
+            managed_key_display_name(name, fallback_name),
+            passphrase.as_ref(),
+            origin,
+            false,
+        )?;
         if let Some(existing) = self
             .data
             .managed_ssh_keys
             .iter()
-            .find(|key| key.fingerprint == fingerprint)
+            .find(|existing| existing.fingerprint == key.fingerprint)
         {
             bail!("Managed SSH key already exists: {}", existing.name);
         }
 
-        let id = Uuid::new_v4().to_string();
-        let secret_id = format!("managed-key-{id}");
         // Private key material crosses into the managed secret backend here;
         // ConnectionStoreData keeps only metadata and the secret id.
-        let secret_write = self.store_managed_ssh_key_secret(&secret_id, &private_key)?;
-
-        let now = Utc::now();
-        let key = ManagedSshKey {
-            certificate: None,
-            id,
-            secret_id,
-            name: managed_key_display_name(name, fallback_name),
-            fingerprint,
-            public_key,
-            requires_passphrase: managed_key_requires_passphrase(&private_key, passphrase.as_ref()),
-            origin,
-            created_at: now,
-            updated_at: now,
-        };
+        let secret_write = self.store_managed_ssh_key_secret(&key.secret_id, &secret)?;
         let info = ManagedSshKeyInfo::from(&key);
         self.data.managed_ssh_keys.push(key);
         if let Err(error) = self.save() {

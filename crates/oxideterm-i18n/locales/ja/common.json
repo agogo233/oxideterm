@@ -95,7 +95,6 @@
   "layout": {
     "empty": {
       "title": "OxideTerm",
-      "subtitle": "リモート接続、ターミナル、運用を一つのネイティブワークスペースに",
       "new_connection": "新規接続",
       "new_connection_hint": "リモート接続を作成して保存します",
       "new_local_terminal": "ローカルターミナル",
@@ -1344,9 +1343,28 @@
     "knowledge_base": "ナレッジベースとメモリ",
     "knowledge_base_desc": "Markdown またはテキスト集合を索引化し、セマンティック検索、埋め込み、OxideSens コンテキストに使います。",
     "external_import": "外部接続のインポート",
-    "external_import_desc": "SSH 設定や対応するサードパーティ端末マネージャーから、プレビューと重複処理付きでホストをインポートします。"
+    "external_import_desc": "SSH 設定や対応するサードパーティ端末マネージャーから、プレビューと重複処理付きでホストをインポートします。",
+    "step_overview": "概要",
+    "step_disclaimer": "利用上の注意",
+    "badge_open_source": "無料・オープンソース · GPL-3.0",
+    "badge_pure_rust": "純粋な Rust ネイティブ",
+    "badge_no_webview": "WebView 不使用 · GPUI",
+    "overview_intro": "純粋な Rust と GPUI で構築された無料・オープンソースのネイティブワークスペース。WebView の負荷なく、リモート端末、ファイル転送、トンネル、ホスト監視、AI をひとつに統合します。",
+    "cat_connections": "接続とプロトコル",
+    "cat_files_dev": "ファイルとリモート開発",
+    "cat_ops_ai": "ホスト運用と AI",
+    "cat_security_ext": "セキュリティ・同期・拡張"
+  },
+  "connection": {
+    "pre_connect": {
+      "too_long": "接続前コマンドが長すぎます（最大 {limit} バイト）",
+      "spawn_failed": "接続前コマンドを開始できませんでした",
+      "timeout": "接続前コマンドが {seconds} 秒後にタイムアウトしました",
+      "exit_code": "接続前コマンドが失敗しました（終了コード {code}）"
+    }
   },
   "zen_mode": {
+    "exit": "Zen モードを終了",
     "hint": "Zen モード — {{shortcut}} で終了",
     "hint_unbound": "Zen モード — コマンドパレットから終了できます"
   },
@@ -1357,12 +1375,15 @@
     "workspace": "ワークスペース",
     "merge_into_horizontal": "「{{title}}」に結合（左右分割）",
     "merge_into_vertical": "「{{title}}」に結合（上下分割）",
+    "merge_side_by_side_into": "左右分割で結合",
+    "merge_stacked_into": "上下分割で結合",
     "move_pane_to_tab": "新しいタブに移動",
     "move_pane_to_window": "新しいウィンドウに移動",
     "offline": "オフライン",
     "cancel_reconnect": "再接続をキャンセル",
     "reconnect": "再接続",
     "rename_tab": "タブ名を変更",
+    "edit_connection": "接続を編集",
     "rename_tab_description": "このターミナルタブを識別する名前を入力します。",
     "rename_tab_placeholder": "タブ名",
     "rename_tab_action": "名前を変更",
@@ -1373,6 +1394,7 @@
     "copy_title": "タイトルをコピー",
     "detach_to_window": "新しいウィンドウへ移動",
     "return_to_main_window": "メインウィンドウへ戻す",
+    "switch_to_sidebar": "サイドバーに表示",
     "split_into_active_horizontal": "アクティブなタブに統合（左右分割）",
     "split_into_active_vertical": "アクティブなタブに統合（上下分割）",
     "detached_tab_closed": "このタブは閉じられました。",

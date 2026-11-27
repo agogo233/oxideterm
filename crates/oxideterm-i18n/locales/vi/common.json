@@ -95,7 +95,6 @@
   "layout": {
     "empty": {
       "title": "OxideTerm",
-      "subtitle": "Kết nối từ xa, terminal và vận hành trong một không gian làm việc gốc",
       "new_connection": "Kết nối mới",
       "new_connection_hint": "Tạo và lưu kết nối từ xa",
       "new_local_terminal": "Terminal cục bộ",
@@ -1250,7 +1249,17 @@
     "knowledge_base": "Kho tri thức và bộ nhớ",
     "knowledge_base_desc": "Lập chỉ mục bộ sưu tập Markdown hoặc văn bản cho tìm kiếm ngữ nghĩa, embedding và ngữ cảnh OxideSens.",
     "external_import": "Nhập kết nối bên ngoài",
-    "external_import_desc": "Nhập host từ cấu hình SSH và trình quản lý terminal bên thứ ba được hỗ trợ, có xem trước và xử lý trùng lặp."
+    "external_import_desc": "Nhập host từ cấu hình SSH và trình quản lý terminal bên thứ ba được hỗ trợ, có xem trước và xử lý trùng lặp.",
+    "step_overview": "Tổng quan",
+    "step_disclaimer": "Lưu ý",
+    "badge_open_source": "Miễn phí & Mã nguồn mở · GPL-3.0",
+    "badge_pure_rust": "Rust thuần gốc",
+    "badge_no_webview": "Không WebView · GPUI",
+    "overview_intro": "Không gian làm việc miễn phí mã nguồn mở viết bằng Rust thuần và GPUI, không WebView. Hợp nhất terminal, truyền tệp, tunnel, giám sát máy chủ và AI trong một cửa sổ.",
+    "cat_connections": "Kết nối & Giao thức",
+    "cat_files_dev": "Tệp & Phát triển từ xa",
+    "cat_ops_ai": "Vận hành máy chủ & AI",
+    "cat_security_ext": "Bảo mật, đồng bộ & Mở rộng"
   },
   "migration": {
     "backup_notice": "OxideTerm đã tạo một bản chụp duy nhất cho dữ liệu trước phiên bản 2.0 của bạn. Đây là bản sao phục hồi, không phải cơ chế tự động quay lại phiên bản cũ.",
@@ -1346,7 +1355,16 @@
     "next": "Tiếp theo",
     "continue_button": "Tiếp tục đến OxideTerm 2"
   },
+  "connection": {
+    "pre_connect": {
+      "too_long": "Lệnh trước khi kết nối quá dài (tối đa {limit} byte)",
+      "spawn_failed": "Không thể khởi chạy lệnh trước khi kết nối",
+      "timeout": "Lệnh trước khi kết nối đã quá thời gian sau {seconds} giây",
+      "exit_code": "Lệnh trước khi kết nối thất bại với mã thoát {code}"
+    }
+  },
   "zen_mode": {
+    "exit": "Thoát chế độ Zen",
     "hint": "Chế độ Zen — Nhấn {{shortcut}} để thoát",
     "hint_unbound": "Chế độ Zen — Thoát qua bảng lệnh"
   },
@@ -1357,12 +1375,15 @@
     "workspace": "Không gian làm việc",
     "merge_into_horizontal": "Ghép vào “{{title}}” (cạnh nhau)",
     "merge_into_vertical": "Ghép vào “{{title}}” (trên dưới)",
+    "merge_side_by_side_into": "Ghép cạnh nhau vào",
+    "merge_stacked_into": "Ghép trên dưới vào",
     "move_pane_to_tab": "Chuyển sang thẻ mới",
     "move_pane_to_window": "Chuyển sang cửa sổ mới",
     "offline": "Ngoại tuyến",
     "cancel_reconnect": "Hủy kết nối lại",
     "reconnect": "Kết nối lại",
     "rename_tab": "Đổi tên tab",
+    "edit_connection": "Chỉnh sửa kết nối",
     "rename_tab_description": "Nhập tên để nhận biết tab terminal này.",
     "rename_tab_placeholder": "Tên tab",
     "rename_tab_action": "Đổi tên",
@@ -1373,6 +1394,7 @@
     "copy_title": "Sao chép tiêu đề",
     "detach_to_window": "Chuyển sang cửa sổ mới",
     "return_to_main_window": "Đưa về cửa sổ chính",
+    "switch_to_sidebar": "Hiển thị trong thanh bên",
     "split_into_active_horizontal": "Gộp vào tab đang hoạt động (cạnh nhau)",
     "split_into_active_vertical": "Gộp vào tab đang hoạt động (xếp chồng)",
     "detached_tab_closed": "Tab này đã được đóng.",

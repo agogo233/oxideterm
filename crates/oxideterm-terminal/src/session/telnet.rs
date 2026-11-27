@@ -304,7 +304,7 @@ impl TelnetSession {
             command_tx,
             title: None,
             graphics_ingress: GraphicsIngress::new(graphics_options),
-            graphics: TerminalGraphicsState::default(),
+            graphics: crate::desktop_graphics_state(),
             palette: TerminalPalette::default(),
             output_queue: VecDeque::new(),
             magic_scan: MagicScanWindow::default(),
@@ -386,6 +386,7 @@ impl TelnetSession {
                             sink.interrupt();
                         }
                         self.audit_exit(oxideterm_audit::AuditOutcome::Interrupted);
+                        self.graphics_ingress.end_stream();
                         self.lifecycle = TerminalLifecycle::Exited(None);
                         self.pending_events.push(TerminalEvent::ChildExited(None));
                         report.mark_changed();
@@ -449,6 +450,7 @@ impl TelnetSession {
                         sink.interrupt();
                     }
                     self.audit_exit(oxideterm_audit::AuditOutcome::Failed);
+                    self.graphics_ingress.end_stream();
                     self.lifecycle = TerminalLifecycle::Exited(None);
                     self.feed_utf8_terminal_output(
                         format!("\r\nTelnet connection failed: {error}\r\n").as_bytes(),
@@ -473,6 +475,7 @@ impl TelnetSession {
                         } else {
                             oxideterm_audit::AuditOutcome::Interrupted
                         });
+                        self.graphics_ingress.end_stream();
                         self.lifecycle = TerminalLifecycle::Exited(None);
                         self.pending_events.push(TerminalEvent::ChildExited(None));
                         report.mark_changed();
@@ -669,9 +672,14 @@ impl TelnetSession {
                 self.pending_events.push(TerminalEvent::Bell);
                 false
             }
-            AlacEvent::Wakeup | AlacEvent::MouseCursorDirty => {
+            AlacEvent::Wakeup => {
                 self.pending_events.push(TerminalEvent::Wakeup);
                 true
+            }
+            AlacEvent::MouseCursorDirty => {
+                // Scrolling and mouse-mode changes need repainting, not content invalidation.
+                self.pending_events.push(TerminalEvent::Wakeup);
+                false
             }
             AlacEvent::CursorBlinkingChange => {
                 let blinking = self.term.lock().cursor_style().blinking;
@@ -1037,6 +1045,19 @@ impl TerminalSessionBackend for TelnetSession {
         command_output_text_from_term(&term, mark)
     }
 
+    fn history_capture(
+        &self,
+        alternate: bool,
+        screen: bool,
+        previous: Option<&crate::TerminalHistoryStamp>,
+        byte_limit: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<crate::TerminalHistoryCapture, crate::TerminalHistoryError> {
+        let term = self.term.clone();
+        let term = term.lock();
+        crate::history::freeze_history(&term, alternate, screen, previous, byte_limit, cancelled)
+    }
+
     fn buffer_text(&self) -> String {
         let term = self.term.lock();
         terminal_buffer_text_from_term(&term, self.resize.cols)
@@ -1092,7 +1113,12 @@ impl TerminalSessionBackend for TelnetSession {
         )
     }
 
-    fn snapshot_with_display_offset(&self, display_offset: usize, rows: usize) -> TerminalSnapshot {
+    fn snapshot_with_display_offset(
+        &self,
+        display_offset: usize,
+        rows: usize,
+        previous: Option<&TerminalSnapshot>,
+    ) -> TerminalSnapshot {
         let term = self.term.lock();
         snapshot_from_term_with_display_offset(
             &term,
@@ -1106,6 +1132,7 @@ impl TerminalSessionBackend for TelnetSession {
             &self.palette,
             display_offset,
             rows,
+            previous,
         )
     }
 
@@ -1267,6 +1294,19 @@ async fn run_telnet_worker(
     mut command_rx: tokio::sync::mpsc::Receiver<TelnetCommand>,
     worker_tx: crate::backpressure::ByteBoundedSender<TelnetWorkerEvent>,
 ) {
+    if let Some(command) = config.pre_connect_command.clone()
+        && let Err(failure) = crate::local_command::run_pre_connect_command_async(
+            command,
+            crate::local_command::PRE_CONNECT_COMMAND_TIMEOUT,
+        )
+        .await
+    {
+        // No dial happens until the local gate succeeds.
+        let _ = worker_tx.send_control(TelnetWorkerEvent::Failed(
+            crate::local_command::pre_connect_failure_message(None, failure),
+        ));
+        return;
+    }
     let dial = oxideterm_network_proxy::tcp::dial_initial_tcp(
         &config.host,
         config.port,
@@ -1463,6 +1503,7 @@ mod telnet_tests {
         };
         let mut session = TelnetSession::new_with_login(
             TelnetSessionConfig {
+                pre_connect_command: None,
                 line_endings: Default::default(),
                 host: "127.0.0.1".to_string(),
                 port,
@@ -1628,6 +1669,7 @@ mod telnet_tests {
                 .session("telnet", "pressure-fixture");
             let mut session = TelnetSession::new_with_login(
                 TelnetSessionConfig {
+                    pre_connect_command: None,
                     line_endings: Default::default(),
                     host: "127.0.0.1".into(),
                     port,
@@ -1742,6 +1784,7 @@ mod telnet_tests {
             .session("telnet", &format!("127.0.0.1:{port}"));
         let mut session = TelnetSession::new_with_login(
             TelnetSessionConfig {
+                pre_connect_command: None,
                 line_endings: Default::default(),
                 host: "127.0.0.1".to_string(),
                 port,
@@ -1804,6 +1847,7 @@ mod telnet_tests {
             .session("telnet", &format!("127.0.0.1:{port}"));
         let mut session = TelnetSession::new_with_login(
             TelnetSessionConfig {
+                pre_connect_command: None,
                 line_endings: Default::default(),
                 host: "127.0.0.1".to_string(),
                 port,

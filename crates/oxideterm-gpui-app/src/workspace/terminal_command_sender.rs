@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
+use std::{cell::Cell, rc::Rc};
 
 use gpui::{AppContext, Context, Entity, Task, Timer, WeakEntity};
 use oxideterm_gpui_editor::{
@@ -22,7 +23,6 @@ pub(super) const TERMINAL_SENDER_DEFAULT_HEIGHT: f32 = 280.0;
 pub(super) const TERMINAL_SENDER_MIN_HEIGHT: f32 = 260.0;
 pub(super) const TERMINAL_SENDER_MAX_VIEWPORT_RATIO: f32 = 0.65;
 const TERMINAL_SENDER_MIN_TERMINAL_HEIGHT: f32 = 180.0;
-const TERMINAL_SENDER_WINDOW_CHROME_RESERVE: f32 = 96.0;
 pub(super) const TERMINAL_SENDER_RESIZE_HOTZONE_HEIGHT: f32 = 14.0;
 pub(super) const TERMINAL_SENDER_MIN_INTERVAL_MS: u64 = 20;
 pub(super) const TERMINAL_SENDER_MAX_INTERVAL_MS: u64 = 60_000;
@@ -71,6 +71,17 @@ enum TerminalCommandSenderLayout {
 }
 
 impl TerminalCommandSenderLayout {
+    fn panel_height(self, preferred_height: f32, available_height: f32) -> f32 {
+        match self {
+            Self::Hidden => 0.0,
+            // The compact input is fixed chrome. Reserving terminal space here
+            // would make it compete with the quick-command dock's own reserve.
+            Self::Compact => super::terminal_command_bar::TERMINAL_SENDER_COMPACT_HEIGHT
+                .min(available_height.max(0.0)),
+            Self::Expanded => adjusted_sender_panel_height(preferred_height, 0.0, available_height),
+        }
+    }
+
     fn toggled_visibility(self) -> Self {
         if self == Self::Hidden {
             Self::Compact
@@ -90,11 +101,8 @@ impl TerminalCommandSenderLayout {
     }
 
     fn editor_presentation(self) -> EditorPresentation {
-        if self == Self::Expanded {
-            EditorPresentation::Document
-        } else {
-            EditorPresentation::Inline
-        }
+        let _ = self;
+        EditorPresentation::Inline
     }
 }
 
@@ -178,13 +186,21 @@ struct TerminalCommandSenderRunTarget {
     pane: WeakEntity<TerminalPane>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CompactSuggestionMode {
+    Automatic,
+    History,
+    Dismissed,
+}
+
 /// Owns sender documents, target snapshots, timers, cancellation, and progress.
 pub(super) struct TerminalCommandSenderEntity {
     layout: TerminalCommandSenderLayout,
     compact_focused: bool,
-    compact_suggestions_open: bool,
+    compact_suggestion_mode: CompactSuggestionMode,
     compact_suggestion_highlighted: Option<usize>,
     panel_height: f32,
+    pub(super) available_height: Rc<Cell<f32>>,
     resize_drag: Option<TerminalCommandSenderResizeDrag>,
     documents: Vec<TerminalCommandSenderDocument>,
     active_document_id: TerminalCommandSenderId,
@@ -217,9 +233,10 @@ impl TerminalCommandSenderEntity {
         Self {
             layout: TerminalCommandSenderLayout::Compact,
             compact_focused: false,
-            compact_suggestions_open: false,
+            compact_suggestion_mode: CompactSuggestionMode::Automatic,
             compact_suggestion_highlighted: None,
             panel_height: TERMINAL_SENDER_DEFAULT_HEIGHT,
+            available_height: Rc::new(Cell::new(0.0)),
             resize_drag: None,
             documents: vec![first],
             active_document_id: first_id,
@@ -352,8 +369,8 @@ impl TerminalCommandSenderEntity {
         }
     }
 
-    pub(super) fn compact_suggestions_open(&self) -> bool {
-        self.compact_suggestions_open
+    pub(super) fn compact_suggestion_mode(&self) -> CompactSuggestionMode {
+        self.compact_suggestion_mode
     }
 
     pub(super) fn compact_suggestion_highlighted(&self) -> Option<usize> {
@@ -364,6 +381,7 @@ impl TerminalCommandSenderEntity {
         &mut self,
         suggestions_len: usize,
         move_down: bool,
+        mode: CompactSuggestionMode,
         cx: &mut Context<Self>,
     ) -> Option<usize> {
         if suggestions_len == 0 {
@@ -371,6 +389,9 @@ impl TerminalCommandSenderEntity {
                 cx.notify();
             }
             return None;
+        }
+        if self.compact_suggestion_mode != mode {
+            self.compact_suggestion_highlighted = None;
         }
         let last = suggestions_len.saturating_sub(1);
         let next = if move_down {
@@ -382,7 +403,7 @@ impl TerminalCommandSenderEntity {
                 .map(|index| index.saturating_sub(1))
                 .unwrap_or(last)
         };
-        self.compact_suggestions_open = true;
+        self.compact_suggestion_mode = mode;
         self.compact_suggestion_highlighted = Some(next);
         cx.notify();
         Some(next)
@@ -390,13 +411,20 @@ impl TerminalCommandSenderEntity {
 
     pub(super) fn dismiss_compact_suggestions(&mut self) -> bool {
         let had_highlight = self.compact_suggestion_highlighted.take().is_some();
-        let changed = self.compact_suggestions_open || had_highlight;
-        self.compact_suggestions_open = false;
+        let changed =
+            self.compact_suggestion_mode != CompactSuggestionMode::Automatic || had_highlight;
+        self.compact_suggestion_mode = CompactSuggestionMode::Automatic;
         changed
     }
 
+    pub(super) fn hide_compact_suggestions(&mut self, cx: &mut Context<Self>) {
+        self.compact_suggestion_mode = CompactSuggestionMode::Dismissed;
+        self.compact_suggestion_highlighted = None;
+        cx.notify();
+    }
+
     pub(super) fn show_compact_history(&mut self, cx: &mut Context<Self>) {
-        self.compact_suggestions_open = true;
+        self.compact_suggestion_mode = CompactSuggestionMode::History;
         self.compact_suggestion_highlighted = None;
         cx.notify();
     }
@@ -449,7 +477,13 @@ impl TerminalCommandSenderEntity {
         cx: &mut Context<Self>,
     ) -> TerminalCommandSenderId {
         if !self.is_expanded() {
-            return self.replace_active_compact_text(text, cx);
+            if contains_line_break(&text) {
+                // Single-line compact input cannot display or edit multiline commands;
+                // promote to the multiline sender editor automatically.
+                self.set_expanded(true, cx);
+            } else {
+                return self.replace_active_compact_text(text, cx);
+            }
         }
         let (sender_id, editor) = self.editable_active_editor(cx);
         editor.update(cx, |editor, cx| {
@@ -466,23 +500,27 @@ impl TerminalCommandSenderEntity {
         cx: &mut Context<Self>,
     ) -> TerminalCommandSenderId {
         if !self.is_expanded() {
-            let sender_id = self.editable_active_document_id(cx);
-            if let Some(document) = self.document_mut(sender_id) {
-                if separate_with_space
-                    && document
-                        .compact_draft
-                        .chars()
-                        .next_back()
-                        .is_some_and(|last| !last.is_whitespace())
-                {
-                    document.compact_draft.push(' ');
+            if contains_line_break(suffix) {
+                self.set_expanded(true, cx);
+            } else {
+                let sender_id = self.editable_active_document_id(cx);
+                if let Some(document) = self.document_mut(sender_id) {
+                    if separate_with_space
+                        && document
+                            .compact_draft
+                            .chars()
+                            .next_back()
+                            .is_some_and(|last| !last.is_whitespace())
+                    {
+                        document.compact_draft.push(' ');
+                    }
+                    document.compact_draft.push_str(suffix);
+                    document.failure = None;
+                    self.dismiss_compact_suggestions();
+                    cx.notify();
                 }
-                document.compact_draft.push_str(suffix);
-                document.failure = None;
-                self.dismiss_compact_suggestions();
-                cx.notify();
+                return sender_id;
             }
-            return sender_id;
         }
         let (sender_id, editor) = self.editable_active_editor(cx);
         let mut text = Zeroizing::new(editor.read(cx).buffer().text());
@@ -1058,21 +1096,17 @@ impl TerminalCommandSenderEntity {
             .find(|document| document.id == sender_id)
     }
 
-    pub(super) fn panel_height_for_viewport(&self, viewport_height: f32) -> f32 {
-        adjusted_sender_panel_height(self.panel_height, 0.0, viewport_height)
+    pub(super) fn panel_height(&self) -> f32 {
+        self.layout
+            .panel_height(self.panel_height, self.available_height.get())
     }
 
     pub(super) fn is_resizing(&self) -> bool {
         self.resize_drag.is_some()
     }
 
-    pub(super) fn start_resize(
-        &mut self,
-        cursor_y: gpui::Pixels,
-        viewport_height: f32,
-        cx: &mut Context<Self>,
-    ) {
-        let current_height = self.panel_height_for_viewport(viewport_height);
+    pub(super) fn start_resize(&mut self, cursor_y: gpui::Pixels, cx: &mut Context<Self>) {
+        let current_height = self.panel_height();
         self.panel_height = current_height;
         self.resize_drag = Some(TerminalCommandSenderResizeDrag {
             start_cursor_y: cursor_y,
@@ -1084,7 +1118,6 @@ impl TerminalCommandSenderEntity {
     pub(super) fn update_resize(
         &mut self,
         cursor_y: gpui::Pixels,
-        viewport_height: f32,
         dragging: bool,
         cx: &mut Context<Self>,
     ) {
@@ -1098,7 +1131,7 @@ impl TerminalCommandSenderEntity {
         let next_height = adjusted_sender_panel_height(
             drag.start_height,
             f32::from(cursor_y - drag.start_cursor_y),
-            viewport_height,
+            self.available_height.get(),
         );
         if (next_height - self.panel_height).abs() >= f32::EPSILON {
             self.panel_height = next_height;
@@ -1112,9 +1145,12 @@ impl TerminalCommandSenderEntity {
         }
     }
 
-    pub(super) fn reset_height(&mut self, viewport_height: f32, cx: &mut Context<Self>) {
-        let height =
-            adjusted_sender_panel_height(TERMINAL_SENDER_DEFAULT_HEIGHT, 0.0, viewport_height);
+    pub(super) fn reset_height(&mut self, cx: &mut Context<Self>) {
+        let height = adjusted_sender_panel_height(
+            TERMINAL_SENDER_DEFAULT_HEIGHT,
+            0.0,
+            self.available_height.get(),
+        );
         let changed = (height - self.panel_height).abs() >= f32::EPSILON;
         self.panel_height = height;
         self.resize_drag = None;
@@ -1229,16 +1265,17 @@ fn plan_failure(error: TerminalSenderPlanError) -> TerminalCommandSenderFailure 
     }
 }
 
-fn adjusted_sender_panel_height(start_height: f32, delta_y: f32, viewport_height: f32) -> f32 {
+fn contains_line_break(text: &str) -> bool {
+    text.contains('\n') || text.contains('\r')
+}
+
+fn adjusted_sender_panel_height(start_height: f32, delta_y: f32, available_height: f32) -> f32 {
     // Moving the divider upward grows the bottom sender panel.
-    let ratio_limit = viewport_height * TERMINAL_SENDER_MAX_VIEWPORT_RATIO;
-    let terminal_limit = viewport_height
-        - TERMINAL_SENDER_WINDOW_CHROME_RESERVE
-        - TERMINAL_SENDER_MIN_TERMINAL_HEIGHT;
-    let maximum = ratio_limit
-        .min(terminal_limit)
-        .max(TERMINAL_SENDER_MIN_HEIGHT);
-    (start_height - delta_y).clamp(TERMINAL_SENDER_MIN_HEIGHT, maximum)
+    let ratio_limit = available_height * TERMINAL_SENDER_MAX_VIEWPORT_RATIO;
+    let terminal_limit = (available_height - TERMINAL_SENDER_MIN_TERMINAL_HEIGHT).max(0.0);
+    let maximum = ratio_limit.min(terminal_limit).max(0.0);
+    // The preferred minimum must yield to the terminal when the surface is small.
+    (start_height - delta_y).clamp(TERMINAL_SENDER_MIN_HEIGHT.min(maximum), maximum)
 }
 
 #[cfg(test)]
@@ -1255,6 +1292,38 @@ mod tests {
             paste: "Paste".to_string(),
             select_all: "Select all".to_string(),
         }
+    }
+
+    #[test]
+    fn sender_height_reserves_terminal_space_in_the_measured_surface() {
+        for (available, requested, delta, expected) in [
+            (800.0, 280.0, 0.0, 280.0),
+            (800.0, 280.0, -1000.0, 520.0),
+            (400.0, 280.0, 0.0, 220.0),
+            (200.0, 280.0, 0.0, 20.0),
+            (120.0, 280.0, 0.0, 0.0),
+            (0.0, 280.0, 0.0, 0.0),
+        ] {
+            assert_eq!(
+                adjusted_sender_panel_height(requested, delta, available),
+                expected
+            );
+        }
+        for available in [180.0, 200.0, 400.0] {
+            assert_eq!(
+                TerminalCommandSenderLayout::Compact.panel_height(280.0, available),
+                super::super::terminal_command_bar::TERMINAL_SENDER_COMPACT_HEIGHT,
+                "compact input must remain stable while the adjacent dock adjusts its height",
+            );
+        }
+        assert_eq!(
+            TerminalCommandSenderLayout::Compact.panel_height(280.0, 12.0),
+            12.0
+        );
+        assert_eq!(
+            TerminalCommandSenderLayout::Hidden.panel_height(280.0, 400.0),
+            0.0
+        );
     }
 
     #[test]
@@ -1306,6 +1375,54 @@ mod tests {
     }
 
     #[gpui::test]
+    fn multiline_text_auto_expands_compact_sender_and_preserves_lines(cx: &mut TestAppContext) {
+        let sender = cx.new(|cx| {
+            TerminalCommandSenderEntity::new(
+                default_tokens(),
+                "Command".to_string(),
+                "Commands".to_string(),
+                test_context_menu_labels(),
+                cx,
+            )
+        });
+
+        sender.update(cx, |sender, cx| {
+            sender.replace_active_text("echo single".to_string(), cx);
+            assert!(!sender.is_expanded());
+            assert_eq!(sender.active_compact_draft(), Some("echo single"));
+        });
+
+        let multiline = "vllm serve /models/qwen \\\n  --host 0.0.0.0 \\\n  --port 1234";
+        sender.update(cx, |sender, cx| {
+            sender.replace_active_text(multiline.to_string(), cx);
+            assert!(sender.is_expanded());
+        });
+        let editor = sender
+            .read_with(cx, |sender, _cx| {
+                sender
+                    .active_document_snapshot()
+                    .map(|snapshot| snapshot.editor)
+            })
+            .expect("active sender editor");
+        assert_eq!(
+            editor.read_with(cx, |editor, _cx| editor.buffer().text()),
+            multiline
+        );
+
+        sender.update(cx, |sender, cx| {
+            sender.set_expanded(false, cx);
+            sender.replace_active_text("docker run".to_string(), cx);
+            assert!(!sender.is_expanded());
+            sender.append_active_text("--rm \\\n  alpine", true, cx);
+            assert!(sender.is_expanded());
+        });
+        assert_eq!(
+            editor.read_with(cx, |editor, _cx| editor.buffer().text()),
+            "docker run --rm \\\n  alpine"
+        );
+    }
+
+    #[gpui::test]
     fn compact_suggestion_selection_starts_at_the_directional_edge(cx: &mut TestAppContext) {
         let sender = cx.new(|cx| {
             TerminalCommandSenderEntity::new(
@@ -1318,21 +1435,22 @@ mod tests {
         });
 
         sender.update(cx, |sender, cx| {
+            let mode = CompactSuggestionMode::History;
             assert_eq!(
-                sender.move_compact_suggestion_selection(3, true, cx),
+                sender.move_compact_suggestion_selection(3, true, mode, cx),
                 Some(0)
             );
             assert_eq!(
-                sender.move_compact_suggestion_selection(3, true, cx),
+                sender.move_compact_suggestion_selection(3, true, mode, cx),
                 Some(1)
             );
             assert_eq!(
-                sender.move_compact_suggestion_selection(3, false, cx),
+                sender.move_compact_suggestion_selection(3, false, mode, cx),
                 Some(0)
             );
-            assert!(sender.dismiss_compact_suggestions());
+            sender.dismiss_compact_suggestions();
             assert_eq!(
-                sender.move_compact_suggestion_selection(3, false, cx),
+                sender.move_compact_suggestion_selection(3, false, mode, cx),
                 Some(2)
             );
         });

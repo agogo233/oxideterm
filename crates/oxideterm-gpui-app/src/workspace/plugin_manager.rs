@@ -152,7 +152,6 @@ pub(super) struct NativePluginManagerState {
     marketplace_updates_only: bool,
     marketplace_expanded_ids: HashSet<String>,
     package_manager_expanded: bool,
-    pub(super) custom_acp_expanded: bool,
     pub(super) marketplace_entries: Vec<plugin_host::NativePluginRegistryEntry>,
     pub(super) catalog_version: u32,
     pub(super) history_page_ids: Vec<String>,
@@ -197,7 +196,6 @@ impl NativePluginManagerState {
             marketplace_updates_only: false,
             marketplace_expanded_ids: HashSet::new(),
             package_manager_expanded: false,
-            custom_acp_expanded: false,
             marketplace_entries: Vec::new(),
             catalog_version: 1,
             history_page_ids: Vec::new(),
@@ -552,7 +550,7 @@ impl WorkspaceApp {
             .min_w(px(0.0))
             .bg(plugin_manager_root_bg(theme.bg, has_background))
             .text_color(rgb(theme.text))
-            .on_scroll_wheel(cx.listener(|this, _event, _window, cx| {
+            .on_scroll(cx.listener(|this, _event, _window, cx| {
                 if this.open_settings_select == Some(SettingsSelect::PluginMarketplaceSort) {
                     this.close_settings_select();
                     this.clear_settings_select_anchors();
@@ -859,21 +857,35 @@ impl WorkspaceApp {
                 manager.previous_tab,
             )
         };
+        let installed_label = self.i18n.t("plugin.tab_installed");
+        let installed_badge = plugin_count.to_string();
+        let marketplace_label = self.i18n.t("plugin.tab_marketplace");
+        let marketplace_badge =
+            (update_count > 0).then(|| format!("{update_count} {}", self.i18n.t("plugin.updates")));
+        let tab_bar_width = oxideterm_gpui_ui::estimate_segmented_control_width(
+            &self.tokens,
+            PLUGIN_MANAGER_TAB_BAR_WIDTH,
+            540.0,
+            true,
+            [
+                (installed_label.as_str(), Some(installed_badge.as_str())),
+                (marketplace_label.as_str(), marketplace_badge.as_deref()),
+            ],
+        );
         let items = vec![
             self.render_native_plugin_tab_button(
                 NativePluginManagerTab::Installed,
                 LucideIcon::Puzzle,
-                self.i18n.t("plugin.tab_installed"),
-                Some(plugin_count.to_string()),
+                installed_label,
+                Some(installed_badge),
                 has_background,
                 cx,
             ),
             self.render_native_plugin_tab_button(
                 NativePluginManagerTab::Marketplace,
                 LucideIcon::Network,
-                self.i18n.t("plugin.tab_marketplace"),
-                (update_count > 0)
-                    .then(|| format!("{update_count} {}", self.i18n.t("plugin.updates"))),
+                marketplace_label,
+                marketplace_badge,
                 has_background,
                 cx,
             ),
@@ -889,7 +901,7 @@ impl WorkspaceApp {
                     active_index,
                 ))
                 .has_background_image(has_background)
-                .compact(PLUGIN_MANAGER_TAB_BAR_WIDTH),
+                .compact(tab_bar_width),
             items,
         )
         .into_any_element()
@@ -1036,7 +1048,7 @@ impl WorkspaceApp {
             .child(self.render_plugin_tag_filter(NativePluginManagerTab::Installed, cx))
             .when(
                 self.plugin_manager_state(cx).installed_tag.as_deref() == Some("acp"),
-                |card| card.child(self.ai_acp_agents_section(self.settings_store.settings(), cx)),
+                |card| card.child(self.settings_views.acp_settings.clone()),
             );
         let range = self.update_plugin_manager_state(cx, |manager| {
             manager.pagination[0].range(plugin_rows.len())
@@ -1221,16 +1233,38 @@ impl WorkspaceApp {
                         .min_w(px(200.0))
                         .flex_1(),
                     )
-                    .child(self.settings_select_control(
-                        SettingsSelect::PluginMarketplaceSort,
-                        self.i18n.t("plugin.marketplace_sort").replace(
-                            "{{order}}",
-                            &self.i18n.t(plugin_marketplace_sort_label(sort)),
-                        ),
-                        false,
-                        Some(self.tokens.metrics.settings_select_width),
-                        cx,
-                    )),
+                    .child({
+                        let sort_template = self.i18n.t("plugin.marketplace_sort");
+                        let sort_labels = [
+                            oxideterm_settings::PluginMarketplaceSort::Name,
+                            oxideterm_settings::PluginMarketplaceSort::RecentUpdates,
+                            oxideterm_settings::PluginMarketplaceSort::NewestListings,
+                        ]
+                        .map(|option| {
+                            sort_template.replace(
+                                "{{order}}",
+                                &self.i18n.t(plugin_marketplace_sort_label(option)),
+                            )
+                        });
+                        // Keep one stable width across all sort options so
+                        // switching order never shifts the search bar.
+                        let sort_width = oxideterm_gpui_ui::select::estimate_select_trigger_width(
+                            &self.tokens,
+                            self.tokens.metrics.settings_select_width,
+                            360.0,
+                            sort_labels.iter().map(String::as_str),
+                        );
+                        self.settings_select_control(
+                            SettingsSelect::PluginMarketplaceSort,
+                            sort_template.replace(
+                                "{{order}}",
+                                &self.i18n.t(plugin_marketplace_sort_label(sort)),
+                            ),
+                            false,
+                            Some(sort_width),
+                            cx,
+                        )
+                    }),
             )
             .child(
                 div()
@@ -1357,6 +1391,10 @@ impl WorkspaceApp {
     ) {
         if add_custom {
             self.edit_settings(oxideterm_settings_model::ai_add_acp_agent, cx);
+            self.settings_workspace.update(cx, |state, cx| {
+                state.ai_acp_expanded = true;
+                cx.notify();
+            });
         }
         self.open_plugin_manager_tab(window, cx);
         self.update_plugin_manager_state(cx, |manager| {
@@ -1364,7 +1402,6 @@ impl WorkspaceApp {
             manager.active_tab = NativePluginManagerTab::Installed;
             manager.installed_tag = Some("acp".into());
             manager.pagination[0].page = 0;
-            manager.custom_acp_expanded |= add_custom;
             manager.section_list_state.splice(
                 PLUGIN_MANAGER_TABBED_CONTENT_SECTION_INDEX
                     ..PLUGIN_MANAGER_TABBED_CONTENT_SECTION_INDEX + 1,
@@ -2362,7 +2399,7 @@ impl WorkspaceApp {
     ) -> Div {
         let theme = self.tokens.ui;
         let text_color = theme.text_muted;
-        let hover_bg = rgb(theme.bg_panel);
+        let hover_bg = rgb(theme.bg_hover);
         div()
             .rounded(px(self.tokens.radii.md))
             .border_1()
@@ -2421,7 +2458,7 @@ impl WorkspaceApp {
                 CursorStyle::Arrow
             })
             .when(listener.is_none(), |button| button.opacity(0.45))
-            .hover(move |button| button.bg(rgb(theme.bg_panel)))
+            .hover(move |button| button.bg(rgb(theme.bg_hover)))
             .child(Self::render_lucide_icon(
                 icon,
                 PLUGIN_MANAGER_ACTION_ICON_SIZE,
@@ -2857,7 +2894,7 @@ impl WorkspaceApp {
 
         if overwrite {
             self.stop_acp_plugin(expected_id.as_deref(), cx);
-            self.acp_entity.update(cx, |entity, _cx| {
+            self.ai.acp.update(cx, |entity, _cx| {
                 entity.begin_plugin_update(expected_id.as_deref())
             });
         }
@@ -2981,7 +3018,8 @@ impl WorkspaceApp {
                     settings.add_background_pack_images(&imported_backgrounds, cx);
                 });
                 if was_installing && self.plugin_manager_state(cx).active_install.is_none() {
-                    self.acp_entity
+                    self.ai
+                        .acp
                         .update(cx, |entity, _| entity.finish_plugin_update());
                 }
                 if bootstrap_runtime {
@@ -3673,7 +3711,6 @@ impl WorkspaceApp {
             .when(
                 plugin.runtime_plan.helper_entry("acp", "acp", 1).is_some(),
                 |details| {
-                    let settings = self.settings_store.settings();
                     details
                         .child(
                             div()
@@ -3682,17 +3719,7 @@ impl WorkspaceApp {
                                 .text_color(rgb(theme.text_muted))
                                 .child(self.i18n.t("plugin.acp_setup_hint")),
                         )
-                        .children(
-                            settings
-                                .ai
-                                .acp_agents
-                                .iter()
-                                .enumerate()
-                                .filter(|(_, agent)| {
-                                    agent.plugin_id.as_deref() == Some(manifest.id.as_str())
-                                })
-                                .map(|(index, agent)| self.ai_acp_agent_card(index, agent, cx)),
-                        )
+                        .child(self.settings_views.acp_plugin_settings(&manifest.id, cx))
                 },
             )
             .into_any_element()
@@ -3824,19 +3851,7 @@ fn normalized_optional_string(value: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.to_string())
 }
 
-pub(super) fn plugin_marketplace_sort_label(
-    sort: oxideterm_settings::PluginMarketplaceSort,
-) -> &'static str {
-    match sort {
-        oxideterm_settings::PluginMarketplaceSort::Name => "plugin.marketplace_sort_name",
-        oxideterm_settings::PluginMarketplaceSort::RecentUpdates => {
-            "plugin.marketplace_sort_updated"
-        }
-        oxideterm_settings::PluginMarketplaceSort::NewestListings => {
-            "plugin.marketplace_sort_newest"
-        }
-    }
-}
+use oxideterm_gpui_settings_view::select_menu::plugin_marketplace_sort_label;
 
 fn sort_plugin_marketplace_entries(
     entries: &mut [plugin_host::NativePluginRegistryEntry],
@@ -4243,8 +4258,15 @@ mod tests {
         std::fs::write(&license, "Packaged license").unwrap();
         let resolved =
             native_plugin_package_document_url(&root, &["LICENSE", "LICENSE.txt"]).unwrap();
+        // Windows canonicalizes to verbatim paths while `to_file_path` drops the
+        // prefix, so compare both sides through the same canonical form.
         assert_eq!(
-            url::Url::parse(&resolved).unwrap().to_file_path().unwrap(),
+            url::Url::parse(&resolved)
+                .unwrap()
+                .to_file_path()
+                .unwrap()
+                .canonicalize()
+                .unwrap(),
             license.canonicalize().unwrap()
         );
         assert_eq!(native_plugin_package_document_url(&root, &["NOTICE"]), None);

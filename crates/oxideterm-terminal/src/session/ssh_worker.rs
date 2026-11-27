@@ -116,10 +116,14 @@ impl SshPtySession {
         graphics: GraphicsOptions,
         encoding: TerminalEncoding,
         scrollback: usize,
+        initial_palette: TerminalPalette,
     ) -> Self {
-        Self::from_core(SshPtyCore::new_with_audit(
-            config, audit, cols, rows, graphics, encoding, scrollback,
-        ))
+        let mut core =
+            SshPtyCore::new_with_audit(config, audit, cols, rows, graphics, encoding, scrollback);
+        // Initialize before the parser worker can publish a default-colored frame.
+        // Later palette changes remain queued to avoid blocking the UI on parsing.
+        core.set_palette(initial_palette);
+        Self::from_core(core)
     }
 
     fn from_core(core: SshPtyCore) -> Self {
@@ -1056,6 +1060,19 @@ impl TerminalSessionBackend for SshPtySession {
         self.shared.core.lock().command_output_text(mark)
     }
 
+    fn history_capture(
+        &self,
+        alternate: bool,
+        screen: bool,
+        previous: Option<&crate::TerminalHistoryStamp>,
+        byte_limit: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<crate::TerminalHistoryCapture, crate::TerminalHistoryError> {
+        self.shared
+            .core
+            .lock()
+            .history_capture(alternate, screen, previous, byte_limit, cancelled)
+    }
     fn buffer_text(&self) -> String {
         self.shared.core.lock().buffer_text()
     }
@@ -1072,11 +1089,16 @@ impl TerminalSessionBackend for SshPtySession {
         self.shared.core.lock().snapshot_incremental(previous)
     }
 
-    fn snapshot_with_display_offset(&self, display_offset: usize, rows: usize) -> TerminalSnapshot {
+    fn snapshot_with_display_offset(
+        &self,
+        display_offset: usize,
+        rows: usize,
+        previous: Option<&TerminalSnapshot>,
+    ) -> TerminalSnapshot {
         self.shared
             .core
             .lock()
-            .snapshot_with_display_offset(display_offset, rows)
+            .snapshot_with_display_offset(display_offset, rows, previous)
     }
 
     fn terminate_active_task(&mut self) -> Result<()> {

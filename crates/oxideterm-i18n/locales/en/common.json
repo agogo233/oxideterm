@@ -95,7 +95,6 @@
   "layout": {
     "empty": {
       "title": "OxideTerm",
-      "subtitle": "Remote connections, terminals, and operations in one native workspace",
       "new_connection": "New Connection",
       "new_connection_hint": "Create and save a remote connection",
       "new_local_terminal": "Local Terminal",
@@ -1344,11 +1343,30 @@
     "knowledge_base": "Knowledge base and memory",
     "knowledge_base_desc": "Index Markdown or text collections for semantic search, embeddings, and OxideSens context.",
     "external_import": "External connection import",
-    "external_import_desc": "Import hosts from SSH config and supported third-party terminal managers with preview and duplicate handling."
+    "external_import_desc": "Import hosts from SSH config and supported third-party terminal managers with preview and duplicate handling.",
+    "step_overview": "Overview",
+    "step_disclaimer": "Notice",
+    "badge_open_source": "Free & Open Source · GPL-3.0",
+    "badge_pure_rust": "Pure Rust Native",
+    "badge_no_webview": "No WebView · GPUI",
+    "overview_intro": "A free, open-source desktop workspace built in pure Rust with GPUI — no Electron or WebView overhead. Unify remote shells, file transfers, tunnels, host tools, and AI in one window.",
+    "cat_connections": "Connections & Protocols",
+    "cat_files_dev": "Files & Remote Dev",
+    "cat_ops_ai": "Host Ops & AI",
+    "cat_security_ext": "Security, Sync & Extensions"
   },
   "zen_mode": {
+    "exit": "Exit Zen Mode",
     "hint": "Zen Mode — Press {{shortcut}} to exit",
     "hint_unbound": "Zen Mode — Exit from the command palette"
+  },
+  "connection": {
+    "pre_connect": {
+      "too_long": "Pre-connect command is too long (max {limit} bytes)",
+      "spawn_failed": "Pre-connect command could not start",
+      "timeout": "Pre-connect command timed out after {seconds} seconds",
+      "exit_code": "Pre-connect command failed with exit code {code}"
+    }
   },
   "tabbar": {
     "zoom_pane": "Enlarge pane",
@@ -1357,12 +1375,15 @@
     "workspace": "Workspace",
     "merge_into_horizontal": "Merge into “{{title}}” (side by side)",
     "merge_into_vertical": "Merge into “{{title}}” (stacked)",
+    "merge_side_by_side_into": "Merge side by side into",
+    "merge_stacked_into": "Merge stacked into",
     "move_pane_to_tab": "Move to new tab",
     "move_pane_to_window": "Move to new window",
     "offline": "Offline",
     "cancel_reconnect": "Cancel reconnect",
     "reconnect": "Reconnect",
     "rename_tab": "Rename tab",
+    "edit_connection": "Edit connection",
     "rename_tab_description": "Enter a name to identify this terminal tab.",
     "rename_tab_placeholder": "Tab name",
     "rename_tab_action": "Rename",
@@ -1373,6 +1394,7 @@
     "copy_title": "Copy Title",
     "detach_to_window": "Move to New Window",
     "return_to_main_window": "Return to Main Window",
+    "switch_to_sidebar": "Show in Sidebar",
     "split_into_active_horizontal": "Merge into Active Tab (Side by Side)",
     "split_into_active_vertical": "Merge into Active Tab (Stacked)",
     "detached_tab_closed": "This tab was closed.",

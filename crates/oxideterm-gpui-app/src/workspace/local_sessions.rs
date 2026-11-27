@@ -1,6 +1,9 @@
-use super::new_connection::{NewConnectionSubmitAction, NewConnectionTransport};
+use super::new_connection::NewConnectionTransport;
 use super::*;
-use oxideterm_connections::SaveLocalTerminalProfileRequest;
+use oxideterm_gpui_connections::submission::LocalFormSubmission;
+use oxideterm_gpui_settings_view::local_terminal::{
+    effective_local_shells, expand_local_terminal_cwd,
+};
 
 #[derive(Clone)]
 pub(super) struct LocalTerminalInstance {
@@ -30,6 +33,72 @@ pub(super) fn local_profile_node_id(id: &str) -> NodeId {
 }
 
 impl WorkspaceApp {
+    pub(in crate::workspace) fn local_terminal_config(&self) -> LocalPtyConfig {
+        let settings = &self.settings_store.settings().local_terminal;
+        let effective_shells = effective_local_shells(
+            &self.local_shells,
+            settings.git_bash_path.as_deref(),
+            &settings.shell_paths,
+        );
+        let shell = settings
+            .default_shell_id
+            .as_deref()
+            .and_then(|id| effective_shells.iter().find(|shell| shell.id == id))
+            .cloned();
+        let cwd = settings
+            .default_cwd
+            .as_deref()
+            .map(str::trim)
+            .filter(|cwd| !cwd.is_empty())
+            .map(expand_local_terminal_cwd);
+        let env = settings
+            .custom_env_vars
+            .iter()
+            .map(|(key, value)| {
+                (
+                    key.clone(),
+                    value
+                        .as_str()
+                        .map(ToOwned::to_owned)
+                        .unwrap_or_else(|| value.to_string()),
+                )
+            })
+            .collect();
+
+        LocalPtyConfig {
+            command: None,
+            shell,
+            cwd,
+            env,
+            remove_env: Vec::new(),
+            load_profile: settings.load_shell_profile,
+            current_directory_shell_integration: self
+                .settings_store
+                .settings()
+                .terminal
+                .command_bar
+                .current_directory_awareness,
+            oh_my_posh_enabled: settings.oh_my_posh_enabled,
+            oh_my_posh_theme: settings.oh_my_posh_theme.clone(),
+        }
+    }
+
+    pub(in crate::workspace) fn local_terminal_tab_title(&self) -> String {
+        let settings = &self.settings_store.settings().local_terminal;
+        let effective_shells = effective_local_shells(
+            &self.local_shells,
+            settings.git_bash_path.as_deref(),
+            &settings.shell_paths,
+        );
+        settings
+            .default_shell_id
+            .as_deref()
+            .and_then(|id| effective_shells.iter().find(|shell| shell.id == id))
+            .or_else(|| effective_shells.first())
+            .map(|shell| shell.label.clone())
+            .unwrap_or_else(|| "Local".to_string())
+    }
+
     fn local_profile_config(
         &self,
         shell_id: Option<&str>,
@@ -63,62 +132,70 @@ impl WorkspaceApp {
         Ok(config)
     }
 
-    pub(super) fn submit_local_terminal_form(
+    pub(super) fn open_local_terminal_from_form(
         &mut self,
-        action: NewConnectionSubmitAction,
+        plan: LocalFormSubmission,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(form) = self.connection_form_state(cx).form.as_ref() else {
+        // Opening a local profile is a connection attempt: run its local gate
+        // off the UI thread before the PTY is created. Saving alone only
+        // persists the command.
+        let pre_connect_command = plan
+            .launch
+            .then(|| plan.pre_connect_command().map(str::to_owned))
+            .flatten();
+        if let Some(command) = pre_connect_command {
+            let window_handle = window.window_handle();
+            let i18n = self.i18n.clone();
+            let (gate, window_close) = self.spawn_window_pre_connect(command, window, cx);
+            cx.spawn(async move |workspace, cx| {
+                let _window_close = window_close;
+                let Ok(result) = gate.await else {
+                    return;
+                };
+                let failure = result.err();
+                let _ = cx.update_window(window_handle, move |_, window, cx| {
+                    let _ = workspace.update(cx, |this, cx| {
+                        if let Some(failure) = failure {
+                            this.report_local_pre_connect_failure(failure, &i18n, cx);
+                            return;
+                        }
+                        this.open_local_terminal_from_form_after_gate(plan, window, cx);
+                    });
+                });
+            })
+            .detach();
             return;
-        };
-        let request = SaveLocalTerminalProfileRequest {
-            id: form.local_profile_id.clone(),
-            name: form.name.trim().to_owned(),
-            icon: (!form.icon.is_empty()).then(|| form.icon.clone()),
-            color: (!form.color.is_empty()).then(|| form.color.clone()),
-            icon_background_color: (!form.icon_background_color.is_empty())
-                .then(|| form.icon_background_color.clone()),
-            shell_id: form.local_shell_id.clone(),
-            cwd: (!form.local_cwd.trim().is_empty()).then(|| form.local_cwd.trim().to_owned()),
-            group: (!self.connection_form_group_is_ungrouped(&form.group))
-                .then(|| form.group.trim().to_owned()),
-        };
+        }
+        self.open_local_terminal_from_form_after_gate(plan, window, cx);
+    }
+
+    fn open_local_terminal_from_form_after_gate(
+        &mut self,
+        plan: LocalFormSubmission,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let result = (|| -> Result<()> {
-            if action != NewConnectionSubmitAction::Connect && request.name.is_empty() {
-                anyhow::bail!(self.i18n.t("local_session.name_required"));
-            }
             // Saving a portable profile does not require its shell or directory to exist here.
-            let config = if action == NewConnectionSubmitAction::Save {
-                None
-            } else {
-                Some(
-                    self.local_profile_config(request.shell_id.as_deref(), request.cwd.as_deref())?,
-                )
-            };
-            let title = if request.name.is_empty() {
+            let config = plan
+                .launch
+                .then(|| self.local_profile_config(plan.shell_id(), plan.cwd()))
+                .transpose()?;
+            let title = plan.title(
                 config
                     .as_ref()
                     .and_then(|config| config.shell.as_ref())
-                    .map(|shell| shell.label.clone())
-                    .unwrap_or_else(|| self.local_terminal_tab_title())
-            } else {
-                request.name.clone()
-            };
-            let profile_id = if action != NewConnectionSubmitAction::Connect {
-                let profile = self
-                    .connection_store
-                    .upsert_local_terminal_profile(request)?;
-                self.update_connection_form_state(cx, |state| {
-                    if let Some(form) = state.form.as_mut() {
-                        form.local_profile_id = Some(profile.id.clone());
-                    }
-                });
+                    .map(|shell| shell.label.as_str()),
+                || self.local_terminal_tab_title(),
+            );
+            let profile_id = self.connections.flow.update(cx, |flow, cx| {
+                flow.persist_local_form(plan, &mut self.connection_store, cx)
+            })?;
+            if profile_id.is_some() {
                 self.queue_cloud_sync_dirty_refresh(cx);
-                Some(profile.id)
-            } else {
-                None
-            };
+            }
             if let Some(config) = config {
                 let shell_id = config.shell.as_ref().map(|shell| shell.id.clone());
                 let (session_id, _) =
@@ -146,10 +223,8 @@ impl WorkspaceApp {
         })();
         match result {
             Ok(()) => self.close_new_connection_form(window, cx),
-            Err(error) => self.update_connection_form_state(cx, |state| {
-                if let Some(form) = state.form.as_mut() {
-                    form.error = Some(error.to_string());
-                }
+            Err(error) => self.connections.flow.update(cx, |flow, cx| {
+                flow.set_local_form_error(error.to_string(), cx);
             }),
         }
         cx.notify();
@@ -221,6 +296,90 @@ impl WorkspaceApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(command) = self
+            .connection_store
+            .local_terminal_profiles()
+            .iter()
+            .find(|profile| profile.id == id)
+            .and_then(|profile| profile.pre_connect_command.clone())
+        else {
+            self.open_saved_local_terminal_profile_after_gate(id, window, cx);
+            return;
+        };
+        let window_handle = window.window_handle();
+        let i18n = self.i18n.clone();
+        let profile_id = id.to_string();
+        let (gate, window_close) = self.spawn_window_pre_connect(command, window, cx);
+        cx.spawn(async move |workspace, cx| {
+            let _window_close = window_close;
+            let Ok(result) = gate.await else {
+                return;
+            };
+            let failure = result.err();
+            let _ = cx.update_window(window_handle, move |_, window, cx| {
+                let _ = workspace.update(cx, |this, cx| {
+                    if let Some(failure) = failure {
+                        this.report_local_pre_connect_failure(failure, &i18n, cx);
+                        return;
+                    }
+                    this.open_saved_local_terminal_profile_after_gate(&profile_id, window, cx);
+                });
+            });
+        })
+        .detach();
+    }
+
+    pub(in crate::workspace) fn spawn_window_pre_connect(
+        &self,
+        command: String,
+        window: &Window,
+        cx: &mut App,
+    ) -> (
+        tokio_util::task::AbortOnDropHandle<Result<(), oxideterm_terminal::LocalCommandFailure>>,
+        Subscription,
+    ) {
+        // GPUI tasks have no Tokio reactor; the window close subscription
+        // retires the gate on the workspace runtime before it can open a tab.
+        let worker =
+            self.forwarding_runtime
+                .spawn(oxideterm_terminal::run_pre_connect_command_async(
+                    command,
+                    oxideterm_terminal::PRE_CONNECT_COMMAND_TIMEOUT,
+                ));
+        let abort = worker.abort_handle();
+        let close = window_shell::observe_window_close(window, cx, move |_, _| abort.abort());
+        (tokio_util::task::AbortOnDropHandle::new(worker), close)
+    }
+
+    fn report_local_pre_connect_failure(
+        &mut self,
+        failure: oxideterm_terminal::LocalCommandFailure,
+        i18n: &oxideterm_i18n::I18n,
+        cx: &mut Context<Self>,
+    ) {
+        let message = oxideterm_terminal::pre_connect_failure_message(Some(i18n), failure);
+        self.connections.session_manager.update(cx, |manager, cx| {
+            manager.set_status(Some(message.clone()), cx)
+        });
+        self.push_workspace_notice(
+            TerminalNotice {
+                title: message,
+                description: None,
+                status_text: None,
+                progress: None,
+                variant: TerminalNoticeVariant::Error,
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
+    fn open_saved_local_terminal_profile_after_gate(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(profile) = self
             .connection_store
             .local_terminal_profiles()
@@ -245,7 +404,7 @@ impl WorkspaceApp {
             }
             Err(error) => {
                 let message = error.to_string();
-                self.session_manager.update(cx, |manager, cx| {
+                self.connections.session_manager.update(cx, |manager, cx| {
                     manager.set_status(Some(message.clone()), cx)
                 });
                 // Palette and sidebar launches may have no Session Manager surface.

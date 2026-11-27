@@ -590,7 +590,13 @@ pub fn load_settings_from_path(path: &Path) -> Result<SettingsLoadResult> {
 
     let (raw, updated_at, should_persist) = match read_envelope(path) {
         Ok(Some((raw, updated_at))) => (raw, updated_at, true),
-        Ok(None) => (PersistedSettings::default().to_value(), now_ms(), true),
+        Ok(None) => {
+            let mut settings = PersistedSettings::default();
+            // Only a new profile starts in system mode; older files may omit the preference.
+            settings.appearance.follow_system_appearance = true;
+            settings.general.language = crate::detect_system_language();
+            (settings.to_value(), now_ms(), true)
+        }
         Err(err) => {
             recovered_from_corrupt_file = true;
             migration_warnings.push(format!("Recovered from unreadable settings file: {}", err));
@@ -747,6 +753,44 @@ mod tests {
     }
 
     #[test]
+    fn immediate_timeout_requires_an_explicit_persisted_value() {
+        use std::time::Duration;
+
+        let defaults = sanitize_settings_value(json!({})).unwrap().settings;
+        assert_eq!(defaults.sidebar_ui.closed_session_retention_secs, -1);
+        assert_eq!(defaults.connection_pool.idle_timeout_secs, 1800);
+
+        for (stored, retained_for, disconnect_after) in [
+            (json!(0), Some(Duration::ZERO), None),
+            (json!(-1), None, Some(Duration::ZERO)),
+            (json!(-2), None, None),
+            (json!(-1.2), None, None),
+            (
+                json!(60),
+                Some(Duration::from_secs(60)),
+                Some(Duration::from_secs(60)),
+            ),
+        ] {
+            let settings = sanitize_settings_value(json!({
+                "sidebarUI": { "closedSessionRetentionSecs": &stored },
+                "connectionPool": { "idleTimeoutSecs": &stored },
+            }))
+            .unwrap()
+            .settings;
+            assert_eq!(
+                crate::configured_timeout(settings.sidebar_ui.closed_session_retention_secs),
+                retained_for,
+                "sidebar retention {stored}"
+            );
+            assert_eq!(
+                settings.connection_pool.idle_timeout(),
+                disconnect_after,
+                "SSH idle timeout {stored}"
+            );
+        }
+    }
+
+    #[test]
     fn serde_round_trip_preserves_stable_and_future_fields() {
         let raw = json!({
             "terminal": {
@@ -794,6 +838,65 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         assert_eq!(raw["version"], SETTINGS_SCHEMA_VERSION);
         assert!(raw.get("settings").is_some());
+    }
+
+    #[test]
+    fn new_profile_saves_system_theme_defaults() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(SETTINGS_FILENAME);
+        let store = SettingsStore::load_from_path(&path).unwrap();
+        let reloaded = SettingsStore::load_from_path(&path).unwrap();
+        for settings in [store.settings(), reloaded.settings()] {
+            let appearance = &settings.appearance;
+            assert_eq!(
+                appearance.active_scheme(false),
+                Some(crate::AppearanceScheme::Light)
+            );
+            assert_eq!(
+                appearance.active_scheme(true),
+                Some(crate::AppearanceScheme::Dark)
+            );
+            for themes in [&appearance.system_themes, &settings.terminal.system_themes] {
+                assert_eq!(
+                    (themes.light.as_str(), themes.dark.as_str()),
+                    ("code-light", "github-dark")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn existing_profile_keeps_saved_appearance_choices() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(SETTINGS_FILENAME);
+        fs::write(
+            &path,
+            br#"{
+                "appearance": {
+                    "theme": "monokai",
+                    "systemThemes": {"light": "paper-oxide", "dark": "magnetite"}
+                },
+                "terminal": {
+                    "theme": "dracula",
+                    "systemThemes": {"light": "solarized-light", "dark": "tokyo-night"}
+                }
+            }"#,
+        )
+        .unwrap();
+        let store = SettingsStore::load_from_path(&path).unwrap();
+        let settings = store.settings();
+        assert_eq!(settings.appearance.active_scheme(true), None);
+        let stored = settings.to_value();
+        assert_eq!(
+            stored["appearance"]["systemThemes"],
+            json!({"light": "paper-oxide", "dark": "magnetite"})
+        );
+        assert_eq!(
+            stored["terminal"]["systemThemes"],
+            json!({"light": "solarized-light", "dark": "tokyo-night"})
+        );
+        assert_eq!(settings.appearance.theme, "monokai");
+        assert_eq!(settings.terminal.theme, "dracula");
     }
 
     #[test]

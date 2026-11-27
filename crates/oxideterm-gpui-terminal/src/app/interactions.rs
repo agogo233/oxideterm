@@ -6,8 +6,9 @@ use std::{
 
 use gpui::{
     ClipboardItem, Context, KeyDownEvent, KeyUpEvent, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, ScrollWheelEvent, TouchPhase, px,
+    MouseMoveEvent, MouseUpEvent, Pixels, ScrollEvent, TouchPhase, px,
 };
+use oxideterm_settings::TerminalRightClickAction;
 use oxideterm_terminal::{
     TermMode, TerminalEditorApplication, TerminalEditorClipboardOperation, TerminalRow,
     TerminalSearchMatch, TerminalSnapshot,
@@ -131,21 +132,7 @@ impl TerminalPane {
             self.request_context_action(TerminalContextAction::Reconnect, false, cx);
             return true;
         }
-        if self.pending_paste.is_some() && !modifiers.platform && !modifiers.control {
-            match key {
-                "enter" => {
-                    self.confirm_pending_paste(cx);
-                    return true;
-                }
-                "escape" => {
-                    self.cancel_pending_paste(cx);
-                    return true;
-                }
-                _ => {}
-            }
-        }
-
-        if self.kitty_file_transmission_confirm_open
+        if let Some(prompt) = self.kitty_file_transmission_prompt.clone()
             && !modifiers.platform
             && !modifiers.control
             && !modifiers.alt
@@ -153,11 +140,11 @@ impl TerminalPane {
             // Only unmodified confirmation keys may resolve the security prompt.
             match key {
                 "enter" => {
-                    self.confirm_kitty_file_transmission(cx);
+                    self.resolve_kitty_file_transmission(&prompt, true, cx);
                     return true;
                 }
                 "escape" => {
-                    self.deny_kitty_file_transmission(cx);
+                    self.resolve_kitty_file_transmission(&prompt, false, cx);
                     return true;
                 }
                 _ => {}
@@ -546,7 +533,7 @@ impl TerminalPane {
         }
     }
 
-    pub(crate) fn handle_scroll(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
+    pub(crate) fn handle_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         self.clear_terminal_hover(cx);
         // Terminal menu payloads include row-local command marks and target
         // points; any scroll makes that semantic snapshot stale.
@@ -597,6 +584,7 @@ impl TerminalPane {
             return;
         }
 
+        self.show_scrollbar(cx);
         if scroll_delta.rows == 0 {
             let clamped_remainder = self.clamp_smooth_scroll_remainder_to_bounds();
             if scroll_delta.repaint || clamped_remainder {
@@ -606,7 +594,6 @@ impl TerminalPane {
         }
 
         let previous_offset = self.visible_scroll_offset();
-        let snapshot_was_dirty = self.snapshot_dirty;
         let snapshot_started = self.preferences.show_performance_overlay.then(Instant::now);
         let snapshot = {
             let folded_offset = self.folding_active().then(|| {
@@ -616,15 +603,24 @@ impl TerminalPane {
                 self.physical_scroll_offset(offset)
             });
             let mut terminal = self.terminal.lock();
-            let delta = terminal_scroll_delta(scroll_delta.rows);
             if let Some(offset) = folded_offset {
-                terminal.scroll_to_display_offset(offset);
-                terminal.snapshot()
-            } else if self.snapshot_dirty {
-                terminal.scroll_lines(delta);
-                terminal.snapshot()
+                if self.snapshot_dirty {
+                    terminal.scroll_to_display_offset(offset);
+                    terminal.snapshot()
+                } else {
+                    let physical_delta = (offset as i64 - self.snapshot.display_offset as i64)
+                        .clamp(i64::from(i32::MIN), i64::from(i32::MAX))
+                        as i32;
+                    terminal.scroll_lines_snapshot_incremental(physical_delta, &self.snapshot)
+                }
             } else {
-                terminal.scroll_lines_snapshot_incremental(delta, &self.snapshot)
+                let delta = terminal_scroll_delta(scroll_delta.rows);
+                if self.snapshot_dirty {
+                    terminal.scroll_lines(delta);
+                    terminal.snapshot()
+                } else {
+                    terminal.scroll_lines_snapshot_incremental(delta, &self.snapshot)
+                }
             }
         };
         if let Some(snapshot_started) = snapshot_started {
@@ -640,14 +636,12 @@ impl TerminalPane {
         }
         let next_offset = self.command_folding.offset(&snapshot);
         if next_offset == previous_offset {
-            if snapshot_was_dirty {
-                self.snapshot = self.stamp_snapshot(snapshot);
-                self.snapshot_dirty = false;
-            }
-            let had_remainder = self.clear_smooth_scroll_remainder();
-            if snapshot_was_dirty || had_remainder {
-                cx.notify();
-            }
+            // The backend may have consumed output damage even when scrolling was clamped.
+            self.snapshot = self.stamp_snapshot(snapshot);
+            self.snapshot_dirty = false;
+            self.refresh_command_folding();
+            self.clear_smooth_scroll_remainder();
+            cx.notify();
             return;
         }
         let applied_rows = if next_offset >= previous_offset {
@@ -667,11 +661,7 @@ impl TerminalPane {
         }
     }
 
-    fn handle_horizontal_scroll(
-        &mut self,
-        event: &ScrollWheelEvent,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    fn handle_horizontal_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) -> bool {
         let max_scroll = self.terminal_horizontal_scroll_limit();
         if max_scroll <= px(0.0) {
             return false;
@@ -737,7 +727,7 @@ impl TerminalPane {
 
     fn determine_scroll_delta(
         &mut self,
-        event: &ScrollWheelEvent,
+        event: &ScrollEvent,
         scroll_multiplier: f32,
     ) -> Option<TerminalWheelScrollDelta> {
         match event.touch_phase {
@@ -1096,10 +1086,11 @@ impl TerminalPane {
 
         // Cross-page selections outlive a viewport snapshot. Materialize only the selected grid
         // range when copying text or deriving a new selection-highlight query.
-        let snapshot = self
-            .terminal
-            .lock()
-            .snapshot_with_display_offset(request.display_offset, request.rows);
+        let snapshot = self.terminal.lock().snapshot_with_display_offset(
+            request.display_offset,
+            request.rows,
+            Some(&self.snapshot),
+        );
         selected_text_for_selection(&snapshot, selection)
     }
 
@@ -1230,6 +1221,76 @@ impl TerminalPane {
         })
     }
 
+    fn show_scrollbar(&mut self, cx: &mut Context<Self>) {
+        let was_visible = self.scrollbar_visible;
+        self.scrollbar_visible = true;
+        self.scrollbar_hide_deadline = Some(cx.background_executor().now() + SCROLLBAR_HIDE_DELAY);
+        if self.scrollbar_hide_task.is_none() {
+            // Reuse one timer task across high-frequency scroll events instead of
+            // spawning and cancelling a task on every trackpad tick.
+            self.scrollbar_hide_task = Some(cx.spawn(async move |pane, cx| {
+                loop {
+                    let now = cx.background_executor().now();
+                    let Ok(remaining) = pane.read_with(cx, |pane, _| {
+                        pane.scrollbar_hide_deadline
+                            .map(|deadline| deadline.saturating_duration_since(now))
+                    }) else {
+                        break;
+                    };
+                    let Some(remaining) = remaining else {
+                        break;
+                    };
+                    if !remaining.is_zero() {
+                        cx.background_executor().timer(remaining).await;
+                        continue;
+                    }
+                    let Ok(finished) = pane.update(cx, |pane, cx| {
+                        let now = cx.background_executor().now();
+                        if pane
+                            .scrollbar_hide_deadline
+                            .is_some_and(|deadline| now < deadline)
+                        {
+                            return false;
+                        }
+                        pane.scrollbar_hide_deadline = None;
+                        pane.scrollbar_hide_task = None;
+                        if pane.scrollbar_drag.is_none() && !pane.scrollbar_hovered {
+                            pane.scrollbar_visible = false;
+                            cx.notify();
+                        }
+                        true
+                    }) else {
+                        break;
+                    };
+                    if finished {
+                        break;
+                    }
+                }
+            }));
+        }
+        if !was_visible {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn set_scrollbar_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if self.scrollbar_hovered == hovered {
+            return;
+        }
+        self.scrollbar_hovered = hovered;
+        if hovered {
+            self.scrollbar_visible = true;
+            self.scrollbar_hide_deadline = None;
+            self.scrollbar_hide_task = None;
+            self.clear_terminal_hover(cx);
+            self.hovered_link = None;
+            self.hovered_command_mark_id = None;
+            cx.notify();
+        } else {
+            self.show_scrollbar(cx);
+        }
+    }
+
     fn scrollbar_geometry(&self) -> Option<ScrollbarGeometry> {
         terminal_scrollbar_for_viewport_display_offset(
             self.displayed_snapshot(),
@@ -1258,8 +1319,7 @@ impl TerminalPane {
         let bounds = self.bounds?;
         let max_scroll = self.terminal_horizontal_scroll_limit();
         let gutter_width = self.timestamp_gutter_width() + self.command_mark_gutter_width();
-        let track_width =
-            (bounds.size.width - px(gutter_width + SCROLLBAR_RESERVED_WIDTH)).max(px(0.0));
+        let track_width = (bounds.size.width - px(gutter_width)).max(px(0.0));
         let scrollbar = terminal_horizontal_scrollbar_for_viewport(
             f32::from(track_width),
             f32::from(max_scroll),
@@ -1488,6 +1548,7 @@ impl TerminalPane {
     }
 
     fn apply_scroll_action(&mut self, action: TerminalScrollAction, cx: &mut Context<Self>) {
+        self.show_scrollbar(cx);
         self.pending_search_reveal = false;
         self.search_navigation_needs_viewport_anchor = true;
         let folded_offset = self.folding_active().then(|| {
@@ -1635,6 +1696,17 @@ impl TerminalPane {
         }
 
         if event.button == MouseButton::Left
+            && self.scrollbar_visible
+            && let Some(geometry) = self.scrollbar_geometry()
+            && geometry.contains_thumb(event.position)
+        {
+            let thumb_offset_y = event.position.y - geometry.y - geometry.top;
+            self.scrollbar_drag = Some(ScrollbarDrag { thumb_offset_y });
+            self.set_scrollbar_position(event.position, thumb_offset_y, cx);
+            return;
+        }
+
+        if event.button == MouseButton::Left
             && terminal_link_activation_allowed(
                 event.modifiers,
                 self.settings.open_links_with_modifier,
@@ -1651,39 +1723,7 @@ impl TerminalPane {
             )
             && let Some(link) = self.link_at_position(event.position)
         {
-            match link.kind {
-                TerminalLinkKind::Url => cx.open_url(&link.target),
-                TerminalLinkKind::Trigger => {}
-                TerminalLinkKind::Path => {
-                    let path = link.target.trim_matches(['\'', '"', '`']);
-                    if oxideterm_environment::archive::is_archive_path(path) {
-                        self.archive_path_requested = Some(Zeroizing::new(path.to_string()));
-                        self.context_action_requested =
-                            Some(TerminalContextAction::PreviewArchiveCommand);
-                        cx.emit(TerminalPaneEvent::ContextActionRequested);
-                        return;
-                    }
-                    if let Ok(base_dir) = env::current_dir()
-                        && let Some(url) = path_link_to_file_url(&link.target, &base_dir)
-                    {
-                        cx.open_url(&url);
-                    }
-                }
-            }
-            return;
-        }
-
-        if event.button == MouseButton::Left
-            && let Some(geometry) = self.scrollbar_geometry()
-            && geometry.contains_track(event.position)
-        {
-            let thumb_offset_y = if geometry.contains_thumb(event.position) {
-                event.position.y - geometry.y - geometry.top
-            } else {
-                geometry.height / 2.0
-            };
-            self.scrollbar_drag = Some(ScrollbarDrag { thumb_offset_y });
-            self.set_scrollbar_position(event.position, thumb_offset_y, cx);
+            self.activate_terminal_link(&link, cx);
             return;
         }
 
@@ -1747,7 +1787,7 @@ impl TerminalPane {
         }
         if (event.button == MouseButton::Middle && self.settings.middle_click_paste)
             || (event.button == MouseButton::Right
-                && self.right_click_paste_requested(event.modifiers))
+                && self.right_click_paste_requested(mode, event.modifiers))
         {
             // Keep the entire gesture local, including release after modifier changes.
             self.mouse_paste_button = Some(event.button);
@@ -1798,6 +1838,47 @@ impl TerminalPane {
         }
     }
 
+    fn is_link_openable(link: &TerminalLinkRange) -> bool {
+        match link.kind {
+            TerminalLinkKind::Url => true,
+            TerminalLinkKind::Path => {
+                let path = link.target.trim_matches(['\'', '"', '`']);
+                oxideterm_environment::archive::is_archive_path(path)
+                    || env::current_dir()
+                        .ok()
+                        .and_then(|base_dir| path_link_to_file_url(&link.target, &base_dir))
+                        .is_some()
+            }
+            TerminalLinkKind::Trigger => false,
+        }
+    }
+
+    pub(super) fn activate_terminal_link(
+        &mut self,
+        link: &TerminalLinkRange,
+        cx: &mut Context<Self>,
+    ) {
+        match link.kind {
+            TerminalLinkKind::Url => cx.open_url(&link.target),
+            TerminalLinkKind::Trigger => {}
+            TerminalLinkKind::Path => {
+                let path = link.target.trim_matches(['\'', '"', '`']);
+                if oxideterm_environment::archive::is_archive_path(path) {
+                    self.archive_path_requested = Some(Zeroizing::new(path.to_string()));
+                    self.context_action_requested =
+                        Some(TerminalContextAction::PreviewArchiveCommand);
+                    cx.emit(TerminalPaneEvent::ContextActionRequested);
+                    return;
+                }
+                if let Ok(base_dir) = env::current_dir()
+                    && let Some(url) = path_link_to_file_url(&link.target, &base_dir)
+                {
+                    cx.open_url(&url);
+                }
+            }
+        }
+    }
+
     pub(crate) fn open_terminal_context_menu(
         &mut self,
         event: &MouseDownEvent,
@@ -1807,16 +1888,17 @@ impl TerminalPane {
             return;
         };
 
+        let link = self
+            .link_at_position(event.position)
+            .filter(Self::is_link_openable);
         let reference_line = self.absolute_line_for_position(event.position);
         let terminal_mode = self.terminal.lock().mode();
         let command_mark_ui_visible = self.command_actions_available(terminal_mode);
         let command_mark_id = command_mark_ui_visible
             .then(|| self.command_mark_id_at_absolute_line(reference_line))
             .flatten();
-        let navigation_line = command_mark_id
-            .as_deref()
-            .and_then(|id| self.command_mark_start_line(id))
-            .unwrap_or(reference_line);
+        let navigation_line =
+            self.context_menu_navigation_line(reference_line, command_mark_id.as_deref());
 
         // The Tauri/Web terminal now owns a copy/paste context menu instead of
         // exposing the WebView menu. Store pane-local coordinates so the GPUI
@@ -1827,6 +1909,7 @@ impl TerminalPane {
             y: f32::from(event.position.y - bounds.origin.y),
             serial_transfer_menu: false,
             trigger: None,
+            link,
             target: self.terminal_point_for_position(event.position),
             has_selection: self.selected_text_snapshot().is_some(),
             reference_line: navigation_line,
@@ -1845,6 +1928,24 @@ impl TerminalPane {
     }
 
     pub(crate) fn handle_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        // Releasing the left button outside the window never delivers `mouse_up`,
+        // so the drag autoscroll keeps running. When the pointer comes back with
+        // the button already released, finish the drag here.
+        if event.pressed_button.is_none() && self.selecting {
+            self.selecting = false;
+            self.selection_autoscroll_position = None;
+            cx.notify();
+        }
+        let hovered = event.pressed_button.is_none()
+            && !self.selecting
+            && self.context_menu.is_none()
+            && self
+                .scrollbar_geometry()
+                .is_some_and(|geometry| geometry.contains_thumb(event.position));
+        self.set_scrollbar_hovered(hovered, cx);
+        if hovered {
+            return;
+        }
         if self.tmux_selection_pending {
             self.pending_tmux_mouse
                 .push_back(DeferredTmuxMouse::Move(event.clone()));
@@ -1990,7 +2091,11 @@ impl TerminalPane {
         }
 
         if self.scrollbar_drag.take().is_some() {
-            cx.notify();
+            let hovered = self
+                .scrollbar_geometry()
+                .is_some_and(|geometry| geometry.contains_thumb(event.position));
+            self.set_scrollbar_hovered(hovered, cx);
+            self.show_scrollbar(cx);
             return;
         }
 
@@ -2432,8 +2537,8 @@ impl TerminalPane {
         }
     }
 
-    pub(crate) fn right_click_paste_requested(&self, modifiers: Modifiers) -> bool {
-        right_click_paste_requested(self.settings.right_click_paste, modifiers)
+    pub(crate) fn right_click_paste_requested(&self, mode: TermMode, modifiers: Modifiers) -> bool {
+        right_click_paste_requested(self.settings.right_click_action, mode, modifiers)
     }
 }
 
@@ -2441,10 +2546,18 @@ fn mouse_tracking_active(mode: TermMode) -> bool {
     mode.intersects(TermMode::MOUSE_MODE)
 }
 
-fn right_click_paste_requested(enabled: bool, modifiers: Modifiers) -> bool {
-    // Explicit paste preferences take priority over application mouse tracking;
-    // Shift keeps the context menu available.
-    enabled && !modifiers.shift
+fn right_click_paste_requested(
+    action: TerminalRightClickAction,
+    mode: TermMode,
+    modifiers: Modifiers,
+) -> bool {
+    // Shift always reserves the context menu for the terminal.
+    !modifiers.shift
+        && match action {
+            TerminalRightClickAction::Menu => false,
+            TerminalRightClickAction::PasteWithoutMouseTracking => !mouse_tracking_active(mode),
+            TerminalRightClickAction::PasteAlways => true,
+        }
 }
 
 fn terminal_selection_autoscroll_delta_rows(
@@ -4095,6 +4208,245 @@ mod tests {
     }
 
     #[gpui::test]
+    fn search_highlights_survive_scroll_event_drain(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| TerminalScrollTestRoot);
+        let pane = cx.update(|window, cx| {
+            cx.new(|cx| {
+                TerminalPane::new_recording_playback(20, 3, Default::default(), window, cx).unwrap()
+            })
+        });
+        pane.update(cx, |pane, cx| {
+            pane.feed_recording_output(b"hit\r\none\r\ntwo\r\nhit\r\nlast", cx);
+            let snapshot = pane.terminal.lock().snapshot();
+            pane.snapshot = pane.stamp_snapshot(snapshot);
+            pane.set_search_query(Some("hit".into()), None, cx);
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(TERMINAL_SEARCH_DEBOUNCE);
+        cx.run_until_parked();
+        pane.update(cx, |pane, cx| {
+            let hits = |pane: &TerminalPane| {
+                pane.current_search_matches()
+                    .iter()
+                    .map(|hit| (hit.line, hit.start_col, hit.end_col))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(hits(pane), vec![(-2, 0, 3), (1, 0, 3)]);
+            let generation = pane
+                .search_generation
+                .load(std::sync::atomic::Ordering::Acquire);
+            for action in [TerminalScrollAction::LineUp, TerminalScrollAction::LineDown] {
+                pane.apply_scroll_action(action, cx);
+                // Consume the real cursor event emitted by Term::scroll_display before
+                // allowing a debounce timer to hide an erroneous cache invalidation.
+                pane.tick(cx);
+                assert_eq!(hits(pane), vec![(-2, 0, 3), (1, 0, 3)]);
+                assert_eq!(
+                    pane.search_generation
+                        .load(std::sync::atomic::Ordering::Acquire),
+                    generation
+                );
+            }
+            pane.feed_recording_output(b"\rhit!", cx);
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(TERMINAL_SEARCH_DEBOUNCE);
+        cx.run_until_parked();
+        pane.read_with(cx, |pane, _| {
+            assert_eq!(
+                pane.current_search_matches()
+                    .iter()
+                    .map(|hit| (hit.line, hit.start_col, hit.end_col))
+                    .collect::<Vec<_>>(),
+                vec![(-2, 0, 3), (1, 0, 3), (2, 0, 3)]
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn overlay_scrollbar_hides_after_scroll_and_preserves_drag(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| TerminalScrollTestRoot);
+        let pane = cx.update(|window, cx| {
+            cx.new(|cx| {
+                TerminalPane::new_recording_playback(20, 3, Default::default(), window, cx).unwrap()
+            })
+        });
+        pane.update(cx, |pane, cx| {
+            pane.bounds = Some(gpui::Bounds::new(
+                point(px(0.0), px(0.0)),
+                gpui::size(px(200.0), px(100.0)),
+            ));
+            let snapshot = {
+                let mut terminal = pane.terminal.lock();
+                terminal.feed_recording_output(b"0\r\n1\r\n2\r\n3\r\n4\r\n5");
+                terminal.snapshot()
+            };
+            pane.snapshot = pane.stamp_snapshot(snapshot);
+            assert!(!pane.scrollbar_visible);
+            pane.apply_scroll_action(TerminalScrollAction::LineUp, cx);
+            assert_eq!(pane.snapshot.display_offset, 1);
+            assert!(pane.scrollbar_visible);
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(600));
+        pane.update(cx, |pane, cx| {
+            pane.handle_scroll(
+                &ScrollEvent {
+                    delta: ScrollDelta::Lines(point(0.0, -1.0)),
+                    ..Default::default()
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(600));
+        cx.run_until_parked();
+        pane.update(cx, |pane, cx| {
+            assert!(pane.scrollbar_visible, "new scrolling extends visibility");
+            let geometry = pane.scrollbar_geometry().unwrap();
+            pane.handle_mouse_down(
+                &MouseDownEvent {
+                    position: point(geometry.x + px(2.0), geometry.y + geometry.top + px(2.0)),
+                    button: MouseButton::Left,
+                    ..Default::default()
+                },
+                cx,
+            );
+            assert!(pane.scrollbar_drag.is_some());
+        });
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        pane.update(cx, |pane, cx| {
+            assert!(pane.scrollbar_visible, "a held thumb must remain visible");
+            pane.handle_mouse_up(
+                &MouseUpEvent {
+                    button: MouseButton::Left,
+                    ..Default::default()
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        pane.update(cx, |pane, cx| {
+            assert!(!pane.scrollbar_visible);
+            let geometry = pane.scrollbar_geometry().unwrap();
+            pane.handle_mouse_down(
+                &MouseDownEvent {
+                    position: point(geometry.x + px(2.0), geometry.y + geometry.top + px(2.0)),
+                    button: MouseButton::Left,
+                    ..Default::default()
+                },
+                cx,
+            );
+            assert!(
+                pane.scrollbar_drag.is_none(),
+                "hidden overlays must not intercept text clicks"
+            );
+            pane.handle_mouse_up(&MouseUpEvent::default(), cx);
+            // Approach from outside the old narrow thumb, after it has disappeared.
+            pane.handle_mouse_move(
+                &MouseMoveEvent {
+                    position: point(geometry.x - px(6.0), geometry.y + geometry.top + px(2.0)),
+                    ..Default::default()
+                },
+                cx,
+            );
+            assert!(pane.scrollbar_hovered && pane.scrollbar_visible);
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        pane.update(cx, |pane, cx| {
+            assert!(
+                pane.scrollbar_visible,
+                "hover must outlast the hide deadline"
+            );
+            let geometry = pane.scrollbar_geometry().unwrap();
+            let position = point(geometry.x - px(6.0), geometry.y + geometry.top + px(2.0));
+            let offset = pane.snapshot.display_offset;
+            pane.handle_mouse_down(
+                &MouseDownEvent {
+                    position,
+                    button: MouseButton::Left,
+                    ..Default::default()
+                },
+                cx,
+            );
+            assert_eq!(pane.scrollbar_drag.unwrap().thumb_offset_y, px(2.0));
+            assert_eq!(
+                pane.snapshot.display_offset, offset,
+                "wide hit area must not recenter the thumb"
+            );
+            pane.handle_mouse_move(
+                &MouseMoveEvent {
+                    position: point(position.x, geometry.y + geometry.track_height),
+                    pressed_button: Some(MouseButton::Left),
+                    ..Default::default()
+                },
+                cx,
+            );
+            assert_eq!(pane.snapshot.display_offset, 0);
+            pane.handle_mouse_up(
+                &MouseUpEvent {
+                    position,
+                    ..Default::default()
+                },
+                cx,
+            );
+            pane.handle_mouse_move(
+                &MouseMoveEvent {
+                    position: point(px(40.0), px(10.0)),
+                    ..Default::default()
+                },
+                cx,
+            );
+            assert!(!pane.scrollbar_hovered);
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        pane.read_with(cx, |pane, _| assert!(!pane.scrollbar_visible));
+    }
+
+    #[gpui::test]
+    fn clamped_scroll_keeps_output_received_before_the_next_frame(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| TerminalScrollTestRoot);
+        let pane = cx.update(|window, cx| {
+            cx.new(|cx| {
+                TerminalPane::new_recording_playback(20, 3, Default::default(), window, cx).unwrap()
+            })
+        });
+        pane.update(cx, |pane, cx| {
+            let snapshot = {
+                let mut terminal = pane.terminal.lock();
+                terminal.feed_recording_output(b"old0\r\nold1\r\nold2");
+                let previous = terminal.snapshot();
+                terminal.snapshot_incremental(&previous)
+            };
+            pane.snapshot = pane.stamp_snapshot(snapshot);
+            pane.snapshot_dirty = false;
+            // Output can reach the backend before the pane processes its activity event.
+            pane.terminal
+                .lock()
+                .feed_recording_output(b"\x1b[H\x1b[Jprompt> ");
+            pane.handle_scroll(
+                &ScrollEvent {
+                    delta: ScrollDelta::Lines(point(0.0, -1.0)),
+                    ..Default::default()
+                },
+                cx,
+            );
+            assert_eq!(pane.snapshot.display_offset, 0);
+            assert_eq!(pane.visible_text_snapshot().trim_end(), "prompt>");
+            let snapshot = pane.terminal.lock().snapshot_incremental(&pane.snapshot);
+            pane.snapshot = pane.stamp_snapshot(snapshot);
+            assert_eq!(pane.visible_text_snapshot().trim_end(), "prompt>");
+        });
+    }
+
+    #[gpui::test]
     fn search_initially_selects_match_nearest_viewport(cx: &mut TestAppContext) {
         let (_, cx) = cx.add_window_view(|_, _| TerminalScrollTestRoot);
         for (offset, expected_index, expected_text) in [
@@ -4216,7 +4568,7 @@ mod tests {
                 let offset = pane.update(cx, |pane, cx| {
                     match input {
                         "wheel" => pane.handle_scroll(
-                            &ScrollWheelEvent {
+                            &ScrollEvent {
                                 delta: ScrollDelta::Lines(point(0.0, -2.0)),
                                 ..Default::default()
                             },
@@ -4258,7 +4610,7 @@ mod tests {
                     assert_eq!(pane.search_status().active_match, Some(1 - expected));
                 });
                 let output_offset = pane.update(cx, |pane, cx| {
-                    pane.terminal.lock().feed_recording_output(b"\r\nneedle 20");
+                    pane.feed_recording_output(b"\r\nneedle 20", cx);
                     pane.tick(cx);
                     pane.snapshot.display_offset
                 });
@@ -4519,9 +4871,7 @@ mod tests {
             pane.bounds = Some(gpui::Bounds::new(
                 point(px(0.0), px(0.0)),
                 gpui::size(
-                    px(pane.terminal_content_padding_x()
-                        + 16.0 * pane.metrics.cell_width_f32()
-                        + SCROLLBAR_RESERVED_WIDTH),
+                    px(pane.terminal_content_padding_x() + 16.0 * pane.metrics.cell_width_f32()),
                     px(2.0 * TERMINAL_CONTENT_PADDING + 4.0 * pane.metrics.line_height_f32()),
                 ),
             ));
@@ -4627,7 +4977,7 @@ mod tests {
 
             let scroll_delta = pane
                 .determine_scroll_delta(
-                    &ScrollWheelEvent {
+                    &ScrollEvent {
                         delta: ScrollDelta::Pixels(point(px(0.0), event_offset)),
                         touch_phase: TouchPhase::Started,
                         ..Default::default()
@@ -4660,14 +5010,24 @@ mod tests {
 
     #[test]
     fn right_click_paste_is_opt_in_and_preserves_shift_context_menu() {
-        assert!(right_click_paste_requested(true, Modifiers::default()));
-        assert!(!right_click_paste_requested(false, Modifiers::default()));
+        use TerminalRightClickAction::*;
+        assert!(right_click_paste_requested(
+            PasteWithoutMouseTracking,
+            TermMode::empty(),
+            Modifiers::default(),
+        ));
         assert!(!right_click_paste_requested(
-            true,
+            Menu,
+            TermMode::empty(),
+            Modifiers::default(),
+        ));
+        assert!(!right_click_paste_requested(
+            PasteAlways,
+            TermMode::MOUSE_MODE,
             Modifiers {
                 shift: true,
                 ..Modifiers::default()
-            }
+            },
         ));
     }
 
@@ -4700,6 +5060,8 @@ mod tests {
         cols: usize,
     ) -> TerminalSnapshot {
         TerminalSnapshot {
+            row_reuse: None,
+            logical_context: Vec::new(),
             generation: 1,
             cols,
             rows: lines.len(),
@@ -6117,5 +6479,177 @@ mod tests {
         );
 
         assert_eq!(privilege_prompt_text_from_snapshot(&snapshot), "");
+    }
+
+    #[gpui::test]
+    fn context_menu_previous_command_targets_owning_command_from_output_and_earlier_from_header(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use oxideterm_terminal::{
+            TerminalCommandMark, TerminalCommandMarkClosedBy, TerminalCommandMarkConfidence,
+            TerminalCommandMarkDetectionSource, TerminalCommandPosition,
+        };
+
+        let (pane, cx) = cx.add_window_view(|window, cx| {
+            TerminalPane::new_recording_playback(80, 12, Default::default(), window, cx).unwrap()
+        });
+        cx.simulate_resize(gpui::size(px(800.0), px(400.0)));
+        cx.run_until_parked();
+
+        // Emit enough lines to create scrollback spanning two commands.
+        let mut payload = String::new();
+        for i in 0..=45 {
+            payload.push_str(&format!("line-{i}\r\n"));
+        }
+        pane.update(cx, |pane, cx| {
+            pane.feed_recording_output(payload.as_bytes(), cx);
+            let bounds = gpui::Bounds::new(
+                gpui::point(px(0.0), px(0.0)),
+                gpui::size(px(800.0), px(400.0)),
+            );
+            pane.bounds = Some(bounds);
+            pane.last_pty_resize = Some((80, 12, 800, 400));
+            pane.command_marks = vec![
+                TerminalCommandMark {
+                    command_id: "cmd-1".to_string(),
+                    command: Some("for ((i=1;i<=20;i++)); do echo $i; done".to_string()),
+                    start_line: 0,
+                    command_line: 0,
+                    command_line_clipped: false,
+                    output_start: Some(TerminalCommandPosition { line: 1, column: 0 }),
+                    output_end: Some(TerminalCommandPosition {
+                        line: 20,
+                        column: 0,
+                    }),
+                    end_line: Some(20),
+                    is_closed: true,
+                    closed_by: Some(TerminalCommandMarkClosedBy::ShellIntegration),
+                    exit_code: Some(0),
+                    duration_ms: Some(10),
+                    detection_source: TerminalCommandMarkDetectionSource::ShellIntegration,
+                    submitted_by: None,
+                    confidence: TerminalCommandMarkConfidence::High,
+                    output_confidence: TerminalCommandMarkConfidence::High,
+                    stale: false,
+                    started_at: 1,
+                    finished_at: Some(11),
+                },
+                TerminalCommandMark {
+                    command_id: "cmd-2".to_string(),
+                    command: Some("ls -la".to_string()),
+                    start_line: 21,
+                    command_line: 22,
+                    command_line_clipped: false,
+                    output_start: Some(TerminalCommandPosition {
+                        line: 23,
+                        column: 0,
+                    }),
+                    output_end: Some(TerminalCommandPosition {
+                        line: 44,
+                        column: 0,
+                    }),
+                    end_line: Some(44),
+                    is_closed: true,
+                    closed_by: Some(TerminalCommandMarkClosedBy::ShellIntegration),
+                    exit_code: Some(0),
+                    duration_ms: Some(5),
+                    detection_source: TerminalCommandMarkDetectionSource::ShellIntegration,
+                    submitted_by: None,
+                    confidence: TerminalCommandMarkConfidence::High,
+                    output_confidence: TerminalCommandMarkConfidence::High,
+                    stale: false,
+                    started_at: 12,
+                    finished_at: Some(17),
+                },
+            ];
+            pane.command_marks_render_cache_dirty = true;
+            cx.notify();
+        });
+
+        let open_menu_at_absolute_line =
+            |pane: &mut TerminalPane, absolute_line: usize, cx: &mut Context<TerminalPane>| {
+                let viewport_start = pane
+                    .snapshot
+                    .scrollback_lines
+                    .saturating_sub(pane.snapshot.display_offset);
+                let row = absolute_line
+                    .checked_sub(viewport_start)
+                    .expect("target absolute line must be visible in viewport");
+                let y = pane.bounds.unwrap().origin.y
+                    + px((row as f32 + 0.5) * pane.metrics.line_height_f32());
+                pane.open_terminal_context_menu(
+                    &gpui::MouseDownEvent {
+                        position: gpui::point(px(40.0), y),
+                        button: gpui::MouseButton::Right,
+                        ..Default::default()
+                    },
+                    cx,
+                );
+                pane.context_menu.clone().expect("context menu opened")
+            };
+
+        pane.update(cx, |pane, cx| {
+            // 1. Right-clicking in cmd-2's output targets cmd-2 itself (not skipping to cmd-1).
+            let menu = open_menu_at_absolute_line(pane, 40, cx);
+            assert!(menu.has_previous_command);
+            assert!(!menu.has_next_command);
+            pane.jump_to_command_mark_from_context_menu(
+                menu.reference_line,
+                crate::app::TerminalCommandNavigationDirection::Previous,
+                cx,
+            );
+            assert_eq!(pane.selected_command_mark_id.as_deref(), Some("cmd-2"));
+
+            // 2. Right-clicking on cmd-2's multi-line prompt/input header jumps to cmd-1.
+            for header_line in [21usize, 22usize] {
+                let menu = open_menu_at_absolute_line(pane, header_line, cx);
+                assert!(menu.has_previous_command);
+                assert!(!menu.has_next_command);
+                pane.jump_to_command_mark_from_context_menu(
+                    menu.reference_line,
+                    crate::app::TerminalCommandNavigationDirection::Previous,
+                    cx,
+                );
+                assert_eq!(pane.selected_command_mark_id.as_deref(), Some("cmd-1"));
+                // Scroll back to cmd-2 header for the second iteration.
+                pane.jump_to_command_mark_from_context_menu(
+                    0,
+                    crate::app::TerminalCommandNavigationDirection::Next,
+                    cx,
+                );
+            }
+
+            // 3. Right-clicking in the very first command's output (line 10) still enables
+            //    Previous command and jumps back to cmd-1's input line.
+            pane.selected_command_mark_id = None;
+            {
+                let mut terminal = pane.terminal.lock();
+                let target_offset = pane.snapshot.scrollback_lines.saturating_sub(5);
+                terminal.scroll_to_display_offset(target_offset);
+                let snap = terminal.snapshot();
+                drop(terminal);
+                pane.snapshot = pane.stamp_snapshot(snap);
+            }
+            let menu = open_menu_at_absolute_line(pane, 10, cx);
+            assert!(menu.has_previous_command);
+            assert!(menu.has_next_command);
+            pane.jump_to_command_mark_from_context_menu(
+                menu.reference_line,
+                crate::app::TerminalCommandNavigationDirection::Previous,
+                cx,
+            );
+            assert_eq!(pane.selected_command_mark_id.as_deref(), Some("cmd-1"));
+
+            // 4. Right-clicking on cmd-1's input line itself disables Previous and keeps Next.
+            let menu = open_menu_at_absolute_line(pane, 0, cx);
+            assert!(!menu.has_previous_command);
+            assert!(menu.has_next_command);
+
+            // 5. Output whose input line was evicted from scrollback does not pretend to jump.
+            pane.command_marks[0].command_line_clipped = true;
+            let menu = open_menu_at_absolute_line(pane, 5, cx);
+            assert!(!menu.has_previous_command);
+            assert!(menu.has_next_command);
+        });
     }
 }
