@@ -45,6 +45,7 @@ pub(in crate::workspace) use oxideterm_gpui_settings_view::entity::{
     CliCompanionOperation, KeybindingRecordingKeyAction, KeybindingResetConfirmKeyAction,
     PortableStatusRefresh, SettingsWorkspaceEntity, SettingsWorkspaceEvent, SettingsWorkspaceToast,
 };
+mod events;
 mod general_terminal_pages;
 pub(super) mod highlight;
 mod local_terminal;

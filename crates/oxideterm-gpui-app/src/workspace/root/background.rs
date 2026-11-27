@@ -1,5 +1,6 @@
 use super::super::*;
 
+use oxideterm_gpui_terminal::TerminalBackgroundFit;
 use oxideterm_gpui_terminal::background_display_target;
 
 struct BundledWorkspaceBackground {
