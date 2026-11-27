@@ -345,13 +345,7 @@ impl WorkspaceApp {
             );
             self.overlay.update(cx, |overlay, cx| {
                 overlay.set_control_exit_duration(control_exit_duration, cx);
-                overlay.render_layers(
-                    &tokens,
-                    i18n,
-                    mono_font_family,
-                    show_connection_cards,
-                    cx,
-                )
+                overlay.render_layers(&tokens, i18n, mono_font_family, show_connection_cards, cx)
             })
         };
         let environment = self.shell_environment();

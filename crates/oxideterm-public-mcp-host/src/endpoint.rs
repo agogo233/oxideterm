@@ -156,20 +156,24 @@ impl PublicMcpHost {
         }
         let path = public_mcp_endpoint_state_path(&self.settings_path);
         let state = read_endpoint_state(&path);
-        let preferred_port = state.as_ref().map(|state| state.preferred_port).unwrap_or(0);
+        let preferred_port = state
+            .as_ref()
+            .map(|state| state.preferred_port)
+            .unwrap_or(0);
         let initial_port = if preferred_port == 0 {
             state.as_ref().map(|state| state.port).unwrap_or(0)
         } else {
             preferred_port
         };
-        let started = start_http_server(runtime, self.state.clone(), initial_port).or_else(|error| {
-            // Only automatic mode may move away from the previous discovery port.
-            if preferred_port != 0 || initial_port == 0 {
-                Err(error)
-            } else {
-                start_http_server(runtime, self.state.clone(), 0)
-            }
-        })?;
+        let started =
+            start_http_server(runtime, self.state.clone(), initial_port).or_else(|error| {
+                // Only automatic mode may move away from the previous discovery port.
+                if preferred_port != 0 || initial_port == 0 {
+                    Err(error)
+                } else {
+                    start_http_server(runtime, self.state.clone(), 0)
+                }
+            })?;
         let url = started.endpoint_url();
         // A persistence failure must not hide a healthy live endpoint.
         let _ = persist_endpoint_state(&path, started.port(), preferred_port);
