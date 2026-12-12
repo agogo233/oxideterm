@@ -23,14 +23,21 @@ impl WorkspaceApp {
                 .open_saved_connection_with_sftp(
                     &connection_id,
                     open_sftp_on_connect_override,
+                    TerminalLaunchOrigin::Manual,
                     window,
                     cx,
                 ),
             SessionManagerOpenTarget::SshConfig(alias) => {
                 self.open_ssh_config_alias_from_palette(alias, window, cx)
             }
+            SessionManagerOpenTarget::Discovery((source, target)) => {
+                self.open_discovery_target(&source, target, window, cx)
+            }
             SessionManagerOpenTarget::Serial(profile_id) => {
                 self.open_saved_serial_profile(&profile_id, window, cx)
+            }
+            SessionManagerOpenTarget::Container(profile_id) => {
+                self.open_saved_container_profile(&profile_id, window, cx)
             }
             SessionManagerOpenTarget::Ble(profile_id) => {
                 self.open_saved_ble_profile(&profile_id, window, cx)
@@ -43,6 +50,9 @@ impl WorkspaceApp {
             }
             SessionManagerOpenTarget::Mosh(profile_id) => {
                 self.open_saved_mosh_profile(&profile_id, window, cx)
+            }
+            SessionManagerOpenTarget::Et(profile_id) => {
+                self.open_saved_et_profile(&profile_id, window, cx)
             }
             SessionManagerOpenTarget::StandaloneSftp(profile_id) => {
                 self.open_saved_standalone_sftp_profile(&profile_id, window, cx)

@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import base64
 import json
 import os
 import plistlib
@@ -15,6 +14,7 @@ import sys
 import tarfile
 import time
 import zipfile
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -48,7 +48,7 @@ APP_PACKAGE = "oxideterm-gpui-app"
 APP_BIN = "oxideterm-native"
 CLI_PACKAGE = "oxideterm-cli"
 CLI_BIN = "oxideterm"
-CONNECTION_URI_SCHEMES = ("ssh", "telnet", "mosh", "rdp", "vnc")
+CONNECTION_URI_SCHEMES = ("ssh", "telnet", "mosh", "rdp", "vnc", "spice")
 AGENT_RESOURCE_DIR = "agents"
 AGENT_BINARY_PREFIX = "oxideterm-agent-"
 ENCODED_AGENT_SUFFIX = ".b64"
@@ -60,12 +60,15 @@ LINUX_PACKAGE_KIND_FILENAME = "PACKAGE_KIND"
 THIRD_PARTY_LICENSE_DIR = ROOT_DIR / "licenses" / "third-party"
 LINUX_DEB_GRAPHICS_RECOMMENDS = ("libegl1", "libvulkan1")
 LINUX_RPM_GRAPHICS_RECOMMENDS = ("libglvnd-egl", "vulkan-loader")
-LINUX_DEB_MEDIA_DEPENDENCIES = (
+# Optional GStreamer plugin packages stay in Recommends so offline or domestic
+# Linux distributions without full multimedia repositories (such as openEuler,
+# Kylin, and UOS) can still install OxideTerm cleanly.
+LINUX_DEB_MEDIA_RECOMMENDS = (
     "gstreamer1.0-plugins-base", "gstreamer1.0-plugins-good",
     "gstreamer1.0-plugins-bad", "gstreamer1.0-libav",
     "gstreamer1.0-x", "gstreamer1.0-pulseaudio",
 )
-LINUX_RPM_MEDIA_DEPENDENCIES = (
+LINUX_RPM_MEDIA_RECOMMENDS = (
     "gstreamer1-plugins-base", "gstreamer1-plugins-good",
     "gstreamer1-plugins-bad-free", "gstreamer1-plugin-openh264", "openh264",
 )
@@ -77,6 +80,7 @@ LINUX_MEDIA_FACTORIES = (
     "matroskademux", "avidemux", "oggdemux", "flvdemux",
 )
 LINUX_APPIMAGE_SYSTEM_LIBRARY_PREFIXES = (
+    # Core C / glibc runtime
     "ld-linux",
     "libanl.so",
     "libc.so",
@@ -86,6 +90,32 @@ LINUX_APPIMAGE_SYSTEM_LIBRARY_PREFIXES = (
     "libresolv.so",
     "librt.so",
     "libutil.so",
+    # Core C++ / GCC runtime: bundling older build-container copies shadows the
+    # host's libstdc++/libgcc_s and breaks newer Vulkan/Mesa ICDs (missing GLIBCXX_*).
+    "libstdc++.so",
+    "libgcc_s.so",
+    # Host GPU, graphics driver, and display ABI libraries
+    "libasound.so",
+    "libdrm.so",
+    "libdrm_",
+    "libEGL.so",
+    "libfontconfig.so",
+    "libfreetype.so",
+    "libgbm.so",
+    "libGL.so",
+    "libGLdispatch.so",
+    "libGLESv2.so",
+    "libGLX.so",
+    "libOpenGL.so",
+    "libvulkan.so",
+    "libwayland-client.so",
+    "libwayland-cursor.so",
+    "libwayland-egl.so",
+    "libwayland-server.so",
+    "libX11.so",
+    "libX11-xcb.so",
+    "libxcb.so",
+    "libxkbcommon.so",
 )
 RELEASE_DOCUMENTS = (
     (ROOT_DIR / "LICENSE", "LICENSE"),
@@ -106,14 +136,11 @@ RELEASE_DOCUMENTS = (
     (THIRD_PARTY_LICENSE_DIR / "CC-BY-SA-3.0.txt", "CC-BY-SA-3.0.txt"),
     (THIRD_PARTY_LICENSE_DIR / "CC-BY-SA-4.0.txt", "CC-BY-SA-4.0.txt"),
     (THIRD_PARTY_LICENSE_DIR / "CC-BY-SA-2.5.txt", "CC-BY-SA-2.5.txt"),
+    (THIRD_PARTY_LICENSE_DIR / "CC-BY-3.0.txt", "CC-BY-3.0.txt"),
     (THIRD_PARTY_LICENSE_DIR / "CC-BY-4.0.txt", "CC-BY-4.0.txt"),
     (THIRD_PARTY_LICENSE_DIR / "MATERIAL-ICON-THEME-LICENSE-MIT", "MATERIAL-ICON-THEME-LICENSE-MIT"),
     (ROOT_DIR / "README.md", "README.md"),
     (ROOT_DIR / "THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md"),
-    (
-        ROOT_DIR / "agent" / "THIRD_PARTY_NOTICES.md",
-        "AGENT_THIRD_PARTY_NOTICES.md",
-    ),
 )
 
 
@@ -362,6 +389,8 @@ def target_label(triple: str) -> str:
         "aarch64-pc-windows-msvc": "windows_arm64",
         "x86_64-unknown-linux-gnu": "linux_x64",
         "aarch64-unknown-linux-gnu": "linux_arm64",
+        "loongarch64-unknown-linux-gnu": "linux_loong64",
+        "riscv64gc-unknown-linux-gnu": "linux_riscv64",
     }
     return labels.get(triple, triple.replace("-", "_"))
 
@@ -401,30 +430,40 @@ def write_package_version(dst: Path, version: str) -> None:
     (dst / PACKAGE_VERSION_FILENAME).write_text(f"{version}\n", encoding="utf-8")
 
 
-def copy_agent_resources(dst: Path, *, encode_binaries: bool) -> None:
-    source_dir = RESOURCE_DIR / AGENT_RESOURCE_DIR
-    if dst.exists():
-        shutil.rmtree(dst)
-    dst.mkdir(parents=True)
-    for source in sorted(source_dir.iterdir()):
-        if source.is_dir():
-            copy_tree(source, dst / source.name)
-            continue
-        if encode_binaries and source.name.startswith(AGENT_BINARY_PREFIX):
-            # AppImage tooling scans nested ELF files by architecture; encode
-            # remote-agent payloads as data so both Linux agent targets remain bundled.
-            encoded = base64.b64encode(source.read_bytes()).decode("ascii")
-            (dst / f"{source.name}{ENCODED_AGENT_SUFFIX}").write_text(encoded, encoding="ascii")
-        else:
-            shutil.copy2(source, dst / source.name)
+def copy_icon_resources(dst: Path, target: str) -> None:
+    """Copy only desktop-runtime icons needed for the target platform.
+
+    Mobile icon sets (`android/`, `ios/`), UWP Store tile PNGs, `.DS_Store`,
+    duplicated `icon.icns`, and Windows-only `.ico` files on non-Windows targets
+    remain in the repository without bloating desktop release packages.
+    """
+    src_root = RESOURCE_DIR / "icons"
+    if not src_root.exists():
+        raise FileNotFoundError(f"required resource directory not found: {src_root}")
+    is_windows = "windows" in target
+
+    variants_src = src_root / "variants"
+    if variants_src.is_dir():
+        variants_dst = dst / "variants"
+        variants_dst.mkdir(parents=True, exist_ok=True)
+        for item in sorted(variants_src.iterdir()):
+            if not item.is_file():
+                continue
+            if item.suffix == ".png" or (is_windows and item.suffix == ".ico"):
+                shutil.copy2(item, variants_dst / item.name)
+
+    if is_windows:
+        win_ico = src_root / "icon.ico"
+        if win_ico.is_file():
+            dst.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(win_ico, dst / win_ico.name)
 
 
-def copy_runtime_resources(dst: Path, target: str, *, encode_agent_binaries: bool = False) -> None:
+def copy_runtime_resources(dst: Path, target: str) -> None:
     dst.mkdir(parents=True, exist_ok=True)
-    # Agents and the target-specific CLI retain their resource layout.
-    # Remote desktop executables are distributed through the plugin catalog.
-    copy_agent_resources(dst / AGENT_RESOURCE_DIR, encode_binaries=encode_agent_binaries)
-    copy_tree(RESOURCE_DIR / "icons", dst / "icons")
+    # Remote desktop helpers and remote agent binaries are distributed through
+    # the plugin catalog rather than bundled inside desktop release packages.
+    copy_icon_resources(dst / "icons", target)
 
     # Do not copy stale CLI binaries for other platforms. The app resolves the
     # host-specific subdirectory first and only falls back to scanning when it is
@@ -610,9 +649,28 @@ def macos_bundle_version_fields(version: str) -> dict[str, str]:
     }
 
 
+MACOS_BUNDLE_LOCALIZATIONS = (
+    "en",
+    "zh-Hans",
+    "zh-Hant",
+    "ja",
+    "ko",
+    "fr",
+    "de",
+    "es",
+    "it",
+    "pt-BR",
+    "vi",
+)
+
+
 def build_macos_info_plist(version: str, identity: ReleaseIdentity) -> dict:
     plist = {
         "CFBundleDevelopmentRegion": "en",
+        # Declare supported localizations so AppKit panels (NSOpenPanel / NSSavePanel)
+        # and native menus follow the user's macOS language instead of falling back to English.
+        "CFBundleLocalizations": list(MACOS_BUNDLE_LOCALIZATIONS),
+        "CFBundleAllowMixedLocalizations": True,
         "CFBundleDisplayName": identity.app_name,
         "CFBundleExecutable": APP_BIN,
         "CFBundleIconFile": "icon.icns",
@@ -1397,6 +1455,8 @@ def linux_deb_arch(target: str) -> str:
     mapping = {
         "x86_64-unknown-linux-gnu": "amd64",
         "aarch64-unknown-linux-gnu": "arm64",
+        "loongarch64-unknown-linux-gnu": "loong64",
+        "riscv64gc-unknown-linux-gnu": "riscv64",
     }
     if target not in mapping:
         raise RuntimeError(f"unsupported Linux deb target: {target}")
@@ -1408,6 +1468,8 @@ def linux_rpm_arch(target: str) -> str:
     mapping = {
         "x86_64-unknown-linux-gnu": "x86_64",
         "aarch64-unknown-linux-gnu": "aarch64",
+        "loongarch64-unknown-linux-gnu": "loongarch64",
+        "riscv64gc-unknown-linux-gnu": "riscv64",
     }
     if target not in mapping:
         raise RuntimeError(f"unsupported Linux rpm target: {target}")
@@ -1436,8 +1498,26 @@ def parse_dpkg_shlibdeps_output(output: str) -> str:
     raise RuntimeError("dpkg-shlibdeps did not report shlibs:Depends")
 
 
-def linux_deb_dependencies(binary: Path, scratch_dir: Path) -> str:
-    """Resolve Debian runtime dependencies from the final linked executable."""
+def linux_gnu_multiarch_triplet(target: str) -> str:
+    """Map Rust Linux GNU targets to Debian multiarch library directory names."""
+    mapping = {
+        "x86_64-unknown-linux-gnu": "x86_64-linux-gnu",
+        "aarch64-unknown-linux-gnu": "aarch64-linux-gnu",
+        "loongarch64-unknown-linux-gnu": "loongarch64-linux-gnu",
+        "riscv64gc-unknown-linux-gnu": "riscv64-linux-gnu",
+    }
+    if target not in mapping:
+        raise RuntimeError(f"unsupported Linux GNU target: {target}")
+    return mapping[target]
+
+
+def linux_deb_dependencies(
+    binaries: Path | Sequence[Path], scratch_dir: Path, target: str | None = None
+) -> str:
+    """Resolve Debian runtime dependencies from all packaged executables."""
+    binary_list = [binaries] if isinstance(binaries, Path) else list(binaries)
+    if not binary_list:
+        raise RuntimeError("at least one executable is required for dpkg-shlibdeps")
     dpkg_shlibdeps = require_tool("dpkg-shlibdeps")
     debian_dir = scratch_dir / "debian"
     debian_dir.mkdir(parents=True, exist_ok=True)
@@ -1445,24 +1525,34 @@ def linux_deb_dependencies(binary: Path, scratch_dir: Path) -> str:
         "Source: oxideterm\nPackage: oxideterm\nArchitecture: any\nDescription: OxideTerm\n",
         encoding="utf-8",
     )
+    command = [dpkg_shlibdeps, "-O"]
+    env = os.environ.copy()
+    if target and target != host_triple():
+        env["DEB_HOST_ARCH"] = linux_deb_arch(target)
+        multiarch_dir = Path("/usr/lib") / linux_gnu_multiarch_triplet(target)
+        if multiarch_dir.is_dir():
+            command.append(f"-l{multiarch_dir}")
+    for binary in binary_list:
+        command.extend(["-e", str(binary)])
     output = subprocess.check_output(
-        [dpkg_shlibdeps, "-O", "-e", str(binary)],
+        command,
         cwd=scratch_dir,
+        env=env,
         text=True,
     )
     return parse_dpkg_shlibdeps_output(output)
 
 
-def linux_deb_graphics_recommends() -> str:
-    """Declare loaders that WGPU probes with dlopen instead of ELF linkage."""
-    return ", ".join(LINUX_DEB_GRAPHICS_RECOMMENDS)
+def linux_deb_recommends() -> str:
+    """Declare optional graphics loaders and media plugins for Debian packages."""
+    return ", ".join((*LINUX_DEB_GRAPHICS_RECOMMENDS, *LINUX_DEB_MEDIA_RECOMMENDS))
 
 
-def linux_rpm_graphics_recommends() -> str:
-    """Declare Fedora loader packages omitted by automatic RPM dependency scans."""
+def linux_rpm_recommends() -> str:
+    """Declare optional graphics loaders and media plugins for RPM packages."""
     return "\n".join(
         f"Recommends: {package_name}"
-        for package_name in LINUX_RPM_GRAPHICS_RECOMMENDS
+        for package_name in (*LINUX_RPM_GRAPHICS_RECOMMENDS, *LINUX_RPM_MEDIA_RECOMMENDS)
     )
 
 
@@ -1495,6 +1585,10 @@ def linux_appimage_arch(target: str) -> str:
     return mapping[target]
 
 
+def linux_supports_appimage(target: str) -> bool:
+    return target in {"x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"}
+
+
 def write_linux_desktop_file(path: Path, identity: ReleaseIdentity, exec_value: str) -> None:
     # Standalone preview packages must not overwrite the standard desktop entry.
     path.write_text(
@@ -1514,6 +1608,13 @@ def write_linux_desktop_file(path: Path, identity: ReleaseIdentity, exec_value: 
                 )
                 + ";",
                 "StartupNotify=true",
+                "Actions=safe-render;",
+                "",
+                "[Desktop Action safe-render]",
+                "Name=Launch in Safe Render Mode (OpenGL / X11)",
+                "Name[zh_CN]=以安全渲染模式启动（OpenGL / X11）",
+                "Name[zh_TW]=以安全渲染模式啟動（OpenGL / X11）",
+                f"Exec={exec_value} --safe-render %u",
                 "",
             ]
         ),
@@ -1697,7 +1798,7 @@ def create_linux_appimage(
     make_executable(app_binary)
     copy_linux_appimage_kerberos_libraries(app_binary, appdir)
     copy_linux_appimage_media_runtime(app_binary, appdir)
-    copy_runtime_resources(usr_bin / "resources", target, encode_agent_binaries=True)
+    copy_runtime_resources(usr_bin / "resources", target)
     document_root = appdir / "usr" / "share" / "doc" / identity.linux_package_name
     copy_release_documents(document_root)
     write_package_version(document_root, version)
@@ -1780,8 +1881,11 @@ def create_linux_deb(
     control_dir = deb_root / "DEBIAN"
     control_dir.mkdir(parents=True)
     shlibdeps_dir = deb_root / "shlibdeps"
-    dependencies = linux_deb_dependencies(app_binary, shlibdeps_dir)
-    dependencies = ", ".join([dependencies, *LINUX_DEB_MEDIA_DEPENDENCIES])
+    deb_binaries = [app_binary]
+    cli_binary = app_root / "resources" / "cli-bin" / target / "oxideterm"
+    if cli_binary.is_file():
+        deb_binaries.append(cli_binary)
+    dependencies = linux_deb_dependencies(deb_binaries, shlibdeps_dir, target)
     shutil.rmtree(shlibdeps_dir)
     control = f"""Package: {identity.linux_package_name}
 Version: {linux_deb_version(version)}
@@ -1790,7 +1894,7 @@ Priority: optional
 Architecture: {linux_deb_arch(target)}
 Maintainer: AnalyseDeCircuit <noreply@oxideterm.app>
 Depends: {dependencies}
-Recommends: {linux_deb_graphics_recommends()}
+Recommends: {linux_deb_recommends()}
 Description: OxideTerm native SSH workspace
  Local-first SSH workspace with terminal, SFTP, port forwarding, and AI context.
 """
@@ -1817,9 +1921,7 @@ def create_linux_rpm(
     app_binary = app_root / APP_BIN
     shutil.copy2(binary, app_binary)
     make_executable(app_binary)
-    # Encode the two remote-agent ELFs so RPM dependency discovery only scans
-    # executables built for the package's own architecture.
-    copy_runtime_resources(app_root / "resources", target, encode_agent_binaries=True)
+    copy_runtime_resources(app_root / "resources", target)
     copy_release_documents(app_root)
     write_package_version(app_root, version)
     (app_root / LINUX_PACKAGE_KIND_FILENAME).write_text("rpm\n", encoding="utf-8")
@@ -1838,15 +1940,16 @@ def create_linux_rpm(
 
     rpm_version, rpm_release = linux_rpm_version_release(version)
     payload_path = str(payload_root.resolve()).replace("%", "%%")
+    build_arch_line = (
+        f"BuildArch: {linux_rpm_arch(target)}\n" if target == host_triple() else ""
+    )
     spec = f"""Name: {identity.linux_package_name}
 Version: {rpm_version}
 Release: {rpm_release}
 Summary: OxideTerm SSH workspace
 License: GPL-3.0-only
 URL: https://oxideterm.app
-BuildArch: {linux_rpm_arch(target)}
-Requires: {', '.join(LINUX_RPM_MEDIA_DEPENDENCIES)}
-{linux_rpm_graphics_recommends()}
+{build_arch_line}{linux_rpm_recommends()}
 
 %description
 Local-first SSH workspace with terminal, SFTP, port forwarding, and AI context.
@@ -1864,19 +1967,19 @@ cp -a \"{payload_path}/.\" %{{buildroot}}/
 """
     spec_path = top_dir / "SPECS" / f"{identity.linux_package_name}.spec"
     spec_path.write_text(spec, encoding="utf-8")
-    run(
-        [
-            rpmbuild,
-            "--define",
-            f"_topdir {top_dir.resolve()}",
-            "--define",
-            "_build_id_links none",
-            "--define",
-            "debug_package %{nil}",
-            "-bb",
-            str(spec_path),
-        ]
-    )
+    rpm_command = [
+        rpmbuild,
+        "--define",
+        f"_topdir {top_dir.resolve()}",
+        "--define",
+        "_build_id_links none",
+        "--define",
+        "debug_package %{nil}",
+    ]
+    if target != host_triple():
+        rpm_command.extend(["--target", f"{linux_rpm_arch(target)}-linux"])
+    rpm_command.extend(["-bb", str(spec_path)])
+    run(rpm_command)
 
     built = list((top_dir / "RPMS" / linux_rpm_arch(target)).glob("*.rpm"))
     if len(built) != 1:
@@ -1914,7 +2017,8 @@ def main() -> None:
     else:
         create_portable_package(app_binary, target, version, label)
     if "linux" in target:
-        create_linux_appimage(app_binary, target, version, label, identity)
+        if linux_supports_appimage(target):
+            create_linux_appimage(app_binary, target, version, label, identity)
         create_linux_deb(app_binary, target, version, label, identity)
         create_linux_rpm(app_binary, target, version, label, identity)
 

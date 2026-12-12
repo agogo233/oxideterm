@@ -40,11 +40,14 @@ impl CloudSyncOperationService {
             selection.quick_commands && preview.quick_commands_snapshot_json.is_some();
         let apply_serial_profiles =
             selection.serial_profiles && preview.serial_profiles_snapshot.is_some();
+        let apply_container_profiles =
+            selection.container_profiles && preview.container_profiles_snapshot.is_some();
         let apply_ble_profiles = selection.ble_profiles && preview.ble_profiles_snapshot.is_some();
         let apply_telnet_profiles =
             selection.telnet_profiles && preview.telnet_profiles_snapshot.is_some();
         let apply_mosh_profiles =
             selection.mosh_profiles && preview.mosh_profiles_snapshot.is_some();
+        let apply_et_profiles = selection.et_profiles && preview.et_profiles_snapshot.is_some();
         let apply_standalone_sftp_profiles =
             selection.connections && preview.standalone_sftp_profiles_snapshot.is_some();
         let apply_remote_desktop_profiles =
@@ -69,9 +72,11 @@ impl CloudSyncOperationService {
             + usize::from(selection.forwards && preview.forwards_snapshot.is_some())
             + usize::from(apply_quick_commands)
             + usize::from(apply_serial_profiles)
+            + usize::from(apply_container_profiles)
             + usize::from(apply_ble_profiles)
             + usize::from(apply_telnet_profiles)
             + usize::from(apply_mosh_profiles)
+            + usize::from(apply_et_profiles)
             + usize::from(apply_standalone_sftp_profiles)
             + usize::from(apply_remote_desktop_profiles)
             + usize::from(apply_sensitive_credentials))
@@ -104,6 +109,11 @@ impl CloudSyncOperationService {
                 .as_ref()
                 .map(|snapshot| snapshot.records.len())
                 .unwrap_or(0),
+            container_profiles: preview
+                .container_profiles_snapshot
+                .as_ref()
+                .map(|snapshot| snapshot.records.len())
+                .unwrap_or(0),
             ble_profiles: preview
                 .ble_profiles_snapshot
                 .as_ref()
@@ -116,6 +126,11 @@ impl CloudSyncOperationService {
                 .unwrap_or(0),
             mosh_profiles: preview
                 .mosh_profiles_snapshot
+                .as_ref()
+                .map(|snapshot| snapshot.records.len())
+                .unwrap_or(0),
+            et_profiles: preview
+                .et_profiles_snapshot
                 .as_ref()
                 .map(|snapshot| snapshot.records.len())
                 .unwrap_or(0),
@@ -172,8 +187,10 @@ impl CloudSyncOperationService {
                             conflict_strategy: ImportConflictStrategy::Merge,
                             import_forwards: false,
                             import_serial_profiles: false,
+                            import_container_profiles: false,
                             import_telnet_profiles: false,
                             import_mosh_profiles: false,
+                            import_et_profiles: false,
                             import_standalone_sftp_profiles: false,
                             import_remote_desktop_profiles: false,
                             import_ble_profiles: false,
@@ -291,6 +308,16 @@ impl CloudSyncOperationService {
 
         let mut credential_selection = oxideterm_connections::CredentialSyncSelection::default();
         if selection.connections {
+            credential_selection.ssh_login_ids = preview
+                .connections_snapshot
+                .iter()
+                .flat_map(|snapshot| {
+                    snapshot
+                        .ssh_login_credentials
+                        .iter()
+                        .map(|item| item.id.clone())
+                })
+                .collect();
             credential_selection.plugin_connection_ids = preview
                 .connections_snapshot
                 .as_ref()
@@ -324,6 +351,15 @@ impl CloudSyncOperationService {
         if selection.mosh_profiles {
             credential_selection.mosh_ids = preview
                 .mosh_profiles_snapshot
+                .as_ref()
+                .into_iter()
+                .flat_map(|s| &s.records)
+                .map(|p| p.id.clone())
+                .collect();
+        }
+        if selection.et_profiles {
+            credential_selection.et_ids = preview
+                .et_profiles_snapshot
                 .as_ref()
                 .into_iter()
                 .flat_map(|s| &s.records)
@@ -389,6 +425,11 @@ impl CloudSyncOperationService {
         } else {
             None
         };
+        let container_profiles_snapshot = if selection.container_profiles {
+            preview.container_profiles_snapshot
+        } else {
+            None
+        };
         let ble_profiles_snapshot = if selection.ble_profiles {
             preview.ble_profiles_snapshot
         } else {
@@ -401,6 +442,11 @@ impl CloudSyncOperationService {
         };
         let mosh_profiles_snapshot = if selection.mosh_profiles {
             preview.mosh_profiles_snapshot
+        } else {
+            None
+        };
+        let et_profiles_snapshot = if selection.et_profiles {
+            preview.et_profiles_snapshot
         } else {
             None
         };
@@ -432,9 +478,11 @@ impl CloudSyncOperationService {
             forwards_snapshot,
             quick_commands_snapshot_json,
             serial_profiles_snapshot,
+            container_profiles_snapshot,
             ble_profiles_snapshot,
             telnet_profiles_snapshot,
             mosh_profiles_snapshot,
+            et_profiles_snapshot,
             standalone_sftp_profiles_snapshot,
             remote_desktop_profiles_snapshot,
             app_settings_snapshots,
@@ -451,9 +499,11 @@ impl CloudSyncOperationService {
             + usize::from(applied.forwards.is_some())
             + usize::from(apply_quick_commands)
             + usize::from(apply_serial_profiles)
+            + usize::from(apply_container_profiles)
             + usize::from(apply_ble_profiles)
             + usize::from(apply_telnet_profiles)
             + usize::from(apply_mosh_profiles)
+            + usize::from(apply_et_profiles)
             + usize::from(apply_standalone_sftp_profiles)
             + usize::from(apply_remote_desktop_profiles);
         report_progress(
@@ -482,9 +532,11 @@ impl CloudSyncOperationService {
                 .is_some_and(|outcome| outcome.skipped == 0),
             quick_commands: apply_quick_commands,
             serial_profiles: apply_serial_profiles,
+            container_profiles: apply_container_profiles,
             ble_profiles: apply_ble_profiles,
             telnet_profiles: apply_telnet_profiles,
             mosh_profiles: apply_mosh_profiles,
+            et_profiles: apply_et_profiles,
             remote_desktop_profiles: apply_remote_desktop_profiles,
             sensitive_credentials: apply_sensitive_credentials,
             app_settings_sections: app_settings_entry_ids,

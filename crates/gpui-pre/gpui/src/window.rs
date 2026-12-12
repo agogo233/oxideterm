@@ -1366,6 +1366,7 @@ pub struct Window {
     pending_modifier: ModifierState,
     pub(crate) pending_input_observers: SingleSubscriberSet<AnyObserver>,
     prompt: Option<RenderablePromptHandle>,
+    native_prompt_lifetime: Rc<()>,
     pub(crate) client_inset: Option<Pixels>,
     /// The hitbox that has captured the pointer, if any.
     /// While captured, mouse events route to this hitbox regardless of hit testing.
@@ -2563,6 +2564,7 @@ impl Window {
             pending_modifier: ModifierState::default(),
             pending_input_observers: SingleSubscriberSet::new(),
             prompt: None,
+            native_prompt_lifetime: Rc::new(()),
             client_inset: None,
             image_cache_stack: Vec::new(),
             captured_hitbox: None,
@@ -3790,6 +3792,15 @@ impl Window {
     /// The position of the mouse relative to the window.
     pub fn mouse_position(&self) -> Point<Pixels> {
         self.mouse_position
+    }
+
+    /// Locks the platform pointer until the returned owner is dropped or the window loses focus.
+    ///
+    /// While the lock is held the cursor cannot leave its position and mouse move
+    /// events carry `relative_delta` instead. Holding an owner is the only way to
+    /// keep the lock, so dropping it always restores normal pointer movement.
+    pub fn capture_relative_mouse(&self) -> anyhow::Result<Box<dyn crate::PlatformMouseCapture>> {
+        self.platform_window.capture_relative_mouse()
     }
 
     /// Captures the pointer for the given hitbox. While captured, all mouse move and mouse up
@@ -6848,6 +6859,57 @@ impl Window {
             // Translate dragging and dropping of external files from the operating system
             // to internal drag and drop events.
             PlatformInput::FileDrop(file_drop) => match file_drop {
+                #[cfg(target_family = "wasm")]
+                FileDropEvent::BrowserLeft => {
+                    if cx
+                        .active_drag
+                        .as_ref()
+                        .is_some_and(|d| d.value.is::<crate::BrowserFileDrop>())
+                    {
+                        cx.active_drag.take();
+                        self.refresh();
+                    }
+                    PlatformInput::FileDrop(FileDropEvent::BrowserLeft)
+                }
+                #[cfg(target_family = "wasm")]
+                FileDropEvent::BrowserFiles { position, drop } => {
+                    self.mouse_position = position;
+                    let submit = drop.is_some();
+                    if let Some(active) = &mut cx.active_drag {
+                        if !active.value.is::<crate::BrowserFileDrop>() {
+                            return DispatchEventResult {
+                                propagate: true,
+                                default_prevented: false,
+                            };
+                        }
+                        if let Some(files) = drop {
+                            active.value = Arc::new(files);
+                        }
+                    } else {
+                        cx.active_drag = Some(AnyDrag {
+                            value: Arc::new(drop.unwrap_or_default()),
+                            view: cx.new(|_| crate::BrowserFileDrop::default()).into(),
+                            cursor_offset: position,
+                            cursor_style: None,
+                            external_payload_source: None,
+                        });
+                    }
+                    if submit {
+                        PlatformInput::MouseUp(MouseUpEvent {
+                            position,
+                            button: MouseButton::Left,
+                            modifiers: Modifiers::default(),
+                            click_count: 1,
+                        })
+                    } else {
+                        PlatformInput::MouseMove(MouseMoveEvent {
+                            relative_delta: None,
+                            position,
+                            pressed_button: Some(MouseButton::Left),
+                            modifiers: Modifiers::default(),
+                        })
+                    }
+                }
                 FileDropEvent::Entered { position, paths } => {
                     self.mouse_position = position;
                     let source_window = self.handle.window_id();
@@ -6861,6 +6923,7 @@ impl Window {
                         });
                     }
                     PlatformInput::MouseMove(MouseMoveEvent {
+                        relative_delta: None,
                         position,
                         pressed_button: Some(MouseButton::Left),
                         modifiers: Modifiers::default(),
@@ -6869,6 +6932,7 @@ impl Window {
                 FileDropEvent::Pending { position } => {
                     self.mouse_position = position;
                     PlatformInput::MouseMove(MouseMoveEvent {
+                        relative_delta: None,
                         position,
                         pressed_button: Some(MouseButton::Left),
                         modifiers: Modifiers::default(),
@@ -7900,6 +7964,20 @@ impl Window {
             PromptBuilder::Default => self
                 .platform_window
                 .prompt(level, message, detail, &answers)
+                .map(|native| {
+                    // A native sheet can outlive the caller waiting for its answer.
+                    let lifetime = self.native_prompt_lifetime.clone();
+                    let (sender, response) = oneshot::channel();
+                    cx.spawn(async move |_| {
+                        let answer = native.await;
+                        drop(lifetime);
+                        if let Ok(index) = answer {
+                            let _ = sender.send(index);
+                        }
+                    })
+                    .detach();
+                    response
+                })
                 .unwrap_or_else(|| {
                     self.build_custom_prompt(&prompt_builder, level, message, detail, &answers, cx)
                 }),
@@ -7935,6 +8013,11 @@ impl Window {
     /// [`App::set_prompt_builder`]), not for platform-native prompt dialogs.
     pub fn has_active_prompt(&self) -> bool {
         self.prompt.is_some()
+    }
+
+    /// Whether an in-window prompt or a platform prompt is awaiting an answer.
+    pub fn has_pending_prompt(&self) -> bool {
+        self.has_active_prompt() || Rc::strong_count(&self.native_prompt_lifetime) > 1
     }
 
     /// Returns the current context stack.
@@ -8533,6 +8616,7 @@ impl Window {
     #[cfg(any(test, feature = "test-support"))]
     pub fn simulate_mouse_move(&mut self, position: Point<Pixels>, cx: &mut App) {
         let event = PlatformInput::MouseMove(MouseMoveEvent {
+            relative_delta: None,
             position,
             modifiers: self.modifiers,
             pressed_button: None,
@@ -10256,6 +10340,7 @@ mod tests {
                         position: point(px(20.), px(20.)),
                         pressed_button: Some(MouseButton::Left),
                         modifiers: Default::default(),
+                        relative_delta: None,
                     }
                     .to_platform_input(),
                     cx,
@@ -10284,6 +10369,7 @@ mod tests {
                     position: outside_position,
                     pressed_button: Some(MouseButton::Left),
                     modifiers: Default::default(),
+                    relative_delta: None,
                 }
                 .to_platform_input(),
                 cx,
@@ -10464,6 +10550,7 @@ mod tests {
                     position: outside_position,
                     pressed_button: Some(MouseButton::Left),
                     modifiers: Default::default(),
+                    relative_delta: None,
                 }
                 .to_platform_input(),
                 cx,
@@ -10501,6 +10588,7 @@ mod tests {
                     position: outside_position,
                     pressed_button: Some(MouseButton::Left),
                     modifiers: Default::default(),
+                    relative_delta: None,
                 }
                 .to_platform_input(),
                 cx,
@@ -10523,6 +10611,7 @@ mod tests {
                         position: point(px(x_position), px(20.)),
                         pressed_button: Some(MouseButton::Left),
                         modifiers: Default::default(),
+                        relative_delta: None,
                     }
                     .to_platform_input(),
                     cx,

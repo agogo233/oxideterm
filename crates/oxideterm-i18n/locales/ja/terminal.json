@@ -1,5 +1,6 @@
 {
   "terminal": {
+    "demo_shell_welcome": "ブラウザーのデモ端末です。help で使えるコマンドを表示します。",
     "ssh_latency": {
       "measured": "SSH 往復遅延：{{millis}} ms。ネットワークとサーバーの応答時間を含みます。{{seconds}} 秒前に更新。",
       "pending": "SSH の遅延を測定中…",
@@ -101,6 +102,10 @@
     },
     "paste": {
       "edit_title": "貼り付け前に編集",
+      "clipboard_read_failed": "クリップボードを読み取れませんでした。キーボードショートカットで貼り付けてください。",
+      "send_by_line": "1 行ずつ送信",
+      "stop_sending": "送信を停止",
+      "interrupted": "{{sent}} 行を送信しました。{{line}} 行目で送信が中断されました。",
       "strip_fence": "コードブロックの記号を削除",
       "undo": "元に戻す",
       "redo": "やり直す",
@@ -206,6 +211,10 @@
       "player_empty": "No playback output yet"
     },
     "session_log": {
+      "select_directory": "セッションログのフォルダーを選択",
+      "directory_prompt_title": "ログの保存先を確認",
+      "remember_directory": "この場所を記憶して次回から確認しない",
+      "remember_failed": "ログの保存先を記憶できませんでした",
       "title": "セッションログ",
       "started": "セッションログを開始しました",
       "start_failed": "セッションログを開始できませんでした",
@@ -361,6 +370,7 @@
       "protocol_local": "ローカル",
       "protocol_ssh": "SSH",
       "protocol_mosh": "Mosh",
+      "protocol_et": "Eternal Terminal",
       "protocol_telnet": "Telnet",
       "protocol_serial": "シリアル",
       "protocol_tmux": "tmux",
@@ -377,6 +387,10 @@
       "parameter_optional": "任意",
       "confirmation_always": "実行前に常に確認",
       "confirmation_inherit": "グローバル確認設定を使用",
+      "send_enter_on": "Enter を送信（すぐ実行）",
+      "send_enter_off": "コマンド文字列のみ送信（Enter なし）",
+      "text_only_badge": "テキストのみ",
+      "send_text": "テキストを送信",
       "execution_title": "{{name}} を実行",
       "preview": "対象プレビュー",
       "preview_contains_secrets": "シークレット値が含まれるため、展開後のコマンドを非表示にしました",
@@ -640,7 +654,7 @@
       "sftp": "SFTP",
       "convert": "IDE に変換",
       "return": "ターミナルに戻る",
-      "confirm": "未送信の入力がないシェルプロンプトであることを確認してください。コマンドとエージェントは現在のユーザー、コンテナー、ディレクトリを使用します。IDE から戻るまで端末入力は停止します。",
+      "confirm": "Linux シェルのみ対応しています。コマンドを入力していない状態で続行してください。",
       "failed": "ファイルアクセスを開始できません。シェルの状態と環境要件を確認してください。端末を復元できなかった場合は再接続してください。",
       "preparing": "IDE ファイルサービスを起動中です。ターミナル入力は一時停止しています…",
       "ssh": "SSH",
@@ -655,8 +669,49 @@
       "connection_failed": "BLE接続に失敗しました：{error}",
       "runtime_init_failed": "BLEランタイムの初期化に失敗しました",
       "adapter_index_out_of_range": "Bluetoothアダプターのインデックス {n} は範囲外です",
+      "write_failed": "Bluetooth の書き込みに失敗しました。デバイスを再接続してから送信してください。",
       "service_not_found": "サービス {uuid} が見つかりません",
       "no_notify_write_pair": "選択したサービスにnotify+writeキャラクタリスティックのペアがありません"
+    },
+    "performance_overlay": {
+      "tier_boost": "ブースト",
+      "tier_normal": "通常",
+      "tier_idle": "アイドル",
+      "backend_local": "ローカル",
+      "backend_ssh": "SSH",
+      "backend_telnet": "Telnet",
+      "backend_mosh": "Mosh",
+      "backend_et": "ET",
+      "backend_serial": "シリアル",
+      "backend_ble": "BLE",
+      "backend_container": "コンテナ",
+      "expand": "診断を展開",
+      "collapse": "診断を折りたたむ",
+      "copy": "スナップショットをコピー",
+      "copied": "診断スナップショットをコピーしました",
+      "section_render": "描画",
+      "section_input": "入力遅延",
+      "section_io": "I/O・ドレイン",
+      "section_activity": "その他",
+      "frame": "フレーム",
+      "snapshot": "スナップショット",
+      "layout": "レイアウト",
+      "paint": "ペイント",
+      "cache_hit": "キャッシュ",
+      "scrollback": "履歴行数",
+      "memory": "端末メモリ",
+      "writes_per_sec": "書込/秒",
+      "pending": "待機中",
+      "drained": "処理済",
+      "max_chunk": "最大チャンク",
+      "drain": "ドレイン",
+      "drain_p95": "ドレイン P95",
+      "processing": "出力処理",
+      "lock_wait": "ロック待機",
+      "scroll_snapshot": "スクロール",
+      "search": "検索",
+      "image_prepare": "画像準備",
+      "lines_unit": "行"
     }
   },
   "search": {
@@ -672,5 +727,18 @@
   },
   "workspace": {
     "new_local_terminal": "新しいローカルターミナル"
+  },
+  "local_shell": {
+    "background": {
+      "kill": "終了",
+      "lines": "行",
+      "resume": "再開",
+      "title": "バックグラウンドセッション"
+    },
+    "toast": {
+      "attached": "セッションを再開しました",
+      "detached": "セッションをバックグラウンドに移動しました",
+      "detached_desc": "{{shell}} はバックグラウンドで実行中です"
+    }
   }
 }

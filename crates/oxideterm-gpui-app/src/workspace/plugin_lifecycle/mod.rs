@@ -279,10 +279,12 @@ impl WorkspaceApp {
             host: host.clone(),
             port,
         };
-        match self.create_telnet_terminal_tab(
+        let title = format!("Telnet {}", config.endpoint_label());
+        match self.create_telnet_terminal_tab_with_title(
             config,
             oxideterm_connections::SavedUpstreamProxyPolicy::Direct,
             Default::default(),
+            title,
             window,
             cx,
         ) {
@@ -387,6 +389,7 @@ impl WorkspaceApp {
                 // Apply through the Workspace owner so saved connections,
                 // tombstones, and cloud-sync dirty state advance together.
                 self.connection_store = store;
+                self.sync_saved_ssh_tools(cx);
                 self.queue_cloud_sync_dirty_refresh(cx);
                 plugin_runtime::PluginResponse::ok(request_id, json!(outcome.result))
             }
@@ -418,6 +421,7 @@ impl WorkspaceApp {
         };
 
         self.connection_store = core.store;
+        self.sync_saved_ssh_tools(cx);
         let (sidecars, _) = self.import_oxide_sidecars(
             core.envelope,
             crate::workspace::session_manager::OxideSidecarOptions {
@@ -623,7 +627,7 @@ impl WorkspaceApp {
                     .contributions()
                     .runtime_terminal_input_interceptors
                     .clone(),
-                plugins.runtime_host(),
+                plugins.runtime_hosts().clone(),
             )
         };
         let interceptor = if hooks.is_empty() {
@@ -636,7 +640,7 @@ impl WorkspaceApp {
                     bytes,
                     session_id,
                     &hooks,
-                    runtime_host.clone(),
+                    &runtime_host,
                     runtime.clone(),
                     host_api_resolver.clone(),
                 )
@@ -667,7 +671,7 @@ impl WorkspaceApp {
                     .contributions()
                     .runtime_terminal_output_processors
                     .clone(),
-                plugins.runtime_host(),
+                plugins.runtime_hosts().clone(),
             )
         };
         let processor = if hooks.is_empty() {
@@ -679,7 +683,7 @@ impl WorkspaceApp {
                 native_plugin_apply_output_processors(
                     bytes,
                     &hooks,
-                    runtime_host.clone(),
+                    &runtime_host,
                     runtime.clone(),
                     host_api_resolver.clone(),
                 )
@@ -1352,10 +1356,16 @@ impl WorkspaceApp {
         }
     }
 
+    pub(super) fn sync_et_plugin_availability(&self, cx: &App) {
+        self.et_plugin_sessions
+            .set_available(self.plugin_entity.read(cx).et_executable().is_some());
+    }
+
     pub(super) fn bootstrap_native_plugin_runtime(&mut self, cx: &mut Context<Self>) {
         self.sync_acp_plugins(cx);
         self.mosh_plugin_sessions
             .set_available(self.plugin_entity.read(cx).mosh_executable().is_some());
+        self.sync_et_plugin_availability(cx);
         let providers = self.plugin_entity.read(cx).remote_desktop_providers();
         self.remote_desktop
             .update(cx, |desktops, cx| desktops.sync_plugins(&providers, cx));
@@ -1375,6 +1385,11 @@ impl WorkspaceApp {
             .update(cx, |plugins, _cx| plugins.take_runtime_intents());
         for intent in intents {
             match intent {
+                plugin_entity::PluginRuntimeIntent::DiscoveryInstanceInvalidated(instance_id) => {
+                    self.workspace_runtime.update(cx, |runtime, cx| {
+                        runtime.cancel_discovery_reconnect(&instance_id, cx);
+                    });
+                }
                 plugin_entity::PluginRuntimeIntent::PreparePush { resolver } => {
                     let _ = resolver.send(self.native_plugin_host_api_resolver(cx));
                 }
@@ -1383,6 +1398,7 @@ impl WorkspaceApp {
                     audit_context,
                     effects,
                     refresh,
+                    ..
                 } => {
                     let audit_context = audit_context.or_else(|| {
                         oxideterm_audit::AuditContext::current().map(|mut context| {
@@ -1421,10 +1437,17 @@ impl WorkspaceApp {
                     // contributed toolbar chips' availability in sync with
                     // runtime state.
                     self.sync_plugin_toolbar_state(cx);
+                    self.sync_et_plugin_availability(cx);
                 }
             }
         }
         self.start_pending_plugin_connections(cx);
+        if self
+            .plugin_entity
+            .update(cx, |entity, _| entity.take_discovery_catalog_changed())
+        {
+            self.reconcile_discovery_sources(cx);
+        }
         cx.notify();
     }
 

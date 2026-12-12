@@ -66,11 +66,12 @@ enum WorkspaceRuntimeLifecycle {
 
 #[derive(Debug)]
 pub(in crate::workspace) struct PendingSshTerminalOpen {
+    pub(in crate::workspace) origin: TerminalLaunchOrigin,
     pub(in crate::workspace) node_id: NodeId,
     pub(in crate::workspace) reconnect_session_id: Option<TerminalSessionId>,
     pub(in crate::workspace) post_connect_command: Option<String>,
     pub(in crate::workspace) mark_used_connection_id: Option<String>,
-    pub(in crate::workspace) save_after_open: Option<SaveConnectionRequest>,
+    pub(in crate::workspace) save_after_open: Option<SaveConnectionWithSftpPolicy>,
     pub(in crate::workspace) cleanup_node_id: Option<NodeId>,
     pub(in crate::workspace) title: String,
     pub(in crate::workspace) open_sftp_on_connect: bool,
@@ -115,6 +116,28 @@ pub(in crate::workspace) enum ReconnectRuntimeEffect {
     RemoteShellIntegrationMaintenanceFinished {
         notice: settings::RemoteShellIntegrationNotice,
     },
+}
+
+impl ReconnectRuntimeEffect {
+    pub(in crate::workspace) fn reconnect_node(&self) -> Option<&NodeId> {
+        match self {
+            Self::NodeConnected {
+                node_id,
+                reconnecting: true,
+                ..
+            }
+            | Self::NodeConnectFailed {
+                node_id,
+                action:
+                    ReconnectFailureAction::Retry { .. } | ReconnectFailureAction::FinishReconnect,
+                ..
+            }
+            | Self::GraceRecovered { node_id, .. }
+            | Self::GraceExpired { node_id, .. }
+            | Self::SftpTransfersSnapshotted { node_id, .. } => Some(node_id),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -210,6 +233,7 @@ pub(in crate::workspace) struct NodeTransportAttemptId(u64);
 
 #[derive(Debug)]
 struct NodeTransportAttempt {
+    discovery_restore: Option<ReconnectSnapshot>,
     id: NodeTransportAttemptId,
     connection_id: String,
     abort_handle: tokio::task::AbortHandle,
@@ -288,6 +312,8 @@ pub(in crate::workspace) struct WorkspaceRuntimeEntity {
     terminal_endpoint_sessions: HashMap<TerminalSessionId, SharedTerminalSession>,
     pending_ssh_terminal_opens: VecDeque<PendingSshTerminalOpen>,
     node_transport_attempts: HashMap<NodeId, NodeTransportAttempt>,
+    discovery_preparations:
+        HashMap<NodeId, (std::sync::Weak<()>, tokio_util::sync::CancellationToken)>,
     next_node_transport_attempt_id: u64,
     node_event_generations: HashMap<NodeId, u64>,
     node_router: NodeRouter,
@@ -426,6 +452,7 @@ impl WorkspaceRuntimeEntity {
             terminal_endpoint_sessions: HashMap::new(),
             pending_ssh_terminal_opens: VecDeque::new(),
             node_transport_attempts: HashMap::new(),
+            discovery_preparations: HashMap::new(),
             next_node_transport_attempt_id: 0,
             node_event_generations: HashMap::new(),
             node_router,
@@ -475,8 +502,7 @@ impl WorkspaceRuntimeEntity {
             remote_shell_maintenance_task: None,
         };
         entity.schedule_worker_delivery(cx);
-        entity.schedule_active_probe_after(ACTIVE_PROBE_START_DELAY, cx);
-        entity.schedule_latency_sampling(cx);
+        entity.sync_background_timers(cx);
         entity
     }
 
@@ -955,12 +981,54 @@ impl WorkspaceRuntimeEntity {
         managed_key_resolver: ManagedKeyResolver,
         i18n: oxideterm_i18n::I18n,
     ) -> Result<(), NodeTransportStartError> {
+        self.start_node_transport_attempt(node_id, managed_key_resolver, i18n, None)
+    }
+
+    pub(in crate::workspace) fn start_node_transport_attempt(
+        &mut self,
+        node_id: &NodeId,
+        managed_key_resolver: ManagedKeyResolver,
+        i18n: oxideterm_i18n::I18n,
+        replacement: Option<(SshConfig, ReconnectSnapshot)>,
+    ) -> Result<(), NodeTransportStartError> {
         // Release the old attempt before reacquiring the same logical consumer.
         self.cancel_node_transport_attempt(node_id);
-        let runtime_snapshot = self
+        let mut runtime_snapshot = self
             .node_router
             .node_runtime_snapshot(node_id)
             .ok_or(NodeTransportStartError::MissingRuntime)?;
+        let mut discovery_restore = None;
+        if let Some((config, snapshot)) = replacement {
+            let current = runtime_snapshot.config.discovery_origin.as_ref();
+            let next = config.discovery_origin.as_ref();
+            if !current
+                .zip(next)
+                .is_some_and(|(previous, next)| match &next.reconnect_from {
+                    Some((id, instance)) => {
+                        id == &node_id.0
+                            && instance == &previous.instance_id
+                            && previous.same_access_identity(next) == Some(true)
+                    }
+                    None => false,
+                })
+            {
+                return Err(NodeTransportStartError::Route(
+                    i18n.t("settings_view.discovery.stale_target"),
+                ));
+            }
+            runtime_snapshot.config = config;
+            discovery_restore = Some(snapshot);
+        }
+        if runtime_snapshot
+            .config
+            .discovery_origin
+            .as_ref()
+            .is_some_and(|origin| !origin.can_handshake())
+        {
+            return Err(NodeTransportStartError::Route(
+                i18n.t("settings_view.discovery.stale_target"),
+            ));
+        }
         let parent = if let Some(id) = runtime_snapshot.parent_id {
             let connection = self
                 .node_router
@@ -982,10 +1050,16 @@ impl WorkspaceRuntimeEntity {
         // Consume that one-shot marker so the next reconnect runs it again.
         let pre_connect_command = runtime_snapshot.config.pre_connect_command.clone();
         let pre_connect_completed = runtime_snapshot.config.pre_connect_completed;
-        if pre_connect_completed {
+        if pre_connect_completed && discovery_restore.is_none() {
             self.node_router.clear_pre_connect_completed(node_id);
         }
-        let config = runtime_snapshot.config;
+        let mut config = runtime_snapshot.config;
+        config
+            .refresh_shared_login_revisions()
+            .map_err(|error| NodeTransportStartError::Route(error.to_string()))?;
+        self.node_router
+            .runtime_store()
+            .update_shared_login_revision(node_id, &config.auth);
         let consumer = ConnectionConsumer::NodeRouter(node_id.0.clone());
         // The registry and the in-flight authentication attempt are distinct
         // secret owners, so both receive zeroizing SshConfig instances.
@@ -1028,6 +1102,7 @@ impl WorkspaceRuntimeEntity {
         let worker_connection_id = connection_id.clone();
         let prompt_handler = Arc::new(
             NativeSshPromptHandler::new(self.ssh_worker_tx.clone())
+                .for_discovery_open(config.discovery_origin.as_ref())
                 .for_node(node_id.clone())
                 .for_connection(connection_id.clone()),
         );
@@ -1136,6 +1211,7 @@ impl WorkspaceRuntimeEntity {
         self.node_transport_attempts.insert(
             node_id.clone(),
             NodeTransportAttempt {
+                discovery_restore,
                 id: attempt_id,
                 connection_id,
                 abort_handle: task.abort_handle(),
@@ -1187,10 +1263,10 @@ impl WorkspaceRuntimeEntity {
     }
 
     fn cancel_node_transport_attempt(&mut self, node_id: &NodeId) {
-        let Some(attempt) = self.node_transport_attempts.remove(node_id) else {
-            return;
-        };
-        self.abort_node_transport_attempt(node_id, attempt);
+        if let Some(attempt) = self.node_transport_attempts.remove(node_id) {
+            self.abort_node_transport_attempt(node_id, attempt);
+        }
+        // A completed worker may still have a result queued for the window.
         self.runtime_effects
             .retain(|effect| !runtime_effect_targets_node_transport(effect, node_id));
     }
@@ -1240,6 +1316,9 @@ impl WorkspaceRuntimeEntity {
 
         // Stop producers and invalidate deferred transitions before touching
         // any node or registry owner they could otherwise reacquire.
+        for (_, (_, token)) in self.discovery_preparations.drain() {
+            token.cancel();
+        }
         self.shutdown_node_transport_attempts();
         for (_, (_, abort_handle)) in self.remote_shell_gate_tasks.drain() {
             abort_handle.abort();
@@ -1722,7 +1801,14 @@ impl WorkspaceRuntimeEntity {
                 .ssh_registry
                 .get(&connection_id)
                 .is_some_and(|handle| handle.has_physical());
-            if !connection_matches_node || !has_physical_transport {
+            if !connection_matches_node
+                || !has_physical_transport
+                || self
+                    .node_router
+                    .runtime_store()
+                    .discovery_origin(&node_id)
+                    .is_some_and(|origin| origin.invalidation().is_cancelled())
+            {
                 continue;
             }
             let Some(connection) = self
@@ -1836,14 +1922,59 @@ impl WorkspaceRuntimeEntity {
         let nodes_to_disconnect = self.runtime_subtree_postorder(root_node_id);
         self.cancel_node_runtime_work(&nodes_to_disconnect, cx);
         for node_id in &nodes_to_disconnect {
-            if let Some(connection_id) = self.node_router.connection_id_for_node(node_id) {
-                self.retire_node_connection(node_id, &connection_id);
-            }
-            let _ = self
-                .node_router
-                .disconnect_node_runtime(node_id, "explicit disconnect");
+            self.disconnect_node_runtime(node_id, "explicit disconnect");
         }
         nodes_to_disconnect
+    }
+
+    fn disconnect_node_runtime(&self, node_id: &NodeId, reason: &str) {
+        if let Some(connection_id) = self.node_router.connection_id_for_node(node_id) {
+            self.retire_node_connection(node_id, &connection_id);
+        }
+        let _ = self.node_router.disconnect_node_runtime(node_id, reason);
+    }
+
+    pub(in crate::workspace) fn begin_discovery_reconnect(
+        &mut self,
+        node: &NodeId,
+        owner: &Arc<()>,
+    ) -> Option<tokio_util::sync::CancellationToken> {
+        self.discovery_preparations
+            .retain(|_, (request, _)| request.strong_count() != 0);
+        if self.discovery_preparations.contains_key(node)
+            || self.node_transport_attempts.contains_key(node)
+        {
+            return None;
+        }
+        let token = tokio_util::sync::CancellationToken::new();
+        self.discovery_preparations
+            .insert(node.clone(), (Arc::downgrade(owner), token.clone()));
+        Some(token)
+    }
+
+    pub(in crate::workspace) fn cancel_discovery_reconnect(
+        &mut self,
+        instance_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        for node in self.active_reconnect_node_ids() {
+            if self
+                .node_router
+                .runtime_store()
+                .discovery_origin(&node)
+                .is_some_and(|origin| origin.instance_id == instance_id)
+            {
+                self.stop_revoked_discovery_reconnect(&node, cx);
+            }
+        }
+    }
+
+    fn stop_revoked_discovery_reconnect(&mut self, node: &NodeId, cx: &mut Context<Self>) {
+        self.cancel_node_runtime_work(std::slice::from_ref(node), cx);
+        self.runtime_effects.retain(|effect| {
+            !matches!(effect, WorkspaceRuntimeEffect::Reconnect(effect) if effect.reconnect_node() == Some(node))
+        });
+        self.disconnect_node_runtime(node, "discovery instance invalidated");
     }
 
     fn runtime_subtree_postorder(&self, root_node_id: &NodeId) -> Vec<NodeId> {
@@ -1861,7 +1992,21 @@ impl WorkspaceRuntimeEntity {
             .filter(|id| node_ids.contains(id))
             .cloned();
         self.cancel_queued_reconnects(node_ids);
+        // A ready open can already be queued for window delivery when the user disconnects.
+        self.runtime_effects.retain_mut(|effect| {
+            if let WorkspaceRuntimeEffect::OpenReadySshTerminals { requests, .. } = effect {
+                requests.retain(|request| !node_ids.contains(&request.node_id));
+                return !requests.is_empty();
+            }
+            true
+        });
         for node_id in node_ids {
+            self.remove_pending_ssh_terminal_opens_for_node(node_id);
+            if let Some((request, token)) = self.discovery_preparations.remove(node_id)
+                && request.strong_count() > 0
+            {
+                token.cancel();
+            }
             if let Some((_, abort_handle)) = self.remote_shell_gate_tasks.remove(node_id) {
                 abort_handle.abort();
             }
@@ -2792,9 +2937,53 @@ impl WorkspaceRuntimeEntity {
         &mut self,
         enabled: bool,
         interval_secs: u16,
+        cx: &mut Context<Self>,
     ) {
         self.latency_monitor.set_interval_secs(interval_secs);
         self.latency_monitor.set_enabled(enabled);
+        self.sync_latency_sampling(cx);
+    }
+
+    pub(in crate::workspace) fn set_window_visible(
+        &mut self,
+        visible: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.latency_monitor.set_paused(!visible);
+        self.sync_latency_sampling(cx);
+    }
+
+    pub(in crate::workspace) fn sync_background_timers(&mut self, cx: &mut Context<Self>) {
+        self.sync_latency_sampling(cx);
+        self.sync_active_probe_timer(cx);
+    }
+
+    pub(in crate::workspace) fn sync_latency_sampling(&mut self, cx: &mut Context<Self>) {
+        if self.lifecycle != WorkspaceRuntimeLifecycle::Running
+            || !self.latency_monitor.has_pending_work(&self.ssh_registry)
+        {
+            self.latency_timer = None;
+            return;
+        }
+        if self.latency_timer.is_none() {
+            self.schedule_latency_sampling(cx);
+        }
+    }
+
+    fn sync_active_probe_timer(&mut self, cx: &mut Context<Self>) {
+        if self.lifecycle != WorkspaceRuntimeLifecycle::Running {
+            self.active_probe_timer_task = None;
+            return;
+        }
+        let registry_stats = self.ssh_registry.stats();
+        if registry_stats.active == 0 && registry_stats.idle == 0 {
+            self.active_probe_timer_task = None;
+            self.active_probe_immediate_scheduled = false;
+            return;
+        }
+        if !self.ssh_active_probe_in_flight && self.active_probe_timer_task.is_none() {
+            self.schedule_active_probe_after(ACTIVE_PROBE_START_DELAY, cx);
+        }
     }
 
     pub(in crate::workspace) fn ssh_latency(
@@ -2818,7 +3007,7 @@ impl WorkspaceRuntimeEntity {
         self.latency_timer = Some(cx.spawn(async move |entity, cx| {
             loop {
                 Timer::after(Duration::from_secs(5)).await;
-                if entity
+                let keep_running = entity
                     .update(cx, |entity, cx| {
                         let changed = entity
                             .latency_monitor
@@ -2826,9 +3015,17 @@ impl WorkspaceRuntimeEntity {
                         if changed {
                             cx.emit(WorkspaceRuntimeEvent::LatencyUpdated);
                         }
+                        let still_needed = entity.lifecycle == WorkspaceRuntimeLifecycle::Running
+                            && entity
+                                .latency_monitor
+                                .has_pending_work(&entity.ssh_registry);
+                        if !still_needed {
+                            entity.latency_timer = None;
+                        }
+                        still_needed
                     })
-                    .is_err()
-                {
+                    .unwrap_or(false);
+                if !keep_running {
                     break;
                 }
             }
@@ -2899,7 +3096,9 @@ impl WorkspaceRuntimeEntity {
         }
         let registry_stats = self.ssh_registry.stats();
         if registry_stats.active == 0 && registry_stats.idle == 0 {
-            self.schedule_active_probe_after(self.reconnect_timing.ssh_keepalive_interval, cx);
+            // Avoid waking periodically when no SSH transports exist; connection
+            // registration restarts probing via `sync_background_timers`.
+            self.active_probe_timer_task = None;
             return;
         }
 
@@ -2940,12 +3139,14 @@ impl WorkspaceRuntimeEntity {
                 if let Some(node_id) = connected_node_id {
                     self.publish_ssh_terminal_opens_for_connected_node(&node_id, cx);
                 }
+                self.sync_background_timers(cx);
             }
         }
         for event in node_event_items {
             if let Some(effect) = self.reduce_node_event(event) {
                 self.push_runtime_effect(WorkspaceRuntimeEffect::Node(effect), cx);
             }
+            self.sync_background_timers(cx);
         }
         let active_probe_completed = !active_probe_batch.items.is_empty();
         let active_connections_changed = active_probe_batch
@@ -2988,6 +3189,21 @@ impl WorkspaceRuntimeEntity {
         result: ReconnectWorkerResult,
         cx: &mut Context<Self>,
     ) -> Option<ReconnectRuntimeEffect> {
+        // A worker result can already be queued when the plugin revokes the instance.
+        if let ReconnectWorkerResult::NodeConnected { node_id, .. }
+        | ReconnectWorkerResult::NodeConnectFailed { node_id, .. }
+        | ReconnectWorkerResult::GraceRecovered { node_id, .. }
+        | ReconnectWorkerResult::GraceExpired { node_id, .. } = &result
+            && self.has_active_reconnect_job(node_id)
+            && self
+                .node_router
+                .runtime_store()
+                .discovery_origin(node_id)
+                .is_some_and(|origin| origin.invalidation().is_cancelled())
+        {
+            self.stop_revoked_discovery_reconnect(node_id, cx);
+            return None;
+        }
         match result {
             ReconnectWorkerResult::NodeConnectionProgress {
                 node_id,
@@ -3020,12 +3236,30 @@ impl WorkspaceRuntimeEntity {
                 ) {
                     return None;
                 }
-                let connection = match self
+                let restore = self
+                    .node_transport_attempts
+                    .get_mut(&node_id)
+                    .and_then(|attempt| attempt.discovery_restore.take());
+                let binding = self
                     .node_router
-                    .bind_established_connection(&node_id, &connection_id)
-                {
+                    .bind_established_connection(&node_id, &connection_id);
+                let connection = match binding {
                     Ok(connection) => connection,
                     Err(error) => {
+                        if restore.is_some() {
+                            // A completed but rejected handshake must not enter the idle pool.
+                            self.cancel_node_transport_attempt(&node_id);
+                            self.record_node_transport_start_failure(
+                                &node_id,
+                                error.to_string(),
+                                cx,
+                            );
+                            return Some(ReconnectRuntimeEffect::NodeConnectFailed {
+                                node_id,
+                                error: error.to_string(),
+                                action: ReconnectFailureAction::InitialConnect,
+                            });
+                        }
                         return self.reduce_reconnect_worker_result(
                             ReconnectWorkerResult::NodeConnectFailed {
                                 node_id,
@@ -3043,6 +3277,37 @@ impl WorkspaceRuntimeEntity {
                         step.parent_handoff =
                             self.node_router.lease_connection_handoff(&connection_id);
                     }
+                }
+                if let Some(snapshot) = restore {
+                    if let Some(origin) =
+                        self.node_router.runtime_store().discovery_origin(&node_id)
+                    {
+                        origin.finish_open_request();
+                    }
+                    let title = self
+                        .node_router
+                        .node_metadata(&node_id)
+                        .map(|node| node.host)
+                        .unwrap_or_default();
+                    if snapshot.old_terminal_session_ids.is_empty()
+                        && snapshot.terminal_sessions_by_node.is_empty()
+                    {
+                        self.queue_ssh_terminal_open(
+                            PendingSshTerminalOpen {
+                                origin: TerminalLaunchOrigin::Other,
+                                node_id: node_id.clone(),
+                                title: title.clone(),
+                                reconnect_session_id: None,
+                                post_connect_command: None,
+                                mark_used_connection_id: None,
+                                save_after_open: None,
+                                cleanup_node_id: None,
+                                open_sftp_on_connect: false,
+                            },
+                            cx,
+                        );
+                    }
+                    self.start_reconnect_job(&node_id, title, snapshot);
                 }
                 self.complete_node_transport_attempt(&node_id, attempt_id);
                 self.finish_connection_trace_success(&node_id, cx);
@@ -3722,12 +3987,157 @@ mod tests {
         entity.node_transport_attempts.insert(
             node_id.clone(),
             NodeTransportAttempt {
+                discovery_restore: None,
                 id: attempt_id,
                 connection_id: connection_id.to_string(),
                 abort_handle: task.abort_handle(),
             },
         );
         attempt_id
+    }
+
+    #[gpui::test]
+    fn discovery_reconnect_binds_only_the_authorized_replacement_to_the_original_node(
+        cx: &mut TestAppContext,
+    ) {
+        let entity = test_runtime_entity(cx);
+        entity.update(cx, |runtime, cx| {
+            for (case, identity, remove) in [
+                ("same", Some("operator"), false),
+                ("other", Some("readonly"), false),
+                ("unknown", None, false),
+                ("removed", Some("operator"), true),
+            ] {
+                let node = NodeId::new(case);
+                let epoch = uuid::Uuid::new_v4();
+                let origin = |identity: Option<&str>| {
+                    oxideterm_discovery::DiscoveryOrigin::new("source".into(), "asset".into(), epoch)
+                        .with_session_identity(identity.map(str::to_owned))
+                };
+                let old = origin(Some("operator"));
+                runtime.node_router.upsert_node(node.clone(), SshConfig {
+                    discovery_origin: Some(old.clone()), ..Default::default()
+                });
+                let owner = Arc::new(());
+                let validity = runtime.begin_discovery_reconnect(&node, &owner).unwrap();
+                assert!(runtime.begin_discovery_reconnect(&node, &Arc::new(())).is_none());
+                let mut next = origin(identity).with_instance(format!("new-{case}"), validity.clone(), Arc::new(()));
+                next.reconnect_from = Some((node.0.clone(), old.instance_id.clone()));
+                let config = SshConfig {
+                    host: "resolved.example".into(), discovery_origin: Some(next.clone()), ..Default::default()
+                };
+                let handle = runtime.ssh_registry.acquire(config, ConnectionConsumer::NodeRouter(node.0.clone()));
+                let connection = handle.connection_id();
+                let attempt = register_test_node_transport_attempt(runtime, &node, connection);
+                let panes = vec![ReconnectNodeTerminalSnapshot {
+                    node_id: node.0.clone(), old_terminal_session_ids: vec!["31".into(), "42".into()],
+                }];
+                runtime.node_transport_attempts.get_mut(&node).unwrap().discovery_restore = Some(
+                    ReconnectSnapshot { terminal_sessions_by_node: panes, ..Default::default() }
+                );
+                next.connected();
+                handle.set_physical(Arc::new(()));
+                runtime.ssh_registry.mark_state(connection, ConnectionState::Active);
+                if remove {
+                    runtime.remove_node_runtime_subtree(&node, cx);
+                    assert!(validity.is_cancelled());
+                }
+                let effect = runtime.reduce_reconnect_worker_result(ReconnectWorkerResult::NodeConnected {
+                    node_id: node.clone(), connection_id: connection.into(), attempt_id: attempt, job_id: None,
+                }, cx);
+                if remove {
+                    assert!(effect.is_none());
+                    assert!(!runtime.node_router.contains_node(&node));
+                } else if case == "same" {
+                    assert!(matches!(effect, Some(ReconnectRuntimeEffect::NodeConnected { ref node_id, reconnecting: true, .. }) if node_id == &node));
+                    assert_eq!(runtime.node_router.connection_id_for_node(&node).as_deref(), Some(connection));
+                    assert_eq!(runtime.reconnect_terminal_session_ids(&node), ["31", "42"]);
+                    assert_eq!(runtime.node_router.runtime_store().discovery_origin(&node), Some(next));
+                } else {
+                    assert!(matches!(effect, Some(ReconnectRuntimeEffect::NodeConnectFailed { .. })));
+                    assert_eq!(runtime.node_router.connection_id_for_node(&node), None);
+                    assert_eq!(runtime.node_router.runtime_store().discovery_origin(&node), Some(old));
+                }
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn discovery_revocation_discards_only_its_queued_reconnect(cx: &mut TestAppContext) {
+        let entity = test_runtime_entity(cx);
+        entity.update(cx, |entity, cx| {
+            let epoch = uuid::Uuid::new_v4();
+            let mut queue_reconnect = |instance_id: &str| {
+                let node = NodeId::new(instance_id);
+                let origin = oxideterm_discovery::DiscoveryOrigin::new(
+                    "source".into(),
+                    "same-target".into(),
+                    epoch,
+                )
+                .with_instance(
+                    instance_id.into(),
+                    Default::default(),
+                    Arc::new(()),
+                );
+                let config = SshConfig {
+                    host: "same.example.test".into(),
+                    discovery_origin: Some(origin.clone()),
+                    ..SshConfig::default()
+                };
+                entity.node_router.upsert_node(node.clone(), config.clone());
+                let handle = entity
+                    .ssh_registry
+                    .acquire(config, ConnectionConsumer::NodeRouter(node.0.clone()));
+                origin.connected();
+                handle.set_physical(Arc::new(()));
+                let connection_id = handle.connection_id().to_owned();
+                entity
+                    .ssh_registry
+                    .mark_state(&connection_id, ConnectionState::Active);
+                let job =
+                    entity.start_reconnect_job(&node, node.0.clone(), ReconnectSnapshot::default());
+                let attempt_id =
+                    register_test_node_transport_attempt(entity, &node, &connection_id);
+                entity
+                    .reconnect_worker_sender()
+                    .send(ReconnectWorkerResult::NodeConnected {
+                        node_id: node.clone(),
+                        connection_id: connection_id.clone(),
+                        attempt_id,
+                        job_id: Some(job.job_id),
+                    })
+                    .unwrap();
+                (node, connection_id, origin)
+            };
+            let (revoked, old_connection, old_origin) = queue_reconnect("first-instance");
+            let (sibling, sibling_connection, _) = queue_reconnect("second-instance");
+
+            old_origin.invalidation().cancel();
+            entity.drain_worker_results(cx);
+            entity.cancel_discovery_reconnect(&old_origin.instance_id, cx);
+
+            let effects = take_reconnect_effects(entity, cx);
+            assert!(matches!(
+                effects.as_slice(),
+                [ReconnectRuntimeEffect::NodeConnected { node_id, reconnecting: true, .. }]
+                    if node_id == &sibling
+            ));
+            assert_eq!(
+                entity
+                    .node_router
+                    .node_state(&revoked)
+                    .unwrap()
+                    .state
+                    .readiness,
+                NodeReadiness::Disconnected
+            );
+            assert!(!entity.has_active_reconnect_job(&revoked));
+            assert!(entity.ssh_registry.get(&old_connection).is_none());
+            assert_eq!(
+                entity.node_router.connection_id_for_node(&sibling),
+                Some(sibling_connection)
+            );
+        });
     }
 
     #[gpui::test]
@@ -3879,7 +4289,8 @@ mod tests {
         entity.update(cx, |entity, cx| {
             entity.start_active_ssh_probe(cx);
             assert!(!entity.ssh_active_probe_in_flight);
-            assert!(entity.active_probe_timer_generation > initial_generation);
+            assert!(entity.active_probe_timer_task.is_none());
+            assert_eq!(entity.active_probe_timer_generation, initial_generation);
 
             let mut reconnect_timing = ReconnectTiming::default();
             reconnect_timing.ssh_keepalive_interval = Duration::from_secs(37);
@@ -4296,6 +4707,7 @@ mod tests {
         entity.update(cx, |entity, cx| {
             let first = entity.queue_ssh_terminal_open(
                 PendingSshTerminalOpen {
+                    origin: TerminalLaunchOrigin::Other,
                     node_id: node_id.clone(),
                     reconnect_session_id: None,
                     post_connect_command: None,
@@ -4309,6 +4721,7 @@ mod tests {
             );
             let second = entity.queue_ssh_terminal_open(
                 PendingSshTerminalOpen {
+                    origin: TerminalLaunchOrigin::Other,
                     node_id: node_id.clone(),
                     reconnect_session_id: None,
                     post_connect_command: Some("pwd".to_string()),
@@ -4339,6 +4752,7 @@ mod tests {
                 entity.register_ssh_terminal_session(session_id, node_id.clone());
                 entity.queue_ssh_terminal_open(
                     PendingSshTerminalOpen {
+                        origin: TerminalLaunchOrigin::Other,
                         node_id: node_id.clone(),
                         reconnect_session_id: Some(session_id),
                         post_connect_command: None,
@@ -4395,6 +4809,7 @@ mod tests {
             // node-only lookup would stamp the cleanup marker onto the reconnect.
             entity.queue_ssh_terminal_open(
                 PendingSshTerminalOpen {
+                    origin: TerminalLaunchOrigin::Other,
                     node_id: node_id.clone(),
                     reconnect_session_id: Some(session_id),
                     post_connect_command: None,
@@ -4408,6 +4823,7 @@ mod tests {
             );
             entity.queue_ssh_terminal_open(
                 PendingSshTerminalOpen {
+                    origin: TerminalLaunchOrigin::Other,
                     node_id: node_id.clone(),
                     reconnect_session_id: None,
                     post_connect_command: None,
@@ -4466,7 +4882,7 @@ mod tests {
             )
         });
 
-        entity.update(cx, |entity, _cx| {
+        entity.update(cx, |entity, cx| {
             assert!(entity.register_ssh_terminal_session(TerminalSessionId(9), node_id.clone()));
             let attempt_id =
                 register_test_node_transport_attempt(entity, &pending_id, &connection_id);
@@ -4490,6 +4906,9 @@ mod tests {
                 node_id.clone(),
                 ("grace-job".to_string(), grace_probe_task.abort_handle()),
             );
+            // Arm background timers so shutdown verifies canceling active timers.
+            entity.schedule_active_probe_after(ACTIVE_PROBE_START_DELAY, cx);
+            entity.schedule_latency_sampling(cx);
             assert!(entity.active_probe_timer_task.is_some());
             assert!(entity.latency_timer.is_some());
             entity.shutdown_workspace_runtime();

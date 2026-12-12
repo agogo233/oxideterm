@@ -128,7 +128,6 @@ impl WorkspaceApp {
             .bg(command_bar_background)
             .px(px(12.0))
             .py(px(4.0))
-            .shadow_lg()
             .when(self.privilege_credential_picker_is_current(cx), |bar| {
                 bar.child(self.render_privilege_credential_picker(cx))
             })
@@ -799,7 +798,7 @@ impl WorkspaceApp {
                     false,
                     ContextMenuActionableStyle::default(),
                     |this| this.terminal_recording_menu_open = false,
-                    |this, _event, _window, cx| this.start_active_terminal_session_log(cx),
+                    |this, _event, window, cx| this.start_active_terminal_session_log(window, cx),
                     cx,
                 ))
             }

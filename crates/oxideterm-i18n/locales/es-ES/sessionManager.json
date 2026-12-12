@@ -1,5 +1,8 @@
 {
   "sessionManager": {
+    "browser_load_failed": "No se pudieron cargar las conexiones guardadas. Los cambios se conservarán solo en esta pestaña.",
+    "browser_not_saved": "Los cambios solo están en esta pestaña. Permite el almacenamiento del sitio y vuelve a guardar.",
+    "browser_conflict": "Otra pestaña modificó las conexiones. Tus cambios no se guardaron. Recarga la página para ver las versiones guardadas.",
     "title": "Gestor de sesiones",
     "toolbar": {
       "search_placeholder": "Buscar conexiones...",
@@ -25,6 +28,7 @@
       "no_groups": "Todavía no se ha creado ningún grupo.",
       "delete_group": "Eliminar grupo",
       "new_subgroup": "Nuevo subgrupo",
+      "connect_group": "Conectar grupo",
       "confirm_delete_group": "¿Eliminar el grupo \"{{name}}\"? Las sesiones guardadas de este grupo y sus subgrupos se moverán a Sin grupo."
     },
     "table": {
@@ -67,7 +71,10 @@
       "title": "Acciones en lote",
       "delete": "Eliminar selección",
       "move_to_group": "Mover a grupo",
-      "add_tags": "Agregar etiquetas"
+      "add_tags": "Agregar etiquetas",
+      "select": "Seleccionar",
+      "done": "Listo",
+      "selected_of_total": "{{selected}} / {{total}} seleccionados"
     },
     "tags": {
       "add_tag": "Agregar etiqueta...",
@@ -78,6 +85,8 @@
       "connections_deleted": "{{count}} conexiones eliminadas",
       "connection_duplicated": "Conexión duplicada",
       "connection_not_found": "No se encontró la conexión guardada",
+      "connect_group_skipped": "{{count}} perfiles necesitan credenciales o revisión antes de conectarse",
+      "connect_group_skipped_more": "+ {{count}} más",
       "group_created": "Grupo creado",
       "create_group_failed": "No se pudo crear el grupo",
       "group_renamed": "Grupo renombrado",
@@ -334,6 +343,13 @@
       "preset_aws_name": "Plantilla predefinida - AWS",
       "apply_blocked_issues": "Corrige los problemas listados antes de añadir",
       "templates_load_failed": "No se pudieron leer las plantillas guardadas"
+    },
+    "container_profiles": {
+      "delete": "Eliminar",
+      "open_failed": "Error al abrir el perfil de contenedor",
+      "container_not_found": "Ningún contenedor coincide con el nombre guardado; puede que se haya eliminado o renombrado.",
+      "confirm_delete": "¿Eliminar el perfil de contenedor \"{{name}}\"?",
+      "delete_failed": "Error al eliminar el perfil de contenedor"
     }
   }
 }

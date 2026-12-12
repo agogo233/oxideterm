@@ -11,14 +11,27 @@ impl WorkspaceApp {
         cx: &mut Context<Self>,
     ) {
         if previous_settings.diagnostics.debug_logging != settings.diagnostics.debug_logging {
-            crate::logging::set_debug_logging_enabled(settings.diagnostics.debug_logging);
+            crate::logging::set_debug_logging_enabled(settings.diagnostics.debug_logging, settings);
         }
+        tracing::debug!(
+            theme = %settings.appearance.theme,
+            language = ?settings.general.language,
+            update_channel = ?settings.general.update_channel,
+            update_source = ?settings.general.update_source,
+            debug_logging = settings.diagnostics.debug_logging,
+            "applied runtime settings"
+        );
         if previous_settings.sidebar_ui.zen_mode != settings.sidebar_ui.zen_mode
             || previous_settings.appearance.zen_mode_keep_tabbar
                 != settings.appearance.zen_mode_keep_tabbar
         {
             self.zen_exit.reset();
             self.apply_workspace_overlay_intent(WorkspaceOverlayIntent::ClearZenHint, cx);
+        }
+        if previous_settings.sidebar_ui.expand_groups_by_default
+            != settings.sidebar_ui.expand_groups_by_default
+        {
+            self.apply_host_list_expand_groups_default(cx);
         }
         if previous_settings.keybindings != settings.keybindings {
             crate::keybindings::install_context_keybindings(&settings.keybindings.overrides, cx);
@@ -30,23 +43,36 @@ impl WorkspaceApp {
             }
         }
         install_application_proxy_policy_from_settings(settings, &self.connection_store);
+        if previous_settings.network.upstream_proxy != settings.network.upstream_proxy {
+            self.discovery
+                .set_global_proxy(&settings.network.upstream_proxy);
+        }
         if previous_settings.appearance.app_icon != settings.appearance.app_icon {
             // Replacing the macOS application icon decodes the bundled image on the main thread,
             // so unrelated form edits must not repeat that work.
             crate::app_icon::install_runtime_app_icon(settings.appearance.app_icon);
         }
-        if let Err(error) =
-            bundled_fonts::load_terminal_font_open_critical(settings, &cx.text_system())
-        {
-            eprintln!(
-                "failed to load selected bundled terminal font; falling back to system fonts: {error}"
+        let has_terminal = !self.tab_host.read(cx).panes().is_empty();
+        let load_fonts = if has_terminal {
+            bundled_fonts::load_terminal_font_open_critical
+        } else {
+            bundled_fonts::load_ui_startup_fonts
+        };
+        if let Err(error) = load_fonts(settings, &cx.text_system()) {
+            tracing::warn!(
+                error = %format!("{error:#}"),
+                "failed to load selected bundled terminal font; falling back to system fonts"
             );
         }
-        if let Err(error) =
-            bundled_fonts::load_terminal_font_explicit_secondary_faces(settings, &cx.text_system())
+        if has_terminal
+            && let Err(error) = bundled_fonts::load_terminal_font_explicit_secondary_faces(
+                settings,
+                &cx.text_system(),
+            )
         {
-            eprintln!(
-                "failed to load selected secondary bundled terminal fonts; falling back to system fonts: {error}"
+            tracing::warn!(
+                error = %format!("{error:#}"),
+                "failed to load selected secondary bundled terminal fonts; falling back to system fonts"
             );
         }
         self.i18n
@@ -93,6 +119,11 @@ impl WorkspaceApp {
         set_tauri_backdrop_blur_allowed(self.render_policy.allow_background_blur);
         self.sftp_transfer_manager
             .apply_settings(sftp_runtime_settings_from_settings(&settings));
+        if settings.sftp.follow_terminal_directory
+            && !previous_settings.sftp.follow_terminal_directory
+        {
+            self.maybe_auto_follow_sftp_terminal_directory(None, cx);
+        }
         if !settings.terminal.command_bar.enabled || !settings.terminal.command_bar.project_tasks {
             // Close stale project task UI when the owning awareness feature is disabled.
             self.close_terminal_project_panel(cx);
@@ -136,6 +167,7 @@ impl WorkspaceApp {
             runtime.configure_ssh_latency(
                 settings.terminal.command_bar.enabled && settings.terminal.command_bar.ssh_latency,
                 settings.terminal.command_bar.ssh_latency_interval_secs,
+                cx,
             );
             runtime.configure_reconnect(
                 settings.reconnect.enabled,
@@ -208,6 +240,8 @@ impl WorkspaceApp {
         // surfaces keep their own GPUI owners, so push typography/wrap/autosave
         // changes into each open surface after the settings store changes.
         self.apply_ide_runtime_settings_to_surfaces(cx);
+        self.remote_desktop
+            .update(cx, |desktops, cx| desktops.notify_panels(cx));
         self.sync_terminal_command_sender_appearance(cx);
         self.sync_search_editor_appearance(cx);
         self.sync_active_terminal_metadata_context(cx);

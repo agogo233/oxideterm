@@ -11,7 +11,7 @@ use oxideterm_settings::{AppearanceScheme, PersistedSettings, SystemThemeSetting
 use oxideterm_theme::{AppUiColors, BUILT_IN_THEMES, TerminalTheme, ThemeTokens, theme_by_id};
 
 pub const CUSTOM_THEME_PREFIX: &str = "custom:";
-const CUSTOM_THEME_IMPORT_VERSION: u64 = 1;
+pub(crate) const CUSTOM_THEME_IMPORT_VERSION: u64 = 1;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ThemeTarget {
@@ -617,7 +617,7 @@ pub fn parse_color_hex(value: &str) -> Option<u32> {
                 u32::from_str_radix(&expanded, 16).ok()
             }
             6 => u32::from_str_radix(hex, 16).ok(),
-            8 => u32::from_str_radix(&hex[..6], 16).ok(),
+            8 => u32::from_str_radix(hex.get(..6)?, 16).ok(),
             _ => None,
         };
     }
@@ -826,6 +826,53 @@ pub fn import_custom_theme(
         current_millis()
     );
     Ok((id, name, value))
+}
+
+/// Exports a palette in the same format accepted by the custom theme importer.
+pub fn export_theme(settings: &PersistedSettings, id: &str) -> Result<(String, String), String> {
+    let (name, value) = if let Some(theme) = settings.custom_themes.get(id) {
+        let name = custom_theme_name(settings, id)
+            .filter(|name| !name.trim().is_empty())
+            .ok_or("Invalid theme format")?;
+        if !theme.get("terminalColors").is_some_and(|colors| {
+            TERMINAL_THEME_COLOR_FIELDS
+                .iter()
+                .all(|field| color_value(colors, field.json_key).is_some())
+        }) {
+            return Err("Invalid theme colors".into());
+        }
+        if theme
+            .get("uiColors")
+            .and_then(app_ui_colors_from_value)
+            .is_none()
+        {
+            return Err("Invalid UI colors".into());
+        }
+        (name, theme.clone())
+    } else {
+        let theme = BUILT_IN_THEMES
+            .iter()
+            .copied()
+            .find(|theme| theme.id == id)
+            .ok_or_else(|| format!("Unknown theme: {id}"))?;
+        let name = theme_display_name(id);
+        let value = custom_theme_json(&name, theme.terminal, ThemeTokens::from_builtin(theme).ui);
+        (name, value)
+    };
+
+    let mut slug = slugify_custom_theme_name(&name);
+    // Exported filenames must fit a path component and avoid Windows device names.
+    slug.truncate(slug.floor_char_boundary(240));
+    if matches!(slug.as_str(), "con" | "prn" | "aux" | "nul")
+        || slug
+            .strip_prefix("com")
+            .or_else(|| slug.strip_prefix("lpt"))
+            .is_some_and(|suffix| matches!(suffix.as_bytes(), [b'0'..=b'9']))
+    {
+        slug.insert_str(0, "theme-");
+    }
+    let json = serde_json::to_string_pretty(&value).map_err(|error| error.to_string())?;
+    Ok((format!("{slug}.json"), json))
 }
 
 pub fn slugify_custom_theme_name(name: &str) -> String {
@@ -1186,6 +1233,60 @@ mod tests {
     }
 
     #[test]
+    fn theme_export_round_trips_custom_and_builtin_palettes() {
+        let mut settings = PersistedSettings::default();
+        let builtin = theme_by_id("github-dark");
+        let mut custom = custom_theme_json(
+            "My / 主题",
+            builtin.terminal,
+            ThemeTokens::from_builtin(builtin).ui,
+        );
+        custom["terminalColors"]["selectionBackground"] = "#11223344".into();
+        custom["uiColors"]["accent"] = "#789abc".into();
+        settings
+            .custom_themes
+            .insert("custom:my-theme".into(), custom.clone());
+
+        for (id, filename, display_name, terminal_background, accent) in [
+            (
+                "custom:my-theme",
+                "my-主题.json",
+                "My / 主题",
+                "#0d1117",
+                "#789abc",
+            ),
+            (
+                "github-dark",
+                "github-dark.json",
+                "GitHub Dark",
+                "#0d1117",
+                "#58a6ff",
+            ),
+        ] {
+            let (suggested_filename, json) = export_theme(&settings, id).unwrap();
+            assert_eq!(suggested_filename, filename);
+            let (_, name, imported) = import_custom_theme(&json).unwrap();
+            assert_eq!(name, display_name);
+            assert_eq!(
+                imported["terminalColors"]["background"],
+                terminal_background
+            );
+            assert_eq!(imported["uiColors"]["accent"], accent);
+            if id == "custom:my-theme" {
+                assert_eq!(imported, custom);
+            }
+        }
+    }
+
+    #[test]
+    fn theme_export_rejects_unknown_ids_without_using_the_default_palette() {
+        assert_eq!(
+            export_theme(&PersistedSettings::default(), "unknown").unwrap_err(),
+            "Unknown theme: unknown"
+        );
+    }
+
+    #[test]
     fn application_and_terminal_theme_changes_resolve_independently() {
         let mut settings = PersistedSettings::default();
         for (target, id, expected_ui, expected_terminal) in [
@@ -1214,6 +1315,17 @@ mod tests {
             overridden.metrics.panel_vibrancy_alpha > overridden.metrics.sidebar_vibrancy_alpha
         );
         assert!((overridden.metrics.panel_vibrancy_alpha - 0.884).abs() < 0.001);
+
+        settings.terminal.background_surface_opacity = Some(0.0);
+        let transparent = theme_tokens_from_settings(&settings);
+        assert_eq!(transparent.metrics.sidebar_vibrancy_alpha, 0.0);
+        assert_eq!(transparent.metrics.panel_vibrancy_alpha, 0.0);
+
+        settings.terminal.background_surface_opacity = Some(0.10);
+        let low_opacity = theme_tokens_from_settings(&settings);
+        assert!((low_opacity.metrics.sidebar_vibrancy_alpha - 0.10).abs() < 0.001);
+        assert!(low_opacity.metrics.panel_vibrancy_alpha > 0.10);
+        assert!(low_opacity.metrics.panel_vibrancy_alpha < 0.16);
     }
 
     #[test]

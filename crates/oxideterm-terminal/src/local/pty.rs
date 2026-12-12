@@ -2,6 +2,8 @@ pub struct LocalPtySession {
     pub(crate) audit: Option<oxideterm_audit::AuditContext>,
     term: Arc<FairMutex<Term<LocalEventListener>>>,
     notifier: LocalGraphicsNotifier,
+    prompt_changes: Arc<std::sync::atomic::AtomicU64>,
+    shell_release: Option<tokio::sync::watch::Receiver<bool>>,
     event_rx: LocalEventReceiver,
     graphics_rx: Receiver<TerminalGraphicsEvent>,
     magic_rx: Receiver<TerminalMagicKind>,
@@ -18,8 +20,7 @@ pub struct LocalPtySession {
     launch_shell: crate::ShellInfo,
     shell_integration: Option<LocalShellIntegration>,
     shell_integration_launch_state: TerminalCwdIntegrationLaunchState,
-    #[cfg(windows)]
-    process_job: Option<WindowsTerminalJob>,
+    process_tree: Arc<LocalPtyProcessTree>,
     graphics: TerminalGraphicsState,
     encoding: TerminalEncoding,
     input_encoder: TerminalInputEncoder,
@@ -99,12 +100,37 @@ impl LocalPtySession {
         scrollback_lines: usize,
         audit: Option<oxideterm_audit::AuditContext>,
     ) -> Result<Self> {
-        let size = TerminalSize {
-            cols: cols.max(2),
-            rows: rows.max(2),
-            cell_width: 0,
-            cell_height: 0,
-        };
+        Self::spawn_with_previous_pty(
+            cols,
+            rows,
+            local_config,
+            graphics_options,
+            encoding,
+            scrollback_lines,
+            audit,
+            None,
+        )
+    }
+
+    pub(crate) fn spawn_with_previous_pty(
+        cols: usize,
+        rows: usize,
+        local_config: LocalPtyConfig,
+        graphics_options: GraphicsOptions,
+        encoding: TerminalEncoding,
+        scrollback_lines: usize,
+        audit: Option<oxideterm_audit::AuditContext>,
+        previous: Option<&Self>,
+    ) -> Result<Self> {
+        let size = previous.map_or(
+            TerminalSize {
+                cols: cols.max(2),
+                rows: rows.max(2),
+                cell_width: 0,
+                cell_height: 0,
+            },
+            |pty| pty.size,
+        );
 
         let shell = local_config.shell.clone().unwrap_or_else(default_shell);
         let direct_command = local_config.command.is_some();
@@ -116,12 +142,19 @@ impl LocalPtySession {
                 .as_ref()
                 .is_some_and(|path| !path.as_os_str().is_empty() && !path.is_dir())
         {
+            tracing::warn!(
+                shell_id = %shell.id,
+                cwd = ?local_config.cwd,
+                "local terminal startup directory is unavailable"
+            );
             anyhow::bail!("local terminal startup directory is unavailable");
         }
-        if !direct_command
-            && shell.path.is_absolute()
-            && !crate::is_shell_executable(&shell.path)
-        {
+        if !direct_command && shell.path.is_absolute() && !crate::is_shell_executable(&shell.path) {
+            tracing::warn!(
+                shell_id = %shell.id,
+                shell_path = %shell.path.display(),
+                "local terminal shell executable is unavailable"
+            );
             anyhow::bail!("local terminal shell executable is unavailable");
         }
 
@@ -157,12 +190,14 @@ impl LocalPtySession {
         // their per-pane routing through the control-mode owner.
         listener.protocol_tx = Some(protocol_tx);
         let tmux_display = Arc::new(crate::tmux::TmuxDisplay::default());
+        tmux_display.set_unicode_width_policy(local_config.unicode_width_policy);
         let (graphics_tx, graphics_rx) = unbounded();
         let (magic_tx, magic_rx) = unbounded();
         let (terminal_event_tx, terminal_event_rx) = unbounded();
         let (stats_tx, stats_rx) = unbounded();
 
-        let terminal_config = interactive_terminal_config(scrollback_lines);
+        let mut terminal_config = interactive_terminal_config(scrollback_lines);
+        terminal_config.unicode_width_policy = local_config.unicode_width_policy;
 
         let term = Arc::new(FairMutex::new(Term::new(
             terminal_config,
@@ -176,23 +211,23 @@ impl LocalPtySession {
             .or_else(|| env::var_os("USERPROFILE").map(PathBuf::from))
             .or_else(|| env::current_dir().ok());
         #[cfg(target_os = "windows")]
-        let working_directory =
-            if !direct_command
-                && (shell.id.starts_with("wsl") || matches!(shell.id.as_str(), "powershell" | "pwsh"))
-            {
-                None
-            } else {
-                cwd.clone()
-            };
+        let working_directory = if !direct_command
+            && (shell.id.starts_with("wsl") || matches!(shell.id.as_str(), "powershell" | "pwsh"))
+        {
+            None
+        } else {
+            cwd.clone()
+        };
         #[cfg(not(target_os = "windows"))]
         let working_directory = cwd.clone();
+        let shell_program_for_log = shell_program.clone();
         let pty = tty::new(
             &tty::Options {
                 shell: Some(Shell::new(shell_program, shell_args)),
                 working_directory,
                 drain_on_exit: true,
                 env: launch.env,
-                env_remove: local_config.remove_env.clone(),
+                env_remove: local_config.remove_env,
                 #[cfg(target_os = "windows")]
                 escape_args: direct_command || shell.id.starts_with("wsl"),
             },
@@ -200,6 +235,14 @@ impl LocalPtySession {
             0,
         )
         .map_err(|error| {
+            tracing::warn!(
+                shell_id = %shell.id,
+                program = %shell_program_for_log,
+                direct_command,
+                io_kind = ?error.kind(),
+                error = %error,
+                "failed to spawn local PTY"
+            );
             if direct_command {
                 anyhow::anyhow!("failed to spawn local terminal program: {}", error.kind())
             } else {
@@ -210,8 +253,16 @@ impl LocalPtySession {
         let shell_pid = windows_shell_pid(&pty);
         #[cfg(not(target_os = "windows"))]
         let shell_pid = Some(pty.child().id());
-        #[cfg(windows)]
-        let process_job = WindowsTerminalJob::for_shell(shell_pid);
+        tracing::info!(
+            shell_id = %shell.id,
+            program = %shell_program_for_log,
+            pid = ?shell_pid,
+            cols = size.cols,
+            rows = size.rows,
+            direct_command,
+            "spawned local PTY"
+        );
+        let process_tree = Arc::new(LocalPtyProcessTree::new(shell_pid));
         #[cfg(not(target_os = "windows"))]
         let pty_master = pty.file().try_clone().ok();
         #[cfg(target_os = "windows")]
@@ -230,6 +281,7 @@ impl LocalPtySession {
             listener.clone(),
             protocol_rx,
             pty,
+            process_tree.clone(),
             true,
             graphics_tx,
             magic_tx,
@@ -249,14 +301,23 @@ impl LocalPtySession {
             ),
         )
         .context("failed to create terminal event loop")?;
+        let prompt_changes = event_loop.prompt_changes.clone();
         let pty_tx = event_loop.channel();
         let notifier = LocalGraphicsNotifier(pty_tx);
+        if let Some(previous) = previous {
+            // Carry only primary-screen history across the boundary, before the new process draws.
+            let mut next = term.lock();
+            *next.grid_mut() = previous.term.lock().primary_grid().clone();
+            next.reset_session_preserving_history();
+        }
         let io_thread = event_loop.spawn();
 
         Ok(Self {
             audit,
             term,
             notifier,
+            prompt_changes,
+            shell_release: None,
             event_rx,
             graphics_rx,
             magic_rx,
@@ -273,8 +334,7 @@ impl LocalPtySession {
             launch_shell: shell,
             shell_integration: launch.integration,
             shell_integration_launch_state: launch.integration_state,
-            #[cfg(windows)]
-            process_job,
+            process_tree,
             graphics: crate::desktop_graphics_state(),
             encoding,
             input_encoder: TerminalInputEncoder::new(encoding),
@@ -346,6 +406,13 @@ impl LocalPtySession {
                 break;
             };
             report.events_drained += 1;
+            if matches!(event, TerminalEvent::ProcessingFailed) && self.lifecycle.is_running() {
+                self.audit_exit(oxideterm_audit::AuditOutcome::Failed, None);
+                self.lifecycle = TerminalLifecycle::Exited(None);
+                self.process.mark_exited();
+                self.shell_integration.take();
+                changed = true;
+            }
             self.pending_events.push(event);
         }
 
@@ -363,6 +430,32 @@ impl LocalPtySession {
 
     pub fn take_events(&mut self) -> Vec<TerminalEvent> {
         std::mem::take(&mut self.pending_events)
+    }
+
+    pub(crate) fn shell_channel_owned(&self) -> bool {
+        self.shell_release
+            .as_ref()
+            .is_some_and(|released| !*released.borrow())
+    }
+
+    pub(crate) fn acquire_shell_channel(&mut self) -> Result<crate::ShellChannelAcquisition> {
+        if !self.lifecycle.is_running() || self.shell_channel_owned() {
+            anyhow::bail!("Local terminal is closed or already owned by an IDE");
+        }
+        let (mut channel, sink) = crate::shell_channel::local_channel(self.notifier.0.clone());
+        channel.set_audit_context(self.audit.clone());
+        self.shell_release = Some(channel.release_receiver());
+        let (reply, acquisition) = tokio::sync::oneshot::channel();
+        let request = crate::local_graphics_event_loop::LocalShellAcquisition {
+            channel,
+            sink,
+            reply,
+        };
+        self.notifier
+            .0
+            .send(LocalGraphicsMsg::AcquireShell(Box::new(request)))
+            .map_err(|_| anyhow::anyhow!("Local terminal is closed"))?;
+        Ok(acquisition)
     }
 
     pub fn write_input(&mut self, bytes: &[u8]) -> Result<()> {
@@ -386,7 +479,7 @@ impl LocalPtySession {
     }
 
     fn write_transport_bytes(&mut self, bytes: &[u8]) -> Result<()> {
-        if self.lifecycle.is_running() && !bytes.is_empty() {
+        if self.lifecycle.is_running() && !self.shell_channel_owned() && !bytes.is_empty() {
             self.notifier.notify(Cow::Owned(bytes.to_vec()));
         }
         Ok(())
@@ -488,6 +581,11 @@ impl LocalPtySession {
         }
     }
 
+    pub fn set_unicode_width_policy(&mut self, policy: crate::UnicodeWidthPolicy) {
+        self.term.lock().set_unicode_width_policy(policy);
+        self.tmux_display.set_unicode_width_policy(policy);
+    }
+
     pub fn set_trigger_rules(
         &mut self,
         rules: Option<Arc<oxideterm_terminal_triggers::CompiledTriggerSet>>,
@@ -579,6 +677,9 @@ impl LocalPtySession {
     }
 
     fn signal_active_task(&mut self, signal: TerminalSignal) -> Result<()> {
+        if self.shell_channel_owned() {
+            anyhow::bail!("Terminal is owned by an IDE");
+        }
         self.refresh_process_info();
         let foreground_group = self.process.info.foreground_process_group_id;
         let shell_pid = self.process.info.shell_pid;
@@ -767,12 +868,7 @@ impl LocalPtySession {
 
         if self.lifecycle.is_running() {
             self.audit_exit(oxideterm_audit::AuditOutcome::Cancelled, None);
-            #[cfg(windows)]
-            if let Some(job) = &self.process_job {
-                job.terminate();
-            }
-            #[cfg(not(windows))]
-            cleanup_local_pty_process_tree(self.process.info.shell_pid);
+            self.process_tree.terminate();
         }
         // An exited child can still have a reader draining its recorded tail.
         let _ = self.notifier.0.send(LocalGraphicsMsg::Shutdown);
@@ -979,6 +1075,22 @@ impl LocalPtySession {
 
     pub fn search_source(&self) -> TerminalSearchSource {
         TerminalSearchSource::new(self.display_term(), self.size.cols)
+    }
+
+    /// Best-effort non-blocking estimate of outer grid, graphics, and tmux pane memory.
+    pub fn try_memory_bytes_into(
+        &self,
+        seen_image_buffers: &mut std::collections::HashSet<usize>,
+    ) -> Option<usize> {
+        let grid_bytes = self.term.try_lock_unfair()?.memory_bytes();
+        let tmux_bytes = self
+            .tmux_display
+            .try_memory_bytes_into(seen_image_buffers)?;
+        Some(
+            grid_bytes
+                .saturating_add(self.graphics.memory_bytes_into(seen_image_buffers))
+                .saturating_add(tmux_bytes),
+        )
     }
 
     pub fn clear_buffer(&mut self) {
@@ -1288,57 +1400,6 @@ mod incremental_snapshot_tests {
             b"\x1b[3;1H\x1b[2Kgone\r\nnext\r\nlast\r\nend",
         );
         assert_eq!(source.resolve_search_result(rewritten_result), vec![]);
-    }
-
-    #[test]
-    #[ignore = "manual search performance baseline"]
-    fn search_large_buffer_benchmark() {
-        let size = TerminalSize {
-            cols: 80,
-            rows: 24,
-            cell_width: 0,
-            cell_height: 0,
-        };
-        let (listener, _events) = local_event_channel();
-        let term = Arc::new(FairMutex::new(Term::new(
-            Config::default(),
-            &size,
-            listener,
-        )));
-        let output = (0..10_000)
-            .map(|line| {
-                format!(
-                    "{}{}",
-                    if line == 500 || line == 9500 {
-                        "ERROR"
-                    } else {
-                        "TRACE"
-                    },
-                    "x".repeat(74)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\r\n");
-        Processor::<StdSyncHandler>::new().advance(&mut *term.lock(), output.as_bytes());
-        let source = TerminalSearchSource::new(term, size.cols);
-        let started = std::time::Instant::now();
-        for _ in 0..5 {
-            let hits = source.search_matches_with_options(
-                "ERROR",
-                crate::TerminalSearchOptions {
-                    regex: true,
-                    ..Default::default()
-                },
-                &|| false,
-            );
-            assert_eq!(
-                hits.iter()
-                    .map(|hit| (hit.line, hit.start_col, hit.end_col))
-                    .collect::<Vec<_>>(),
-                vec![(-9476, 0, 5), (-476, 0, 5)]
-            );
-        }
-        eprintln!("five searches: {:?}", started.elapsed());
     }
 
     #[test]

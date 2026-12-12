@@ -5,20 +5,21 @@ workspace = true
 name = "oxideterm-gpui-remote-desktop"
 edition.workspace = true
 license.workspace = true
-version.workspace = true
-
+version = "0.1.0"
 [dependencies]
 chrono.workspace = true
 gpui.workspace = true
 image.workspace = true
 oxideterm-audit = { path = "../oxideterm-audit" }
 oxideterm-i18n = { path = "../oxideterm-i18n" }
+oxideterm-pcm-audio = { path = "../oxideterm-pcm-audio", default-features = false }
 oxideterm-public-mcp = { path = "../oxideterm-public-mcp" }
 oxideterm-gpui-ui = { path = "../oxideterm-gpui-ui" }
 oxideterm-remote-desktop = { path = "../oxideterm-remote-desktop" }
 oxideterm-theme = { path = "../oxideterm-theme" }
 oxideterm-workspace = { path = "../oxideterm-workspace" }
 tokio.workspace = true
+tracing.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 zeroize.workspace = true

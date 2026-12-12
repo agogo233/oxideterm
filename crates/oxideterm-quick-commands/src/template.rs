@@ -30,7 +30,8 @@ pub struct QuickCommandContextValues {
 pub struct QuickCommandTargetContext {
     pub target_id: String,
     pub label: String,
-    pub protocol: QuickCommandTargetProtocol,
+    /// Provider-managed terminals may have no protocol known to the host.
+    pub protocol: Option<QuickCommandTargetProtocol>,
     pub values: QuickCommandContextValues,
 }
 
@@ -48,6 +49,7 @@ pub struct PreparedQuickCommand {
     pub targets: Vec<PreparedQuickCommandTarget>,
     pub unavailable_targets: Vec<String>,
     pub confirmation_required: bool,
+    pub send_enter: bool,
 }
 
 #[derive(Clone, Eq, PartialEq)]
@@ -140,12 +142,13 @@ pub fn prepare_quick_command(
         return Err(errors);
     }
     let confirmation_required = command.confirmation == QuickCommandConfirmationPolicy::Always
-        || prepared_targets.iter().any(|target| target.risk.is_some());
+        || (command.send_enter && prepared_targets.iter().any(|target| target.risk.is_some()));
     Ok(PreparedQuickCommand {
         command_id: command.id.clone(),
         targets: prepared_targets,
         unavailable_targets,
         confirmation_required,
+        send_enter: command.send_enter,
     })
 }
 
@@ -217,7 +220,7 @@ pub fn validate_quick_command_template(
     let target = QuickCommandTargetContext {
         target_id: "validation".to_string(),
         label: "validation".to_string(),
-        protocol: QuickCommandTargetProtocol::Local,
+        protocol: Some(QuickCommandTargetProtocol::Local),
         // Known context fields use empty values so validation checks token shape, not runtime data.
         values: QuickCommandContextValues {
             host: Some(Zeroizing::new(String::new())),
@@ -441,6 +444,7 @@ mod tests {
             }],
             availability: QuickCommandAvailability::default(),
             confirmation: QuickCommandConfirmationPolicy::Inherit,
+            send_enter: true,
             sort_order: 0,
             created_at: 0,
             updated_at: 0,
@@ -448,7 +452,7 @@ mod tests {
         let targets = ["a.example.com", "b.example.com"].map(|host| QuickCommandTargetContext {
             target_id: host.to_string(),
             label: host.to_string(),
-            protocol: QuickCommandTargetProtocol::Ssh,
+            protocol: Some(QuickCommandTargetProtocol::Ssh),
             values: QuickCommandContextValues {
                 host: Some(Zeroizing::new(host.to_string())),
                 ..QuickCommandContextValues::default()
@@ -519,6 +523,7 @@ mod tests {
                     .collect(),
                 availability: QuickCommandAvailability::default(),
                 confirmation: QuickCommandConfirmationPolicy::Inherit,
+                send_enter: true,
                 sort_order: 0,
                 created_at: 1,
                 updated_at: 1,
@@ -530,7 +535,7 @@ mod tests {
             let target = QuickCommandTargetContext {
                 target_id: "local".to_string(),
                 label: "Local".to_string(),
-                protocol: QuickCommandTargetProtocol::Local,
+                protocol: Some(QuickCommandTargetProtocol::Local),
                 values: QuickCommandContextValues::default(),
             };
 
@@ -556,6 +561,7 @@ mod tests {
             }],
             availability: QuickCommandAvailability::default(),
             confirmation: QuickCommandConfirmationPolicy::Inherit,
+            send_enter: true,
             sort_order: 0,
             created_at: 1,
             updated_at: 1,
@@ -563,7 +569,7 @@ mod tests {
         let target = QuickCommandTargetContext {
             target_id: "ssh".to_string(),
             label: "SSH".to_string(),
-            protocol: QuickCommandTargetProtocol::Ssh,
+            protocol: Some(QuickCommandTargetProtocol::Ssh),
             values: QuickCommandContextValues::default(),
         };
         let unknown_values = BTreeMap::from([
@@ -588,7 +594,21 @@ mod tests {
         let prepared =
             prepare_quick_command(&command, std::slice::from_ref(&target), &risky_values).unwrap();
         assert!(prepared.confirmation_required);
+        assert!(prepared.send_enter);
         assert_eq!(prepared.targets[0].risk, Some(QuickCommandRisk::High));
+
+        let mut text_only = command.clone();
+        text_only.send_enter = false;
+        let prepared_text_only =
+            prepare_quick_command(&text_only, std::slice::from_ref(&target), &risky_values)
+                .unwrap();
+        assert!(!prepared_text_only.send_enter);
+        assert!(!prepared_text_only.confirmation_required);
+        text_only.confirmation = QuickCommandConfirmationPolicy::Always;
+        let prepared_always =
+            prepare_quick_command(&text_only, std::slice::from_ref(&target), &risky_values)
+                .unwrap();
+        assert!(prepared_always.confirmation_required);
 
         let oversized_values = BTreeMap::from([(
             "action".to_string(),
@@ -635,6 +655,7 @@ mod tests {
                 ..QuickCommandAvailability::default()
             },
             confirmation: QuickCommandConfirmationPolicy::Inherit,
+            send_enter: true,
             sort_order: 0,
             created_at: 1,
             updated_at: 1,
@@ -643,13 +664,13 @@ mod tests {
             QuickCommandTargetContext {
                 target_id: "local".to_string(),
                 label: "Local".to_string(),
-                protocol: QuickCommandTargetProtocol::Local,
+                protocol: Some(QuickCommandTargetProtocol::Local),
                 values: QuickCommandContextValues::default(),
             },
             QuickCommandTargetContext {
                 target_id: "ssh".to_string(),
                 label: "Remote".to_string(),
-                protocol: QuickCommandTargetProtocol::Ssh,
+                protocol: Some(QuickCommandTargetProtocol::Ssh),
                 values: QuickCommandContextValues {
                     host: Some(Zeroizing::new("server.example.com".to_string())),
                     ..QuickCommandContextValues::default()
@@ -682,6 +703,7 @@ mod tests {
                 ..QuickCommandAvailability::default()
             },
             confirmation: QuickCommandConfirmationPolicy::Inherit,
+            send_enter: true,
             sort_order: 0,
             created_at: 1,
             updated_at: 1,
@@ -724,7 +746,7 @@ mod tests {
             |(id, label, host, user, connection, protocol)| QuickCommandTargetContext {
                 target_id: id.into(),
                 label: label.into(),
-                protocol,
+                protocol: Some(protocol),
                 values: QuickCommandContextValues {
                     host: Some(Zeroizing::new(host.into())),
                     username: Some(Zeroizing::new(user.into())),
@@ -794,6 +816,7 @@ mod tests {
             }],
             availability: QuickCommandAvailability::default(),
             confirmation: QuickCommandConfirmationPolicy::Inherit,
+            send_enter: true,
             sort_order: 0,
             created_at: 1,
             updated_at: 1,

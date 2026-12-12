@@ -58,6 +58,7 @@ impl SavedAuthSaveTarget {
         configured_credentials_confirmed: bool,
     ) -> Option<bool> {
         let id = pending.as_ref()?.connection_id.clone();
+        let identity = store.saved_ssh_identity(&id)?;
         let auth = Self::take_confirmed_auth(
             pending,
             store.get(&id)?,
@@ -79,7 +80,11 @@ impl SavedAuthSaveTarget {
         let auth = oxideterm_connections::saved_auth_from_draft(
             crate::configuration::auth_draft_from_form(&mut draft, true),
         );
-        Some(matches!(store.set_connection_auth(&id, auth), Ok(true)))
+        Some(matches!(
+            store.with_confirmed_ssh_identity(&id, identity, |store| store
+                .set_connection_auth(&id, auth)),
+            Ok(true)
+        ))
     }
 
     pub fn new(connection: &SavedConnection) -> Self {
@@ -116,6 +121,8 @@ impl SavedAuthSaveTarget {
         let target = pending.take()?;
         if !configured_credentials_confirmed
             || !target.is_current(connection)
+            || connection.auth.shared_credential_id().is_some()
+            || config.auth.shared_login_credential().is_some()
             || config.host != target.host
             || config.port != target.port
             || config.username != target.username
@@ -175,6 +182,9 @@ pub fn saved_password_target(
     origin: &NodeOrigin,
     prompt: SshPasswordPrompt,
 ) -> Option<SavedPasswordTarget> {
+    if !prompt.allow_profile_save {
+        return None;
+    }
     let slot = match origin {
         NodeOrigin::ManualPreset { hop_index, .. }
             if (*hop_index as usize) < connection.proxy_chain.len() =>
@@ -206,11 +216,15 @@ impl SavedPasswordTarget {
         store: &mut ConnectionStore,
         secret: &oxideterm_connections::SecretString,
     ) -> bool {
+        let Some(identity) = store.saved_ssh_identity(&self.connection_id) else {
+            return false;
+        };
         store
             .get(&self.connection_id)
             .is_some_and(|connection| self.is_current(connection))
             && matches!(
-                store.store_connection_credential(&self.connection_id, self.slot, secret),
+                store.with_confirmed_ssh_identity(&self.connection_id, identity, |store| store
+                    .store_connection_credential(&self.connection_id, self.slot, secret)),
                 Ok(true)
             )
     }
@@ -325,6 +339,7 @@ mod tests {
                 host: "jump.test".into(),
                 port: 22,
                 username: "jump-user".into(),
+                allow_profile_save: true,
             },
         )
         .unwrap();
@@ -348,7 +363,8 @@ mod tests {
     }
 
     #[test]
-    fn password_prompt_target_keeps_saved_identity_and_jump_slot_and_rejects_stale_records() {
+    fn shared_login_prompts_disallow_saving_while_private_prompts_require_matching_identity_and_slot()
+     {
         let mut connection = saved_password_connection();
         connection.auth = SavedAuth::KerberosPreferred {
             server_identity: None,
@@ -374,7 +390,20 @@ mod tests {
                 host: host.into(),
                 port: 22,
                 username: username.into(),
+                allow_profile_save: true,
             };
+            assert!(
+                saved_password_target(
+                    &connection,
+                    node.clone(),
+                    &origin,
+                    SshPasswordPrompt {
+                        allow_profile_save: false,
+                        ..prompt.clone()
+                    }
+                )
+                .is_none()
+            );
             let target =
                 saved_password_target(&connection, node.clone(), &origin, prompt.clone()).unwrap();
             assert_eq!(
@@ -404,7 +433,8 @@ mod tests {
                 SshPasswordPrompt {
                     host: "target.test".into(),
                     port: 22,
-                    username: "user".into()
+                    username: "user".into(),
+                    allow_profile_save: true,
                 },
             )
             .is_none()

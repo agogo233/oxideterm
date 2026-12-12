@@ -28,6 +28,7 @@ use crate::{
     BackendType, CloudSyncSettings, OXIDE_CONTENT_TYPE, StructuredManifestSections,
     StructuredSectionRevisions,
     secrets::{CloudSyncSecrets, backend_uses_basic, backend_uses_token},
+    sync_v3::PublicationId,
 };
 
 const CLOUD_REQUEST_MAX_RETRY_ATTEMPTS: usize = 3;
@@ -824,6 +825,9 @@ fn normalize_structured_section_revisions(
     revisions.serial_profiles = revisions
         .serial_profiles
         .or_else(|| sections.serial_profiles.map(|entry| entry.revision));
+    revisions.container_profiles = revisions
+        .container_profiles
+        .or_else(|| sections.container_profiles.map(|entry| entry.revision));
     revisions.ble_profiles = revisions
         .ble_profiles
         .or_else(|| sections.ble_profiles.map(|entry| entry.revision));
@@ -833,6 +837,9 @@ fn normalize_structured_section_revisions(
     revisions.mosh_profiles = revisions
         .mosh_profiles
         .or_else(|| sections.mosh_profiles.map(|entry| entry.revision));
+    revisions.et_profiles = revisions
+        .et_profiles
+        .or_else(|| sections.et_profiles.map(|entry| entry.revision));
     revisions.remote_desktop_profiles = revisions
         .remote_desktop_profiles
         .or_else(|| sections.remote_desktop_profiles.map(|entry| entry.revision));
@@ -1103,7 +1110,7 @@ mod tests {
         let bytes = b"encrypted-publication-fixture".to_vec();
         let pending = crate::sync_v3::PendingPublication {
             path: format!(
-                "sync-v3/{}/2-{}.oxide",
+                "sync-v3/{}/2-{}.oxide-v4",
                 uuid::Uuid::from_u128(1),
                 sha256_hex(&bytes).trim_start_matches("sha256:")
             ),
@@ -1670,6 +1677,45 @@ mod tests {
         let debug = format!("{request:?} {:?}", request.headers);
         assert!(!debug.contains("provider-secret-token"));
         assert!(!debug.contains("encrypted-object"));
+    }
+
+    #[tokio::test]
+    async fn git_repository_requests_identify_the_client_with_user_agent() {
+        // GitHub's REST API answers requests without a User-Agent with 403
+        // before authentication is considered.
+        let executor = Arc::new(FakeHttpExecutor::new([response(
+            StatusCode::NOT_FOUND,
+            HeaderMap::new(),
+            Value::Null,
+        )]));
+        let backend = CloudSyncBackend::with_http_executor(executor.clone());
+        let config = CloudSyncSettings {
+            backend_type: BackendType::Git,
+            git_repository: "owner/repo".to_string(),
+            ..CloudSyncSettings::default()
+        };
+        let secrets = CloudSyncSecrets {
+            git_token: Some(Zeroizing::new("git-test-token".to_string())),
+            ..CloudSyncSecrets::default()
+        };
+
+        let metadata = backend
+            .fetch_remote_metadata(&config, &secrets)
+            .await
+            .unwrap();
+
+        assert!(!metadata.exists);
+        let requests = executor.requests();
+        assert_eq!(requests.len(), 1);
+        let request = &requests[0];
+        assert_eq!(request.method, Method::GET);
+        assert!(
+            request
+                .url
+                .as_str()
+                .starts_with("https://api.github.com/repos/owner/repo/contents/")
+        );
+        assert_eq!(request.headers.get(USER_AGENT).unwrap(), "OxideTerm");
     }
 
     #[tokio::test]

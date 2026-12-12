@@ -132,6 +132,10 @@ pub fn cloud_sync_error_message_spec(error: &str) -> CloudSyncErrorMessageSpec {
         "password_too_short" => {
             CloudSyncErrorMessageSpec::Key("plugin.cloud_sync.causal.password_too_short")
         }
+        "sync_ssh_login_in_use" => CloudSyncErrorMessageSpec::Key("settings_view.ssh_login.in_use"),
+        "sync_ssh_login_material_pending" => {
+            CloudSyncErrorMessageSpec::Key("plugin.cloud_sync.causal.ssh_login_material_pending")
+        }
         "sync_cleanup_pending" => {
             CloudSyncErrorMessageSpec::Key("plugin.cloud_sync.causal.cleanup_pending")
         }
@@ -340,6 +344,9 @@ pub fn cloud_sync_error_message_spec(error: &str) -> CloudSyncErrorMessageSpec {
         "missing_sync_password" => {
             CloudSyncErrorMessageSpec::Key("plugin.cloud_sync.errors.missing_sync_password")
         }
+        "sync_decryption_failed" => {
+            CloudSyncErrorMessageSpec::Key("plugin.cloud_sync.errors.sync_decryption_failed")
+        }
         "sync_remote_empty" => {
             CloudSyncErrorMessageSpec::Key("plugin.cloud_sync.causal.remote_empty")
         }
@@ -387,6 +394,7 @@ pub enum CloudSyncRollbackBackupSummarySpec {
         forwards: usize,
         quick_commands: usize,
         serial_profiles: usize,
+        container_profiles: usize,
         ble_profiles: usize,
         telnet_profiles: usize,
         sensitive_credentials: usize,
@@ -406,6 +414,7 @@ pub fn cloud_sync_rollback_backup_summary_spec(
             forwards: metadata.forwards,
             quick_commands: metadata.quick_commands,
             serial_profiles: metadata.serial_profiles,
+            container_profiles: metadata.container_profiles,
             ble_profiles: metadata.ble_profiles,
             telnet_profiles: metadata.telnet_profiles,
             sensitive_credentials: metadata.sensitive_credentials,
@@ -557,6 +566,18 @@ mod tests {
         assert_eq!(
             spec.confirm_label_key,
             "plugin.cloud_sync.actions.force_upload"
+        );
+    }
+
+    #[test]
+    fn decryption_failed_maps_to_sync_password_error_key() {
+        assert_eq!(
+            cloud_sync_error_message_spec("Decryption failed (wrong password or corrupted data)"),
+            CloudSyncErrorMessageSpec::Key("plugin.cloud_sync.errors.sync_decryption_failed")
+        );
+        assert_eq!(
+            cloud_sync_error_message_spec("unexpected backend failure"),
+            CloudSyncErrorMessageSpec::Raw("unexpected backend failure".to_string())
         );
     }
 }

@@ -4,8 +4,31 @@ pub enum TerminalSessionKind {
     SshPty,
     Telnet,
     Mosh,
+    Et,
     Serial,
     Ble,
+    ContainerExec,
+}
+
+impl TerminalSessionKind {
+    pub const fn supports_observed_input(self) -> bool {
+        matches!(self, Self::LocalPty | Self::SshPty | Self::Telnet)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ObservedInputOutcome {
+    Rejected,
+    PartiallyDelivered,
+    Accepted,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SshShellReadiness {
+    #[default]
+    Opening,
+    Ready,
+    Closed,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -55,8 +78,7 @@ pub enum SerialControlLine {
     RequestToSend,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize, Default)]
 pub enum SerialLineEnding {
     Lf,
     CrLf,
@@ -65,9 +87,7 @@ pub enum SerialLineEnding {
     None,
 }
 
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize, Default)]
 pub enum SerialDisplayMode {
     #[default]
     Text,
@@ -75,15 +95,12 @@ pub enum SerialDisplayMode {
     Mixed,
 }
 
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize, Default)]
 pub enum SerialSendMode {
     #[default]
     Text,
     Hex,
 }
-
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SerialRuntimeOptions {
@@ -129,10 +146,26 @@ pub struct TerminalSessionStatus {
 
 pub trait TerminalSessionBackend: Send {
     fn kind(&self) -> TerminalSessionKind;
+    fn local_pty(&self) -> Option<&LocalPtySession> {
+        None
+    }
+    /// Launch identity of a container-exec session, used by the workspace to
+    /// focus an existing session instead of stacking duplicates. Other
+    /// backends have no container identity.
+    fn container_connection(&self) -> Option<&oxideterm_docker::ContainerConnectionConfig> {
+        None
+    }
     fn title(&self) -> Option<String>;
     fn lifecycle(&self) -> TerminalLifecycle;
     fn is_interactive(&self) -> bool {
         self.lifecycle().is_running()
+    }
+    /// An SSH worker can already accept PTY sizing while its shell channel is pending.
+    fn ssh_shell_started(&self) -> bool {
+        false
+    }
+    fn ssh_shell_readiness(&self) -> Option<tokio::sync::watch::Receiver<SshShellReadiness>> {
+        None
     }
     fn process_info(&self) -> TerminalProcessInfo;
     fn launch_shell(&self) -> Option<crate::ShellInfo> {
@@ -165,13 +198,27 @@ pub trait TerminalSessionBackend: Send {
         false
     }
     fn acquire_shell_channel(&mut self) -> Result<crate::ShellChannelAcquisition> {
-        bail!("Shell IDE requires an SSH terminal")
+        bail!("This terminal does not support Shell IDE")
+    }
+    /// Includes asynchronously accepted input and semantic prompt changes at the transport.
+    fn automatic_input_count(&self) -> u64 {
+        0
     }
     fn write_input(&mut self, bytes: &[u8]) -> Result<()>;
     fn reconnect_ssh(&mut self, _config: SshSessionConfig) -> Result<()> {
         bail!("Only SSH terminals support this reconnect operation")
     }
     fn write_protocol_bytes(&mut self, bytes: &[u8]) -> Result<()>;
+    fn write_observed_input(
+        &mut self,
+        _input: &[u8],
+        _text: bool,
+        _observed: (u64, u64, u64),
+        _input_version: Arc<std::sync::atomic::AtomicU64>,
+        _cancelled: tokio_util::sync::CancellationToken,
+    ) -> Result<tokio::sync::oneshot::Receiver<ObservedInputOutcome>> {
+        bail!("This terminal has no guarded input writer")
+    }
     /// Displays bytes on the pane screen only: the payload never reaches the
     /// device, the recorder, or session logs. Raw-stream backends render it
     /// through the same pipeline as device output with recording disabled;
@@ -179,9 +226,25 @@ pub trait TerminalSessionBackend: Send {
     fn feed_local_display(&mut self, _bytes: &[u8]) {}
     fn write_text(&mut self, text: &str) -> Result<()>;
     fn paste_text(&mut self, text: &str) -> Result<()>;
+    fn paste_line(&mut self, text: &str) -> Result<()> {
+        let Some(body) = text
+            .strip_suffix("\r\n")
+            .or_else(|| text.strip_suffix(['\r', '\n']))
+        else {
+            return self.paste_text(text);
+        };
+        // Enter is a user key outside any paste boundaries. The backend applies
+        // the same line-ending policy as a manually submitted line.
+        if !body.is_empty() {
+            self.paste_text(body)?;
+        }
+        self.write_input(b"\r")
+    }
     fn set_encoding(&mut self, encoding: TerminalEncoding);
     /// Replaces the colors used for ANSI/default cells and color-query replies.
     fn set_palette(&mut self, palette: TerminalPalette);
+    /// Updates how Unicode grapheme clustering interacts with DEC Mode 2027.
+    fn set_unicode_width_policy(&mut self, policy: crate::UnicodeWidthPolicy);
     fn set_output_processor(&mut self, _processor: Option<TerminalOutputProcessor>) {}
     fn set_output_events_enabled(&mut self, _enabled: bool) {}
     fn set_trigger_rules(
@@ -198,11 +261,7 @@ pub trait TerminalSessionBackend: Send {
     fn serial_control_state(&self) -> Option<SerialControlState> {
         None
     }
-    fn set_serial_control_line(
-        &mut self,
-        _line: SerialControlLine,
-        _asserted: bool,
-    ) -> Result<()> {
+    fn set_serial_control_line(&mut self, _line: SerialControlLine, _asserted: bool) -> Result<()> {
         bail!("Serial control lines are only supported by serial sessions")
     }
     fn send_serial_break(&mut self) -> Result<()> {
@@ -218,6 +277,9 @@ pub trait TerminalSessionBackend: Send {
         bail!("Telnet line endings are only supported by Telnet sessions")
     }
     fn mosh_connection_status(&self) -> Option<MoshConnectionStatus> {
+        None
+    }
+    fn et_status(&self) -> Option<EtTerminalStatus> {
         None
     }
     fn ble_connection_status(&self) -> Option<BleConnectionStatus> {
@@ -271,8 +333,17 @@ pub trait TerminalSessionBackend: Send {
     fn tmux_state(&self) -> Option<crate::TmuxUiState> {
         None
     }
-    fn tmux_action(&mut self, _action: crate::TmuxAction, audit: oxideterm_audit::AuditOperation) -> Result<bool> {
-        audit.finish(oxideterm_audit::AuditOutcome::Unchanged, oxideterm_audit::AuditEvidence::Dispatch, None, None);
+    fn tmux_action(
+        &mut self,
+        _action: crate::TmuxAction,
+        audit: oxideterm_audit::AuditOperation,
+    ) -> Result<bool> {
+        audit.finish(
+            oxideterm_audit::AuditOutcome::Unchanged,
+            oxideterm_audit::AuditEvidence::Dispatch,
+            None,
+            None,
+        );
         Ok(false)
     }
     fn tmux_separator_at(&self, _col: usize, _row: usize) -> Option<crate::TmuxSeparator> {
@@ -307,6 +378,14 @@ pub trait TerminalSessionBackend: Send {
     fn search_matches(&self, query: &str) -> Vec<TerminalSearchMatch>;
     fn search_source(&self) -> Option<crate::TerminalSearchSource> {
         None
+    }
+    /// Best-effort non-blocking estimate of grid, graphics, and tmux pane memory,
+    /// deduplicating source image pixel buffers into `seen_image_buffers`.
+    fn try_memory_bytes_into(
+        &self,
+        _seen_image_buffers: &mut std::collections::HashSet<usize>,
+    ) -> Option<usize> {
+        self.search_source()?.try_memory_bytes()
     }
     fn set_selection(&self, selection: Option<crate::TerminalSelectionRange>);
     fn selection(&self) -> Option<crate::TerminalSelectionRange>;
@@ -346,9 +425,17 @@ pub trait TerminalSessionBackend: Send {
         &self,
         previous: &TerminalSnapshot,
         allow_defer: bool,
-    ) -> Option<(TerminalSnapshot, Option<crate::TerminalSelectionRange>, TermMode)> {
+    ) -> Option<(
+        TerminalSnapshot,
+        Option<crate::TerminalSelectionRange>,
+        TermMode,
+    )> {
         let _ = allow_defer;
-        Some((self.snapshot_incremental(previous), self.selection(), self.mode()))
+        Some((
+            self.snapshot_incremental(previous),
+            self.selection(),
+            self.mode(),
+        ))
     }
     fn snapshot_with_display_offset(
         &self,
@@ -362,7 +449,9 @@ pub trait TerminalSessionBackend: Send {
     fn terminate_active_task(&mut self) -> Result<()>;
     fn kill_active_task(&mut self) -> Result<()>;
     fn shutdown(&mut self);
-    fn audit_context(&self) -> Option<oxideterm_audit::AuditContext> { None }
+    fn audit_context(&self) -> Option<oxideterm_audit::AuditContext> {
+        None
+    }
     fn ssh_connection_handle(&self) -> Option<SshConnectionHandle> {
         None
     }

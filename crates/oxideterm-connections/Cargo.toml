@@ -5,9 +5,11 @@ workspace = true
 name = "oxideterm-connections"
 edition.workspace = true
 license.workspace = true
-version.workspace = true
-
+version = "0.1.0"
 [dependencies]
+oxideterm-environment = { path = "../oxideterm-environment" }
+aes.workspace = true
+parking_lot.workspace = true
 oxideterm-audit = { path = "../oxideterm-audit" }
 anyhow.workspace = true
 argon2.workspace = true
@@ -22,18 +24,24 @@ rmp-serde.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 oxideterm-atomic-file = { path = "../oxideterm-atomic-file" }
+oxideterm-docker = { path = "../oxideterm-docker" }
 oxideterm-portable-runtime = { path = "../oxideterm-portable-runtime" }
 oxideterm-remote-desktop = { path = "../oxideterm-remote-desktop" }
 oxideterm-secret-store = { path = "../oxideterm-secret-store" }
+oxideterm-ssh-launch = { path = "../oxideterm-ssh-launch" }
 russh.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
 uuid.workspace = true
 whoami.workspace = true
 zeroize.workspace = true
 totp-rs = { version = "6.0", default-features = false, features = ["std", "otpauth", "zeroize"] }
 regex.workspace = true
 zip.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Security_Authorization", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 tempfile = "3"

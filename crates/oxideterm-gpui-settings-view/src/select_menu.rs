@@ -39,6 +39,8 @@ pub enum SelectMenuRequest {
     #[cfg(not(target_family = "wasm"))]
     External(ExternalSelect),
     #[cfg(not(target_family = "wasm"))]
+    AddDiscoverySource(Box<oxideterm_settings::DiscoverySource>),
+    #[cfg(not(target_family = "wasm"))]
     KnowledgeCollectionScope(Option<String>),
     #[cfg(not(target_family = "wasm"))]
     KnowledgeDocumentFormat(&'static str),
@@ -305,6 +307,58 @@ impl<S: CoreSelectOwner> CoreSelectMenu<'_, S> {
                 }
                 Some(popup)
             }
+            (SettingsTab::Appearance, SettingsSelect::AppearanceGpuBackend) => {
+                let mut popup = select_overlay_popup(&self.tokens, width);
+                for &backend in gpu_backend_options() {
+                    popup = popup.child(select_option_action(
+                        select_option(
+                            &self.tokens,
+                            gpu_backend_label(backend, &self.i18n),
+                            backend == settings.appearance.gpu_backend,
+                        ),
+                        false,
+                        false,
+                        self.action(move |this, _event, window, cx| {
+                            this.send(SelectMenuRequest::Close, window, cx);
+                            this.send(
+                                SelectMenuRequest::Edit(Box::new(move |settings| {
+                                    settings.appearance.gpu_backend = backend
+                                })),
+                                window,
+                                cx,
+                            );
+                            cx.stop_propagation();
+                        }),
+                    ));
+                }
+                Some(popup)
+            }
+            (SettingsTab::Appearance, SettingsSelect::AppearanceDisplayProtocol) => {
+                let mut popup = select_overlay_popup(&self.tokens, width);
+                for &protocol in display_protocol_options() {
+                    popup = popup.child(select_option_action(
+                        select_option(
+                            &self.tokens,
+                            display_protocol_label(protocol, &self.i18n),
+                            protocol == settings.appearance.display_protocol,
+                        ),
+                        false,
+                        false,
+                        self.action(move |this, _event, window, cx| {
+                            this.send(SelectMenuRequest::Close, window, cx);
+                            this.send(
+                                SelectMenuRequest::Edit(Box::new(move |settings| {
+                                    settings.appearance.display_protocol = protocol
+                                })),
+                                window,
+                                cx,
+                            );
+                            cx.stop_propagation();
+                        }),
+                    ));
+                }
+                Some(popup)
+            }
             (SettingsTab::Ide, SettingsSelect::IdeFontFamily) => {
                 let mut popup = select_overlay_popup(&self.tokens, width);
                 for family in
@@ -489,6 +543,32 @@ impl<S: CoreSelectOwner> CoreSelectMenu<'_, S> {
                                     settings.terminal.terminal_encoding = encoding
                                 })),
                                 _window,
+                                cx,
+                            );
+                            cx.stop_propagation();
+                        }),
+                    ));
+                }
+                Some(popup)
+            }
+            (SettingsTab::Terminal, SettingsSelect::TerminalUnicodeWidth) => {
+                let mut popup = select_overlay_popup(&self.tokens, width);
+                for &mode in terminal_unicode_width_options() {
+                    popup = popup.child(select_option_action(
+                        select_option(
+                            &self.tokens,
+                            terminal_unicode_width_label(mode, &self.i18n),
+                            mode == settings.terminal.unicode.width_mode,
+                        ),
+                        false,
+                        false,
+                        self.action(move |this, _event, window, cx| {
+                            this.send(SelectMenuRequest::Close, window, cx);
+                            this.send(
+                                SelectMenuRequest::Edit(Box::new(move |settings| {
+                                    settings.terminal.unicode.width_mode = mode;
+                                })),
+                                window,
                                 cx,
                             );
                             cx.stop_propagation();

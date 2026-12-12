@@ -4,6 +4,8 @@ use oxideterm_gpui_shell::{PortableAssets, WorkspaceShell, shortcuts::bindings::
 use std::borrow::Cow;
 
 pub fn run() {
+    oxideterm_environment::init_app_version(env!("CARGO_PKG_VERSION"));
+
     let browser = web_sys::window().expect("browser window");
     let navigator = browser.navigator();
     let platform = navigator.platform().unwrap_or_default();
@@ -25,6 +27,17 @@ pub fn run() {
     )
     .expect("query string")
     .get("gateway");
+    wasm_bindgen_futures::spawn_local(async move {
+        let saved = crate::connections::storage::Snapshot::load(gateway.is_none()).await;
+        open_workspace(side, gateway, saved);
+    });
+}
+
+fn open_workspace(
+    side: KeybindingSide,
+    gateway: Option<String>,
+    saved: Result<crate::connections::storage::Snapshot, ()>,
+) {
     oxideterm_gpui_platform::application()
         .with_assets(PortableAssets)
         .run(move |cx| {
@@ -46,7 +59,7 @@ pub fn run() {
                     ..Default::default()
                 },
                 move |window, cx| {
-                    let host = cx.new(|cx| Workspace::new(side, gateway, window, cx));
+                    let host = cx.new(|cx| Workspace::new(side, gateway, saved, window, cx));
                     host.update(cx, |h, cx| h.start(window, cx));
                     let focus = host.read(cx).focus.clone();
                     cx.new(|cx| {

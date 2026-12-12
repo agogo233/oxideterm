@@ -2,6 +2,7 @@
 members = [
   "crates/oxideterm-image-decoder",
   "crates/oxideterm-background-media",
+  "crates/oxideterm-docker",
   "crates/oxideterm-gpui-background",
   "crates/fernomade/crypto",
   "crates/fernomade/predict",
@@ -10,6 +11,8 @@ members = [
   "crates/fernomade/state",
   "crates/fernomade/wire",
   "crates/oxideterm-mosh",
+  "crates/oxideterm-et",
+  "crates/oxideterm-et-engine",
   "crates/oxideterm-atomic-file",
   "crates/oxideterm-app-lock",
   "crates/oxideterm-ble",
@@ -23,6 +26,7 @@ members = [
   "crates/oxideterm-gpui-host-tools",
   "crates/oxideterm-gpui-onboarding",
   "crates/oxideterm-gpui-quick-commands",
+  "crates/oxideterm-gpui-command-sender",
   "crates/oxideterm-gpui-file-manager",
   "crates/oxideterm-gpui-sftp",
   "crates/oxideterm-gpui-remote-desktop",
@@ -51,6 +55,7 @@ members = [
   "crates/oxideterm-gpui-editor",
   "crates/oxideterm-gpui-ide",
   "crates/oxideterm-connections",
+  "crates/oxideterm-discovery",
   "crates/oxideterm-desktop-presence",
   "crates/oxideterm-quick-commands",
   "crates/oxideterm-connection-monitor",
@@ -124,7 +129,10 @@ gpui-pre-linux = { path = "crates/gpui-pre/gpui_linux" }
 gpui-pre-web = { path = "crates/gpui-pre/gpui_web" }
 gpui-pre-wgpu = { path = "crates/gpui-pre/gpui_wgpu" }
 # Keep the SSH protocol fork independent from application lint and test targets.
-russh = { git = "https://github.com/AnalyseDeCircuit/russh", rev = "630bc79d7d759d11354855a7dd5b3e663d14c3ab" }
+russh = { git = "https://github.com/AnalyseDeCircuit/russh", rev = "c31ab20ba4e99706aa51c3c5b10c6cf09538767e" }
+ssh-key = { git = "https://github.com/AnalyseDeCircuit/SSH", rev = "b75c7a5de65e6a974af7cf06980266fce9d494b9" }
+# `serialport` pins nix 0.26, which predates loongarch64 ioctl constants.
+nix = { git = "https://github.com/AnalyseDeCircuit/nix", rev = "429ae9ae96ddecfca671848dc73207835801b067" }
 russh-sftp = { path = "crates/russh-sftp" }
 vte = { path = "crates/vte" }
 
@@ -132,7 +140,7 @@ vte = { path = "crates/vte" }
 edition = "2024"
 license = "GPL-3.0-only"
 publish = false
-version = "2.4.2"
+version = "2.5.2"
 
 [workspace.dependencies]
 accesskit = { version = "0.24.0", features = ["enumn"] }
@@ -196,6 +204,7 @@ http-body-util = "0.1"
 hyper = { version = "1.9", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["server", "tokio"] }
 icy_sixel = "0.5.0"
+gstreamer-video = { version = "0.24.5", features = ["v1_18"] }
 image = "0.25.10"
 inventory = "0.3.19"
 itertools = "0.14.0"
@@ -209,9 +218,10 @@ metal = "0.33"
 notify-rust = "4"
 objc = "0.2"
 objc2 = "0.6"
-objc2-foundation = { version = "=0.3.2", default-features = false, features = ["NSArray", "NSAttributedString", "NSBundle", "NSCoder", "NSData", "NSDate", "NSDictionary", "NSEnumerator", "NSError", "NSGeometry", "NSNotification", "NSNull", "NSObjCRuntime", "NSObject", "NSProcessInfo", "NSRange", "NSRunLoop", "NSSet", "NSString", "NSURL", "NSUndoManager", "NSValue", "objc2-core-foundation", "std"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["NSArray", "NSAttributedString", "NSBundle", "NSCoder", "NSData", "NSDate", "NSDictionary", "NSEnumerator", "NSError", "NSGeometry", "NSNotification", "NSNull", "NSObjCRuntime", "NSObject", "NSOperation", "NSProcessInfo", "NSRange", "NSRunLoop", "NSSet", "NSString", "NSThread", "NSURL", "NSUndoManager", "NSValue", "block2", "objc2-core-foundation", "std"] }
 objc2-user-notifications = "0.3"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSButton", "NSControl", "NSGraphics", "NSResponder", "NSView", "NSWindow"] }
+objc2-av-foundation = { version = "0.3.2", features = ["objc2-core-media"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAlert", "NSAppearance", "NSApplication", "NSButton", "NSCell", "NSColor", "NSControl", "NSCursor", "NSDocumentController", "NSDragging", "NSDraggingItem", "NSEvent", "NSGraphics", "NSImage", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPanel", "NSPasteboard", "NSResponder", "NSRunningApplication", "NSSavePanel", "NSScreen", "NSScroller", "NSTrackingArea", "NSView", "NSVisualEffectView", "NSWindow", "NSWorkspace", "block2", "objc2-core-foundation", "objc2-uniform-type-identifiers"] }
 ocb3 = { version = "0.1.0", default-features = false, features = ["alloc"] }
 palette = { version = "0.7.6", features = ["serializing"] }
 parking_lot = "0.12"
@@ -233,10 +243,11 @@ rand = "0.8"
 rand10 = { package = "rand", version = "0.10" }
 # `system-proxy` lets the application proxy's explicit System mode read OS proxy
 # settings instead of only inheriting environment variables.
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots", "socks", "stream", "system-proxy"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots-no-provider", "socks", "stream", "system-proxy"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 rmcp = { version = "3.1.2", default-features = false, features = ["server", "transport-streamable-http-server"] }
 rmp-serde = "1"
-russh = { version = "=0.65.0", features = ["des"] }
+russh = { version = "=0.66.1", features = ["des", "dsa", "kex-sntrup", "guomi"] }
 scap = { version = "0.0.8-zed", package = "zed-scap", default-features = false }
 schemars = { version = "1.0", features = ["indexmap2"] }
 semver = { version = "1.0", features = ["serde"] }
@@ -244,13 +255,13 @@ serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = { version = "1.0", features = ["preserve_order", "raw_value"] }
 serde_yaml = "0.9"
 sha2 = "0.10"
-signature = "3.0.0-rc.10"
+signature = "3"
 serialport = "4"
 slotmap = "1.0.6"
 smallvec = { version = "1.6", features = ["union", "const_new"] }
 smol = "2.0"
 swash = "0.2.6"
-ssh-encoding = "0.3"
+ssh-encoding = "=0.4.0-rc.2"
 stacksafe = "1.0"
 strum = { version = "0.27.2", features = ["derive"] }
 subtle = "2.5"
@@ -259,8 +270,8 @@ sys-locale = "0.3"
 sysinfo = { version = "0.33", default-features = false, features = ["disk", "system"] }
 thiserror = "2.0"
 libgssapi = "0.11"
-tokio = { version = "1.52", features = ["rt-multi-thread", "sync", "time", "io-util", "net", "fs", "process", "macros"] }
-tokio-util = { version = "0.7", features = ["rt"] }
+tokio = { version = "1.52", features = ["rt-multi-thread", "sync", "time", "io-util", "io-std", "net", "fs", "process", "macros"] }
+tokio-util = { version = "0.7", features = ["rt", "io"] }
 tower-service = "0.3"
 tracing = "0.1"
 tracing-appender = "0.2"
@@ -296,8 +307,10 @@ wasmtime = { version = "48.0.1", default-features = false, features = ["cranelif
 wasmtime-wasi = { version = "48.0.1", default-features = false, features = ["p1"] }
 windows = { version = "0.61", features = [
   "Data_Xml_Dom",
+  "Foundation",
   "Foundation_Numerics",
   "Globalization_DateTimeFormatting",
+  "Security_Credentials_UI",
   "Storage_Search",
   "Storage_Streams",
   "UI_Notifications",
@@ -318,6 +331,9 @@ windows = { version = "0.61", features = [
   "Win32_Graphics_Imaging",
   "Win32_Graphics_Hlsl",
   "Win32_Media",
+  "Win32_Media_MediaFoundation",
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_NetworkManagement_Ndis",
   "Win32_Networking_WinSock",
   "Win32_Security",
   "Win32_Security_Authentication_Identity",
@@ -330,12 +346,15 @@ windows = { version = "0.61", features = [
   "Win32_System_Console",
   "Win32_System_DataExchange",
   "Win32_System_Diagnostics_Debug",
+  "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_IO",
+  "Win32_System_JobObjects",
   "Win32_System_LibraryLoader",
   "Win32_System_Memory",
   "Win32_System_Ole",
   "Win32_System_Performance",
   "Win32_System_Pipes",
+  "Win32_System_Registry",
   "Win32_System_RestartManager",
   "Win32_System_SystemInformation",
   "Win32_System_SystemServices",
@@ -378,16 +397,113 @@ nonminimal_bool = "allow"
 
 [profile.release]
 lto = "thin"
+codegen-units = 1
 strip = true
 # Preserve unwinding so catch_unwind isolation in SSH/BLE/plugin workers and Tokio tasks remains active.
 panic = "unwind"
-opt-level = 3
+# Default non-hot-path UI, business, Wasmtime/Cranelift, and Tree-sitter crates to size optimization
+# (-Os) to curb monomorphization, inlining, and unwind-table bloat across the workspace; pin every
+# latency-, FPS-, and throughput-critical crate explicitly to opt-level = 3 below.
+opt-level = "s"
+
+[profile.release.package]
+# Terminal parsing, grid state, unicode/encoding, triggers, and paint hot paths
+vte = { opt-level = 3 }
+alacritty_terminal = { opt-level = 3 }
+oxideterm-terminal = { opt-level = 3 }
+oxideterm-terminal-emulator = { opt-level = 3 }
+oxideterm-terminal-model = { opt-level = 3 }
+oxideterm-terminal-unicode = { opt-level = 3 }
+oxideterm-terminal-encoding = { opt-level = 3 }
+oxideterm-terminal-graphics = { opt-level = 3 }
+oxideterm-terminal-triggers = { opt-level = 3 }
+oxideterm-gpui-terminal-view = { opt-level = 3 }
+oxideterm-gpui-terminal = { opt-level = 3 }
+regex = { opt-level = 3 }
+regex-automata = { opt-level = 3 }
+memchr = { opt-level = 3 }
+aho-corasick = { opt-level = 3 }
+unicode-width = { opt-level = 3 }
+icy_sixel = { opt-level = 3 }
+
+# GPUI rendering, layout solver, text shaping, and vector rasterization
+gpui-pre = { opt-level = 3 }
+gpui-pre-apple = { opt-level = 3 }
+gpui-pre-macos = { opt-level = 3 }
+gpui-pre-linux = { opt-level = 3 }
+gpui-pre-windows = { opt-level = 3 }
+gpui-pre-wgpu = { opt-level = 3 }
+taffy = { opt-level = 3 }
+swash = { opt-level = 3 }
+rustybuzz = { opt-level = 3 }
+cosmic-text = { opt-level = 3 }
+etagere = { opt-level = 3 }
+pathfinder_geometry = { opt-level = 3 }
+resvg = { opt-level = 3 }
+tiny-skia = { opt-level = 3 }
+
+# Remote desktop frame pipeline, image/video decoding, and audio
+oxideterm-remote-desktop = { opt-level = 3 }
+oxideterm-gpui-remote-desktop = { opt-level = 3 }
+oxideterm-image-decoder = { opt-level = 3 }
+oxideterm-background-media = { opt-level = 3 }
+oxideterm-pcm-audio = { opt-level = 3 }
+fast_image_resize = { opt-level = 3 }
+image = { opt-level = 3 }
+gif = { opt-level = 3 }
+weezl = { opt-level = 3 }
+png = { opt-level = 3 }
+zune-jpeg = { opt-level = 3 }
+image-webp = { opt-level = 3 }
+
+# SSH, Mosh, SFTP, TRZSZ data planes, compression, and cryptography
+russh = { opt-level = 3 }
+russh-sftp = { opt-level = 3 }
+russh-cryptovec = { opt-level = 3 }
+oxideterm-sftp = { opt-level = 3 }
+oxideterm-trzsz = { opt-level = 3 }
+fernomade-crypto = { opt-level = 3 }
+fernomade-state = { opt-level = 3 }
+fernomade-predict = { opt-level = 3 }
+fernomade-wire = { opt-level = 3 }
+flate2 = { opt-level = 3 }
+miniz_oxide = { opt-level = 3 }
+zlib-rs = { opt-level = 3 }
+crc32fast = { opt-level = 3 }
+simd-adler32 = { opt-level = 3 }
+zstd = { opt-level = 3 }
+aes = { opt-level = 3 }
+aes-gcm = { opt-level = 3 }
+chacha20 = { opt-level = 3 }
+chacha20poly1305 = { opt-level = 3 }
+poly1305 = { opt-level = 3 }
+sha1 = { opt-level = 3 }
+sha2 = { opt-level = 3 }
+aws-lc-rs = { opt-level = 3 }
+aws-lc-sys = { opt-level = 3 }
+curve25519-dalek = { opt-level = 3 }
+ed25519-dalek = { opt-level = 3 }
+argon2 = { opt-level = 3 }
+
+# Native code editor buffer and paint hot paths
+oxideterm-editor-core = { opt-level = 3 }
+oxideterm-gpui-editor = { opt-level = 3 }
+
+# Keep the leaf binary crate parallelized so final codegen/ThinLTO does not single-thread CI,
+# while all library/dependency crates keep codegen-units = 1 for smaller and tighter codegen.
+oxideterm-gpui-app = { codegen-units = 16 }
 
 [profile.dev]
 opt-level = 0
 # Omit dev/test DWARF debug info to cut incremental artifact size and SSD write amplification.
 debug = 0
 incremental = true
+
+# Optimize external dependencies for size with fewer codegen units to shrink dev `.rlib` and
+# binary footprints while keeping workspace crates fast at opt-level = 0.
+[profile.dev.package."*"]
+opt-level = "s"
+codegen-units = 16
 
 # The refreshed GPUI traverses larger interaction and layout trees. Keep the default development
 # build debuggable while avoiding multi-hundred-millisecond frames in the native GUI.
@@ -411,6 +527,13 @@ opt-level = 2
 opt-level = 2
 
 [profile.dev.package.oxideterm-image-decoder]
+opt-level = 2
+
+# Remote desktop decodes, normalizes, and uploads multi-megabyte framebuffers continuously in dev builds.
+[profile.dev.package.oxideterm-remote-desktop]
+opt-level = 2
+
+[profile.dev.package.oxideterm-gpui-remote-desktop]
 opt-level = 2
 
 # GIF playback now decodes frames as they are presented, not only during initial loading.

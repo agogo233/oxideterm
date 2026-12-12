@@ -13,7 +13,8 @@ pub(super) enum SshSessionConnection {
 
 pub struct SshSessionConfig {
     connection: Option<SshSessionConnection>,
-    route_lease: Option<oxideterm_ssh::ConnectionConsumerLease>,
+    route_lease: Option<oxideterm_ssh::TerminalRouteAdmission>,
+    pending_route: Option<String>,
     host: String,
     port: u16,
     username: String,
@@ -25,6 +26,7 @@ pub struct SshSessionConfig {
     runtime: Option<Arc<tokio::runtime::Runtime>>,
     defer_pty_until_resize: bool,
     post_connect_command: Option<String>,
+    default_project_directory: Option<String>,
 }
 
 const POST_CONNECT_COMMAND_MAX_BYTES: usize = 8192;
@@ -76,12 +78,14 @@ impl SshSessionConfig {
             registry: None,
             consumer: None,
             route_lease: None,
+            pending_route: None,
             prompt_handler: None,
             managed_key_resolver: None,
             trzsz_policy: None,
             runtime: None,
             defer_pty_until_resize: false,
             post_connect_command: None,
+            default_project_directory: None,
         }
     }
 
@@ -105,12 +109,14 @@ impl SshSessionConfig {
             registry: None,
             consumer: None,
             route_lease: None,
+            pending_route: None,
             prompt_handler: None,
             managed_key_resolver: None,
             trzsz_policy: None,
             runtime: None,
             defer_pty_until_resize: false,
             post_connect_command: None,
+            default_project_directory: None,
         }
     }
 
@@ -126,9 +132,13 @@ impl SshSessionConfig {
         &self.username
     }
 
-    pub fn with_route_lease(mut self, lease: oxideterm_ssh::ConnectionConsumerLease) -> Self {
-        // The pane needs its logical route during deferred startup and dedicated channel use.
-        self.route_lease = Some(lease);
+    pub fn with_terminal_route(
+        mut self,
+        connection_id: String,
+        admission: Option<oxideterm_ssh::TerminalRouteAdmission>,
+    ) -> Self {
+        self.pending_route = Some(connection_id);
+        self.route_lease = admission;
         self
     }
 
@@ -190,6 +200,11 @@ impl SshSessionConfig {
         self
     }
 
+    pub fn with_default_project_directory(mut self, directory: Option<String>) -> Self {
+        self.default_project_directory = directory;
+        self
+    }
+
     pub fn defer_pty_until_resize(&self) -> bool {
         self.defer_pty_until_resize
     }
@@ -203,13 +218,17 @@ impl SshSessionConfig {
     }
 
     pub fn post_connect_input(&self) -> Result<Option<Vec<u8>>, String> {
-        normalize_post_connect_command(self.post_connect_command.as_deref())
+        terminal_startup_input(
+            self.default_project_directory.as_deref(),
+            self.post_connect_command.as_deref(),
+        )
     }
 }
 
 impl From<oxideterm_ssh::SshConfig> for SshSessionConfig {
     fn from(mut config: oxideterm_ssh::SshConfig) -> Self {
         let post_connect_command = config.post_connect_command.take();
+        let default_project_directory = config.default_project_directory.take();
         Self {
             host: config.host.clone(),
             port: config.port,
@@ -218,42 +237,62 @@ impl From<oxideterm_ssh::SshConfig> for SshSessionConfig {
             registry: None,
             consumer: None,
             route_lease: None,
+            pending_route: None,
             prompt_handler: None,
             managed_key_resolver: None,
             trzsz_policy: None,
             runtime: None,
             defer_pty_until_resize: false,
             post_connect_command,
+            default_project_directory,
         }
     }
 }
 
-fn normalize_post_connect_command(command: Option<&str>) -> Result<Option<Vec<u8>>, String> {
-    let Some(command) = command.map(str::trim).filter(|value| !value.is_empty()) else {
+fn terminal_startup_input(
+    directory: Option<&str>,
+    command: Option<&str>,
+) -> Result<Option<Vec<u8>>, String> {
+    let cd = directory.and_then(oxideterm_environment::current_directory_cd_command);
+    let command = command.unwrap_or_default().trim();
+    if cd.is_none() && command.is_empty() {
         return Ok(None);
-    };
-
-    // Tauri sends each logical line as an Enter key. Normalize all newline
-    // variants to carriage returns before the SSH PTY receives the payload.
-    let mut normalized = command.replace("\r\n", "\n").replace('\r', "\n");
-    normalized = normalized.replace('\n', "\r");
-    if !normalized.ends_with('\r') {
-        normalized.push('\r');
     }
 
-    let bytes = normalized.into_bytes();
+    // Enter the directory in the login shell, before a command can attach to an existing tmux session.
+    let prefix = cd
+        .as_deref()
+        .into_iter()
+        .flat_map(|cd| cd.bytes().chain(std::iter::once(b'\r')));
+    let capacity = cd.as_ref().map_or(0, |cd| cd.len() + 1) + command.len();
+    let mut bytes = zeroize::Zeroizing::new(Vec::with_capacity(
+        capacity.min(POST_CONNECT_COMMAND_MAX_BYTES) + 1,
+    ));
+    let mut input = prefix.chain(command.bytes()).peekable();
+    while let Some(byte) = input.next() {
+        if byte == b'\r' {
+            input.next_if_eq(&b'\n');
+        }
+        bytes.push(if byte == b'\n' { b'\r' } else { byte });
+        if bytes.len() > POST_CONNECT_COMMAND_MAX_BYTES {
+            break;
+        }
+    }
+    if !bytes.ends_with(b"\r") {
+        bytes.push(b'\r');
+    }
     if bytes.len() > POST_CONNECT_COMMAND_MAX_BYTES {
         return Err(format!(
             "Post-connect command is too long (max {} bytes)",
             POST_CONNECT_COMMAND_MAX_BYTES
         ));
     }
-    Ok(Some(bytes))
+    Ok(Some(std::mem::take(&mut *bytes)))
 }
 
 #[cfg(test)]
 mod ssh_config_tests {
-    use super::{SshSessionConfig, normalize_post_connect_command};
+    use super::{SshSessionConfig, terminal_startup_input};
     use oxideterm_ssh::{SshConfig, X11ForwardPolicy};
 
     #[test]
@@ -264,7 +303,33 @@ mod ssh_config_tests {
             (Some("   "), None),
             (None, None),
         ] {
-            assert_eq!(normalize_post_connect_command(input).unwrap(), expected);
+            assert_eq!(terminal_startup_input(None, input).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn project_directory_precedes_tmux_attach_and_rejects_control_characters() {
+        let command = Some("tmux attach -t dev");
+        for (directory, command, expected) in [
+            (
+                "/srv/work tree",
+                command,
+                &b"cd '/srv/work tree'\rtmux attach -t dev\r"[..],
+            ),
+            ("~", None, b"cd ~\r"),
+            ("/srv/dir\nwhoami", command, b"tmux attach -t dev\r"),
+            ("/srv/dir\r", command, b"tmux attach -t dev\r"),
+            ("/srv/dir\0", command, b"tmux attach -t dev\r"),
+        ] {
+            let session = SshSessionConfig::from(SshConfig {
+                default_project_directory: Some(directory.into()),
+                post_connect_command: command.map(str::to_owned),
+                ..SshConfig::default()
+            });
+            assert_eq!(
+                session.post_connect_input().unwrap().as_deref(),
+                Some(expected)
+            );
         }
     }
 

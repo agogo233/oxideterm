@@ -6,8 +6,22 @@ use oxideterm_gpui_settings_view::local_terminal::{
 };
 
 #[derive(Clone)]
+pub(super) struct DiscoveryTerminalDisplay {
+    pub source_id: String,
+    pub source_name: String,
+    pub target_label: String,
+}
+
+impl DiscoveryTerminalDisplay {
+    pub(super) fn group_id(source: &str) -> NodeId {
+        NodeId::new(format!("discovery-terminals-{source}"))
+    }
+}
+
+#[derive(Clone)]
 pub(super) struct LocalTerminalInstance {
     pub(super) profile_id: Option<String>,
+    pub(super) discovery: Option<DiscoveryTerminalDisplay>,
     pub(super) title: String,
     pub(super) shell: Option<oxideterm_terminal::ShellInfo>,
     pub(super) cwd: Option<std::path::PathBuf>,
@@ -20,6 +34,7 @@ impl LocalTerminalInstance {
         // Retain launch identity for splits, never a copy of environment secrets.
         Self {
             profile_id: None,
+            discovery: None,
             title,
             shell: config.shell.clone(),
             cwd: config.cwd.clone(),
@@ -80,6 +95,17 @@ impl WorkspaceApp {
                 .current_directory_awareness,
             oh_my_posh_enabled: settings.oh_my_posh_enabled,
             oh_my_posh_theme: settings.oh_my_posh_theme.clone(),
+            unicode_width_policy: match self.settings_store.settings().terminal.unicode.width_mode {
+                oxideterm_settings::TerminalUnicodeWidthMode::Auto => {
+                    oxideterm_terminal::UnicodeWidthPolicy::Auto
+                }
+                oxideterm_settings::TerminalUnicodeWidthMode::Codepoint => {
+                    oxideterm_terminal::UnicodeWidthPolicy::Codepoint
+                }
+                oxideterm_settings::TerminalUnicodeWidthMode::Grapheme => {
+                    oxideterm_terminal::UnicodeWidthPolicy::Grapheme
+                }
+            },
         }
     }
 
@@ -200,6 +226,7 @@ impl WorkspaceApp {
                 let shell_id = config.shell.as_ref().map(|shell| shell.id.clone());
                 let (session_id, _) =
                     self.create_local_terminal_tab_with_owned_session(config, title, window, cx)?;
+                self.mark_manual_terminal_created(session_id, cx);
                 if let Some(id) = profile_id.as_deref() {
                     self.expanded_ssh_nodes.insert(local_profile_node_id(id));
                 }
@@ -396,6 +423,7 @@ impl WorkspaceApp {
             });
         match result {
             Ok((session_id, _)) => {
+                self.mark_manual_terminal_created(session_id, cx);
                 self.bind_local_profile(session_id, Some(profile.id.clone()), cx);
                 self.show_local_profile_session(&profile.id, cx);
                 self.expanded_ssh_nodes

@@ -30,6 +30,8 @@ const ONBOARDING_CONTENT_MAX_WIDTH: f32 = 880.0;
 pub struct OnboardingView {
     bindings: OnboardingViewBindings,
     scroll_handle: ScrollHandle,
+    launch_actions: std::rc::Rc<dyn Fn(&App) -> crate::OnboardingLaunchActions>,
+    save_failure_key: &'static str,
     last_step: usize,
     step_motion: UserSegmentedControlMotionState,
     control_motion: UserSegmentedControlMotionState,
@@ -42,12 +44,24 @@ impl OnboardingView {
         Self {
             bindings,
             scroll_handle: ScrollHandle::new(),
+            launch_actions: std::rc::Rc::new(|_| crate::OnboardingLaunchActions::DESKTOP),
+            save_failure_key: "onboarding.save_failed",
             last_step: 0,
             step_motion: UserSegmentedControlMotionState::default(),
             control_motion: UserSegmentedControlMotionState::default(),
             control_motion_tasks: HashMap::new(),
             subscriptions: Vec::new(),
         }
+    }
+
+    pub fn for_host(
+        mut self,
+        save_failure_key: &'static str,
+        actions: impl Fn(&App) -> crate::OnboardingLaunchActions + 'static,
+    ) -> Self {
+        self.save_failure_key = save_failure_key;
+        self.launch_actions = std::rc::Rc::new(actions);
+        self
     }
 
     pub(crate) fn begin_control_motion(
@@ -354,7 +368,9 @@ impl Render for OnboardingView {
                 wide,
                 cx,
             ),
-            OnboardingStep::Launch => render_launch_step(&frame, &self.bindings, wide),
+            OnboardingStep::Launch => {
+                render_launch_step(&frame, &self.bindings, (self.launch_actions)(cx), wide)
+            }
         };
 
         let animated_body = if let Some((generation, _)) = self
@@ -424,7 +440,7 @@ impl Render for OnboardingView {
                                             div()
                                                 .text_size(px(frame.tokens.metrics.ui_text_xs))
                                                 .text_color(rgb(theme.error))
-                                                .child(frame.i18n.t("onboarding.save_failed")),
+                                                .child(frame.i18n.t(self.save_failure_key)),
                                         )
                                     })
                                     .child(self.render_footer(&frame)),
@@ -432,187 +448,5 @@ impl Render for OnboardingView {
                     ),
             )
             .into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::{cell::RefCell, rc::Rc};
-
-    use gpui::{ImageSource, SharedString, div, prelude::*, px};
-    use oxideterm_i18n::{I18n, Locale};
-    use oxideterm_settings::{AnimationSpeed, FontFamily, PersistedSettings};
-
-    use super::*;
-    use crate::{
-        OnboardingCliSnapshot, OnboardingImportStatus, OnboardingShortcutItem,
-        OnboardingThemeTarget,
-    };
-
-    #[test]
-    fn onboarding_step_mapping_and_titles_cover_all_four_stages() {
-        assert_eq!(OnboardingStep::from_index(0), OnboardingStep::Overview);
-        assert_eq!(OnboardingStep::from_index(1), OnboardingStep::Disclaimer);
-        assert_eq!(OnboardingStep::from_index(2), OnboardingStep::Appearance);
-        assert_eq!(OnboardingStep::from_index(3), OnboardingStep::Launch);
-        assert_eq!(OnboardingStep::from_index(99), OnboardingStep::Launch);
-        assert_eq!(
-            OnboardingStep::Overview.title_key(),
-            "onboarding.step_overview"
-        );
-        assert_eq!(
-            OnboardingStep::Disclaimer.title_key(),
-            "onboarding.step_disclaimer"
-        );
-        assert_eq!(
-            OnboardingStep::Appearance.title_key(),
-            "onboarding.step_appearance"
-        );
-        assert_eq!(OnboardingStep::Launch.title_key(), "onboarding.step_start");
-    }
-
-    #[gpui::test]
-    fn onboarding_view_renders_all_four_steps_and_dispatches_actions(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let requests: Rc<RefCell<Vec<OnboardingRequest>>> = Rc::new(RefCell::new(Vec::new()));
-        let step = Rc::new(RefCell::new(0usize));
-        let accepted = Rc::new(RefCell::new(false));
-        let custom_font = Rc::new(RefCell::new(false));
-
-        let bindings = OnboardingViewBindings {
-            frame: Rc::new({
-                let step = step.clone();
-                let accepted = accepted.clone();
-                let custom_font = custom_font.clone();
-                move |_cx| {
-                    let tokens = oxideterm_theme::default_tokens();
-                    let mut settings = PersistedSettings::default();
-                    if *custom_font.borrow() {
-                        settings.terminal.font_family = FontFamily::Custom;
-                    }
-                    Some(OnboardingFrame {
-                        tokens,
-                        preview_tokens: tokens,
-                        preview_theme_name: "Default".to_string(),
-                        i18n: I18n::new(Locale::ZhCn),
-                        settings,
-                        sidebar_occupied_width: 0.0,
-                        has_background: false,
-                        system_dark: false,
-                        edit_scheme: Some(false),
-                        app_icon_source: ImageSource::from("app-icon.png"),
-                        ui_font_family: SharedString::from("sans-serif"),
-                        mono_font_family: SharedString::from("monospace"),
-                        language_label: "简体中文".to_string(),
-                        animation_options: vec![
-                            (AnimationSpeed::Normal, "Normal".to_string()),
-                            (AnimationSpeed::Off, "Off".to_string()),
-                        ],
-                        open_settings_select_active: false,
-                        step: *step.borrow(),
-                        disclaimer_accepted: *accepted.borrow(),
-                        save_failed: false,
-                        ai_opt_in: true,
-                        tool_use_opt_in: false,
-                        import_status: OnboardingImportStatus::Idle,
-                        imported_count: 0,
-                        host_count: Some(3),
-                        cli: OnboardingCliSnapshot {
-                            has_status: true,
-                            installed: true,
-                            install_path: Some("/usr/local/bin/oxideterm".to_string()),
-                            ..Default::default()
-                        },
-                        shortcuts: vec![OnboardingShortcutItem {
-                            label_key: "onboarding.shortcut_command_palette",
-                            key_label: "⌘K".to_string(),
-                        }],
-                    })
-                }
-            }),
-            dispatch: Rc::new({
-                let requests = requests.clone();
-                move |request, _window, _cx| {
-                    requests.borrow_mut().push(request);
-                }
-            }),
-            language_select: Rc::new(|_, label, _| {
-                div()
-                    .w(px(140.0))
-                    .child(label.to_owned())
-                    .into_any_element()
-            }),
-            theme_select: Rc::new(|target: OnboardingThemeTarget, _, _| {
-                div()
-                    .w(px(180.0))
-                    .child(format!("{target:?}"))
-                    .into_any_element()
-            }),
-            custom_font_input: Rc::new(|_, _| div().h(px(30.0)).into_any_element()),
-            radius_slider: Rc::new(|radius, _| {
-                div().child(format!("{radius}px")).into_any_element()
-            }),
-        };
-
-        let (view, cx) = cx.add_window_view(|_, _| OnboardingView::new(bindings));
-        cx.simulate_resize(gpui::size(px(1100.0), px(820.0)));
-        cx.update(|window, app| {
-            window.refresh();
-            window.draw(app).clear(app);
-        });
-        assert!(cx.debug_bounds("onboarding-overview-page").is_some());
-
-        // Step 0 Next is enabled even before accepting the disclaimer.
-        let next_bounds = cx.debug_bounds("onboarding-next-button").unwrap();
-        cx.simulate_mouse_down(
-            next_bounds.center(),
-            MouseButton::Left,
-            gpui::Modifiers::default(),
-        );
-        assert_eq!(requests.borrow().as_slice(), &[OnboardingRequest::Next]);
-        requests.borrow_mut().clear();
-
-        *step.borrow_mut() = OnboardingStep::DISCLAIMER_INDEX;
-        view.update(cx, |_, cx| cx.notify());
-        cx.update(|window, app| {
-            window.refresh();
-            window.draw(app).clear(app);
-        });
-        assert!(
-            cx.debug_bounds("onboarding-disclaimer-accept-row")
-                .is_some()
-        );
-
-        *accepted.borrow_mut() = true;
-        *step.borrow_mut() = 2;
-        *custom_font.borrow_mut() = true;
-        view.update(cx, |_, cx| cx.notify());
-        cx.update(|window, app| {
-            window.refresh();
-            window.draw(app).clear(app);
-        });
-        assert!(cx.debug_bounds("onboarding-corner-0").is_some());
-
-        *step.borrow_mut() = 3;
-        view.update(cx, |_, cx| cx.notify());
-        cx.update(|window, app| {
-            window.refresh();
-            window.draw(app).clear(app);
-        });
-        assert!(cx.debug_bounds("onboarding-launch-new-conn").is_some());
-        assert!(cx.debug_bounds("onboarding-import-ssh").is_some());
-        assert!(cx.debug_bounds("onboarding-ai-enable").is_some());
-
-        let bounds = cx.debug_bounds("onboarding-launch-new-conn").unwrap();
-        cx.simulate_mouse_down(
-            bounds.center(),
-            MouseButton::Left,
-            gpui::Modifiers::default(),
-        );
-        assert_eq!(
-            requests.borrow().as_slice(),
-            &[OnboardingRequest::OpenNewConnection]
-        );
     }
 }

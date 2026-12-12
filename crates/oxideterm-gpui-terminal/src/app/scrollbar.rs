@@ -1,6 +1,119 @@
-use gpui::{Pixels, px};
+use std::time::Instant;
+
+use gpui::{Pixels, SpringState, px};
+use oxideterm_gpui_ui::motion::{MotionDuration, MotionPhase, phase_spring_config};
+use oxideterm_theme::ThemeTokens;
 
 use crate::terminal_ui::*;
+
+#[derive(Clone, Copy, Debug, Default)]
+struct ScrollbarChannel {
+    value: f32,
+    velocity: f32,
+    target: f32,
+    updated_at: Option<Instant>,
+}
+
+impl ScrollbarChannel {
+    fn sample(
+        &mut self,
+        target: f32,
+        tokens: &ThemeTokens,
+        tier: MotionDuration,
+        now: Instant,
+        animated: bool,
+    ) -> (f32, bool) {
+        if !animated {
+            self.value = target;
+            self.velocity = 0.0;
+            self.target = target;
+            self.updated_at = None;
+            return (target, false);
+        }
+        let phase = if target >= self.value {
+            MotionPhase::Enter
+        } else {
+            MotionPhase::Exit
+        };
+        let config = phase_spring_config(tokens, tier, phase);
+        if let Some(previous) = self.updated_at {
+            let dt = now
+                .saturating_duration_since(previous)
+                .as_secs_f32()
+                .min(0.05);
+            let next = config.step(
+                SpringState {
+                    position: self.value,
+                    velocity: self.velocity,
+                },
+                target,
+                dt,
+            );
+            self.value = next.position.clamp(0.0, 1.0);
+            self.velocity = next.velocity;
+        }
+        if (self.target - target).abs() > f32::EPSILON {
+            self.target = target;
+            self.updated_at = Some(now);
+        }
+        let running = !config.is_settled(
+            SpringState {
+                position: self.value,
+                velocity: self.velocity,
+            },
+            target,
+            0.005,
+        );
+        if running {
+            self.updated_at = Some(now);
+        } else {
+            self.value = target;
+            self.velocity = 0.0;
+            self.updated_at = None;
+        }
+        (self.value, running)
+    }
+}
+
+/// Coordinates continuous fade and hover-emphasis springs for a terminal pane's
+/// transient scrollbar overlay without altering visibility state contracts.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct ScrollbarMotionState {
+    visibility: ScrollbarChannel,
+    emphasis: ScrollbarChannel,
+}
+
+impl ScrollbarMotionState {
+    pub(super) fn advance(
+        &mut self,
+        visible: bool,
+        active: bool,
+        tokens: &ThemeTokens,
+        now: Instant,
+        animated: bool,
+    ) -> (f32, f32, bool) {
+        let visibility_tier = if visible {
+            MotionDuration::Micro
+        } else {
+            MotionDuration::Control
+        };
+        let (opacity, opacity_running) = self.visibility.sample(
+            if visible { 1.0 } else { 0.0 },
+            tokens,
+            visibility_tier,
+            now,
+            animated,
+        );
+        let (emphasis, emphasis_running) = self.emphasis.sample(
+            if active { 1.0 } else { 0.0 },
+            tokens,
+            MotionDuration::Micro,
+            now,
+            animated,
+        );
+        (opacity, emphasis, opacity_running || emphasis_running)
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ScrollbarDrag {

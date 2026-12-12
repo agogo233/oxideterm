@@ -20,12 +20,21 @@ pub(crate) const HOST_PROCESS_USER_COLUMN_WIDTH: f32 = 64.0;
 pub(crate) const HOST_PROCESS_PID_COLUMN_WIDTH: f32 = 54.0;
 pub(crate) const HOST_PROCESS_CPU_COLUMN_WIDTH: f32 = 44.0;
 pub(crate) const HOST_PROCESS_MEMORY_COLUMN_WIDTH: f32 = 64.0;
+const HOST_DEFAULT_UI_TEXT_SM: f32 = 14.0;
+
+/// Scale factor relative to the default 14px UI body text size so fixed row
+/// heights in host-tool tables expand alongside Settings -> Appearance -> UI Font Size.
+#[inline]
+pub(crate) fn host_ui_font_scale(tokens: &ThemeTokens) -> f32 {
+    (tokens.metrics.ui_text_sm / HOST_DEFAULT_UI_TEXT_SM).max(0.75)
+}
+
+#[inline]
+pub(crate) fn host_scaled_px(tokens: &ThemeTokens, base: f32) -> f32 {
+    (base * host_ui_font_scale(tokens) * 2.0).round() / 2.0
+}
+
 pub(crate) const HOST_PROCESS_SEPARATE_USER_COLUMN_MIN_WIDTH: f32 = 620.0;
-pub(crate) const HOST_PROCESS_TABLE_HEADER_TEXT_SIZE: f32 = 10.0;
-pub(crate) const HOST_PROCESS_TABLE_COMMAND_TEXT_SIZE: f32 = 12.0;
-pub(crate) const HOST_PROCESS_TABLE_META_TEXT_SIZE: f32 = 10.0;
-pub(crate) const HOST_PROCESS_TABLE_VALUE_TEXT_SIZE: f32 = 11.0;
-pub(crate) const HOST_PROCESS_DETAIL_TEXT_SIZE: f32 = 11.0;
 pub(crate) const HOST_PROCESS_ACTION_TIMEOUT: Duration = Duration::from_secs(8);
 pub(crate) const HOST_PROCESS_ACTION_MAX_OUTPUT_SIZE: usize = 4096;
 pub(crate) const HOST_DOCKER_LIST_ESTIMATED_ROW_HEIGHT: f32 = 64.0;
@@ -92,6 +101,9 @@ pub const HOST_REDIS_VALUE_TEXT_SIZE: f32 = 11.0;
 pub const HOST_REDIS_VALUE_ROW_GAP: f32 = 8.0;
 /// Trailing slack on a scroll band so the last glyph clears the scrollbar.
 pub const HOST_REDIS_VALUE_SCROLL_SLACK: f32 = 16.0;
+// Workspace IME hit-testing uses the same line box and inset as the editor.
+pub const HOST_REDIS_VALUE_EDITOR_LINE_HEIGHT: f32 = 18.0;
+pub const HOST_REDIS_VALUE_EDITOR_VERTICAL_PADDING: f32 = 8.0;
 /// Window width the value dialog keeps free so its borders stay on screen.
 pub const HOST_REDIS_VALUE_DIALOG_VIEWPORT_MARGIN: f32 = 48.0;
 /// Header, footer and window margins around the value dialog body; the body
@@ -251,7 +263,10 @@ pub struct TopologyDragState {
 
 #[derive(Clone)]
 pub struct TopologyNodeMenuState {
+    // Menu coordinates are local to the canvas that received the pointer.
+    pub(crate) canvas_mount: Option<(gpui::EntityId, gpui::WindowId)>,
     pub node_id: Option<NodeId>,
+    pub non_ssh_id: Option<String>,
     pub name: String,
     pub host: String,
     pub view_status: TopologyViewStatus,
@@ -1776,7 +1791,7 @@ impl HostToolsVisibility {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct HostToolsMessages {
     pub service_connection_missing: String,
     pub service_action_failed: String,
@@ -1808,41 +1823,6 @@ pub struct HostToolsMessages {
     pub container_capture_failed: String,
     pub container_terminal_opened: String,
     pub container_terminal_missing: String,
-}
-
-impl Default for HostToolsMessages {
-    fn default() -> Self {
-        Self {
-            service_connection_missing: String::new(),
-            service_action_failed: String::new(),
-            log_unknown_error: String::new(),
-            port_unknown_error: String::new(),
-            filesystem_unknown_error: String::new(),
-            package_unknown_error: String::new(),
-            schedule_unknown_error: String::new(),
-            tmux_unknown_error: String::new(),
-            tmux_unavailable: String::new(),
-            local_connection_label: String::new(),
-            redis_connection_missing: String::new(),
-            redis_probe_failed: String::new(),
-            redis_key_action_failed: String::new(),
-            redis_rename_invalid: String::new(),
-            redis_auth_required: String::new(),
-            redis_key_missing: String::new(),
-            redis_value_set_invalid_json: String::new(),
-            redis_value_edit_unsupported: String::new(),
-            redis_value_edit_conflict: String::new(),
-            redis_create_key_exists: String::new(),
-            redis_create_key_invalid_name: String::new(),
-            redis_create_key_invalid_ttl: String::new(),
-            redis_create_key_empty_entries: String::new(),
-            redis_create_key_invalid_field: String::new(),
-            redis_create_key_invalid_score: String::new(),
-            container_capture_failed: String::new(),
-            container_terminal_opened: String::new(),
-            container_terminal_missing: String::new(),
-        }
-    }
 }
 
 impl HostToolsMessages {
@@ -2273,13 +2253,11 @@ impl HostToolsUiState {
     }
 
     pub fn host_redis_ttl_value_mut(&mut self) -> Option<&mut String> {
-        self.host_redis_ttl_value.as_mut().map(|value| &mut **value)
+        self.host_redis_ttl_value.as_deref_mut()
     }
 
     pub fn host_redis_rename_value_mut(&mut self) -> Option<&mut String> {
-        self.host_redis_rename_value
-            .as_mut()
-            .map(|value| &mut **value)
+        self.host_redis_rename_value.as_deref_mut()
     }
 
     pub fn input_value_mut(&mut self, input: HostToolsTextInput) -> Option<&mut String> {

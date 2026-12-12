@@ -7,8 +7,8 @@ pub use knowledge::KnowledgeSelectInputs;
 
 use gpui::{AnyElement, App, Entity, MouseDownEvent, Window, prelude::*};
 use oxideterm_connections::{
-    ConnectionImportDuplicateStrategy, PrivilegePromptType, PrivilegeResponseMode,
-    totp::TotpCredential,
+    AuthType, ConnectionImportDuplicateStrategy, ConnectionStore, PrivilegePromptType,
+    PrivilegeResponseMode,
 };
 use oxideterm_gpui_platform::vibrancy::available_modes;
 use oxideterm_gpui_ui::{
@@ -66,7 +66,7 @@ pub struct SettingsSelectMenu<'a> {
     pub settings_workspace: &'a Entity<SettingsWorkspaceEntity>,
     pub external: ExternalSelectInputs<'a>,
     pub knowledge: KnowledgeSelectInputs<'a>,
-    pub totp_credentials: &'a [TotpCredential],
+    pub store: &'a ConnectionStore,
     pub shells: Vec<LocalShellOption>,
     pub trigger_commands: Vec<(String, String)>,
     pub first_command: String,
@@ -115,6 +115,60 @@ impl SettingsSelectMenu<'_> {
                 | SettingsSelect::KnowledgeCollectionScope
                 | SettingsSelect::KnowledgeDocumentFormat,
             ) => self.knowledge_popup(open_select, width),
+            (SettingsTab::Discovery, SettingsSelect::DiscoveryProvider) => {
+                let mut popup = select_overlay_popup(self.tokens, width);
+                for provider in &self.settings_workspace.read(cx).discovery.providers {
+                    let source = provider.new_source();
+                    popup = popup.child(select_option_action(
+                        select_option(self.tokens, source.name.clone(), false),
+                        false,
+                        false,
+                        self.action(move |actions, _, window, cx| {
+                            actions.send(
+                                SelectMenuRequest::AddDiscoverySource(Box::new(source.clone())),
+                                window,
+                                cx,
+                            );
+                            cx.stop_propagation();
+                        }),
+                    ));
+                }
+                Some(popup)
+            }
+            (SettingsTab::Discovery, SettingsSelect::DiscoveryChoice(field_index)) => {
+                let editor = self.settings_workspace.read(cx).discovery.editor.as_ref()?;
+                let field = editor.fields.get(field_index)?;
+                let editor_id = editor.source.id.clone();
+                let mut popup = select_overlay_popup(self.tokens, width);
+                for (index, (label, value)) in field.options.iter().enumerate() {
+                    let editor_id = editor_id.clone();
+                    popup = popup.child(select_option_action(
+                        select_option(
+                            self.tokens,
+                            label.clone(),
+                            crate::connections_page::SourceEditor::json_option_matches(
+                                value,
+                                &field.value,
+                            ),
+                        ),
+                        false,
+                        false,
+                        self.action(move |this, _, window, cx| {
+                            this.send(SelectMenuRequest::Close, window, cx);
+                            this.settings_workspace.update(cx, |state, cx| {
+                                if let Some(editor) = state.discovery.editor.as_mut()
+                                    && editor.source.id == editor_id
+                                {
+                                    editor.select_choice(field_index, index);
+                                    cx.notify();
+                                }
+                            });
+                            cx.stop_propagation();
+                        }),
+                    ));
+                }
+                Some(popup)
+            }
             (SettingsTab::Privilege, SettingsSelect::LocalPrivilegePromptType) => {
                 let mut popup = select_overlay_popup(&self.tokens, width);
                 let current = self.settings_workspace.read(cx).privilege_prompt_type();
@@ -139,6 +193,74 @@ impl SettingsSelectMenu<'_> {
                             cx.stop_propagation();
                         }),
                     ));
+                }
+                Some(popup)
+            }
+            (
+                SettingsTab::Privilege,
+                SettingsSelect::LoginKeySource | SettingsSelect::LoginManagedKey,
+            ) => {
+                let draft = self.settings_workspace.read(cx).ssh_login_draft.as_ref()?;
+                let mut popup = select_overlay_popup(self.tokens, width);
+                if open_select == SettingsSelect::LoginKeySource {
+                    for &(kind, default_key, label) in crate::credentials_page::LOGIN_KEY_SOURCES {
+                        popup = popup.child(select_option_action(
+                            select_option(
+                                self.tokens,
+                                self.i18n.t(label),
+                                draft.kind == kind && draft.default_key == default_key,
+                            ),
+                            false,
+                            false,
+                            self.action(move |actions, _, window, cx| {
+                                actions.send(SelectMenuRequest::Close, window, cx);
+                                actions.settings_workspace.update(cx, |state, cx| {
+                                    if let Some(draft) = &mut state.ssh_login_draft
+                                        && matches!(
+                                            draft.kind,
+                                            AuthType::Key
+                                                | AuthType::ManagedKey
+                                                | AuthType::Certificate
+                                        )
+                                    {
+                                        draft.kind(kind);
+                                        if draft.default_key != default_key {
+                                            draft.key_picker = None;
+                                            draft.clear_key_secret();
+                                            draft.forget = false;
+                                            draft.default_key = default_key;
+                                        }
+                                        state.blur_settings_entity_input(cx);
+                                        cx.notify();
+                                    }
+                                });
+                                cx.stop_propagation();
+                            }),
+                        ));
+                    }
+                } else if draft.kind == AuthType::ManagedKey {
+                    for key in self.store.managed_ssh_keys() {
+                        popup = popup.child(select_option_action(
+                            select_option(self.tokens, key.name, key.id == draft.managed),
+                            false,
+                            false,
+                            self.action(move |actions, _, window, cx| {
+                                actions.send(SelectMenuRequest::Close, window, cx);
+                                actions.settings_workspace.update(cx, |state, cx| {
+                                    if let Some(draft) = &mut state.ssh_login_draft
+                                        && draft.kind == AuthType::ManagedKey
+                                        && draft.managed != key.id
+                                    {
+                                        draft.clear_key_secret();
+                                        draft.managed.clone_from(&key.id);
+                                        state.blur_settings_entity_input(cx);
+                                        cx.notify();
+                                    }
+                                });
+                                cx.stop_propagation();
+                            }),
+                        ));
+                    }
                 }
                 Some(popup)
             }
@@ -193,7 +315,7 @@ impl SettingsSelectMenu<'_> {
                         cx.stop_propagation();
                     }),
                 ));
-                for credential in self.totp_credentials {
+                for credential in self.store.totp_credentials() {
                     let credential_id = credential.id.clone();
                     let label = if credential.enabled {
                         credential.name.clone()
@@ -508,7 +630,7 @@ impl SettingsSelectMenu<'_> {
                                 let id = id.clone();
                                 this.send(
                                     SelectMenuRequest::Edit(Box::new(move |settings| {
-                                        settings.terminal.semantic_custom_scheme = Some(id.clone());
+                                        settings.terminal.semantic_custom_scheme = Some(id);
                                     })),
                                     _window,
                                     cx,
@@ -560,8 +682,7 @@ impl SettingsSelectMenu<'_> {
                                 let id = id.clone();
                                 this.send(
                                     SelectMenuRequest::Edit(Box::new(move |settings| {
-                                        settings.terminal.default_highlight_rule_set =
-                                            Some(id.clone());
+                                        settings.terminal.default_highlight_rule_set = Some(id);
                                     })),
                                     _window,
                                     cx,
@@ -760,8 +881,7 @@ impl SettingsSelectMenu<'_> {
                             let shell_id = shell_id.clone();
                             this.send(
                                 SelectMenuRequest::Edit(Box::new(move |settings| {
-                                    settings.local_terminal.default_shell_id =
-                                        Some(shell_id.clone())
+                                    settings.local_terminal.default_shell_id = Some(shell_id)
                                 })),
                                 _window,
                                 cx,
@@ -837,7 +957,7 @@ impl SettingsSelectMenu<'_> {
                                         settings
                                             .local_terminal
                                             .semantic_scheme_by_shell
-                                            .insert(shell_id.clone(), scheme_id.clone());
+                                            .insert(shell_id.clone(), scheme_id);
                                     })),
                                     _window,
                                     cx,
@@ -876,7 +996,7 @@ impl SettingsSelectMenu<'_> {
                                             settings
                                                 .local_terminal
                                                 .semantic_scheme_by_shell
-                                                .insert(shell_id.clone(), scheme_id.clone());
+                                                .insert(shell_id.clone(), scheme_id);
                                         })),
                                         _window,
                                         cx,

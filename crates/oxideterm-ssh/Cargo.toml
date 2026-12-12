@@ -5,8 +5,7 @@ workspace = true
 name = "oxideterm-ssh"
 edition.workspace = true
 license.workspace = true
-version.workspace = true
-
+version = "0.1.0"
 [dependencies]
 oxideterm-audit = { path = "../oxideterm-audit" }
 oxideterm-local-command = { path = "../oxideterm-local-command" }
@@ -18,6 +17,7 @@ dirs.workspace = true
 oxideterm-backend-classification = { path = "../oxideterm-backend-classification" }
 oxideterm-connection-monitor = { path = "../oxideterm-connection-monitor" }
 oxideterm-connections = { path = "../oxideterm-connections" }
+oxideterm-discovery = { path = "../oxideterm-discovery" }
 oxideterm-portable-runtime = { path = "../oxideterm-portable-runtime" }
 oxideterm-sftp = { path = "../oxideterm-sftp" }
 oxideterm-security-key = { path = "../oxideterm-security-key" }
@@ -34,6 +34,7 @@ ssh-encoding.workspace = true
 tempfile = "3.23"
 thiserror.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 zeroize.workspace = true

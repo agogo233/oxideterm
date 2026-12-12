@@ -211,6 +211,7 @@ impl PublicMcpHost {
                         QuickCommandConfirmationPolicy::Always
                     }
                 }),
+                send_enter: None,
             },
             new_revision,
         );
@@ -352,7 +353,7 @@ impl PublicMcpHost {
             label: saved_connection
                 .map(|connection| connection.name.clone())
                 .unwrap_or_else(|| metadata.host.clone()),
-            protocol: QuickCommandTargetProtocol::Ssh,
+            protocol: Some(QuickCommandTargetProtocol::Ssh),
             values: QuickCommandContextValues {
                 host: Some(Zeroizing::new(metadata.host.clone())),
                 username: Some(Zeroizing::new(metadata.username.clone())),
@@ -379,31 +380,20 @@ impl PublicMcpHost {
             ));
             return;
         };
-        if request.requires_standard_approval() || confirmation_required {
-            let prepared_call =
-                PublicToolCall::PreparedQuickCommandRun(PreparedQuickCommandRunArgs {
-                    quickcommand_ref: args.quickcommand_ref.clone(),
-                    node_ref: node_ref,
-                    command: prepared_target.command,
-                });
-            let approval = match self.state.approvals.stage_with_context(
-                request.client_ref.clone(),
-                prepared_call,
-                request.audit_context.as_ref(),
-            ) {
-                Ok(approval) => approval,
-                Err(error) => {
-                    request.finish(ToolEnvelope::failed(error.to_string()));
-                    return;
-                }
+        if request.requires_standard_approval() {
+            let frozen = PreparedQuickCommandRunArgs {
+                quickcommand_ref: args.quickcommand_ref.clone(),
+                node_ref,
+                command: prepared_target.command,
             };
-            self.state.broker.notify_state_changed();
-            let response = ToolEnvelope::accepted(json!({
-                "outcome": "approval_required",
-                "approval": approval,
-            }))
-            .unwrap_or_else(|error| ToolEnvelope::failed(error.to_string()));
-            request.finish(response);
+            request.finish(ToolEnvelope {
+                outcome: oxideterm_public_mcp::ToolOutcome::Completed,
+                terminal_backend: None,
+                prepared_quick_command: Some((frozen, confirmation_required)),
+                data: None,
+                error: None,
+                inline_png: None,
+            });
             return;
         }
         background.start_public_mcp_node_command(
@@ -519,6 +509,7 @@ fn core_quick_command_protocol(
         PublicQuickCommandTargetProtocol::Local => QuickCommandTargetProtocol::Local,
         PublicQuickCommandTargetProtocol::Ssh => QuickCommandTargetProtocol::Ssh,
         PublicQuickCommandTargetProtocol::Mosh => QuickCommandTargetProtocol::Mosh,
+        PublicQuickCommandTargetProtocol::Et => QuickCommandTargetProtocol::Et,
         PublicQuickCommandTargetProtocol::Telnet => QuickCommandTargetProtocol::Telnet,
         PublicQuickCommandTargetProtocol::Serial => QuickCommandTargetProtocol::Serial,
         PublicQuickCommandTargetProtocol::Tmux => QuickCommandTargetProtocol::Tmux,

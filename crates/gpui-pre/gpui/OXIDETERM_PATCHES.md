@@ -57,6 +57,14 @@ The inventory below describes the required semantics, not a claim that a source
 merge has already passed platform validation. Review the final diff for each
 category and record any upstream-equivalent replacement explicitly.
 
+### Window prompt ownership
+
+`Window::has_pending_prompt` includes platform-native prompts until the platform
+answers, even if the original caller stops waiting. A rendered prompt restores
+focus and closes only if its own view still occupies the window's prompt slot.
+This lets a cancelled discovery request dismiss its account picker without
+interrupting another interaction in the same window.
+
 ### 0.3.12 integration
 
 - Apple text shaping moved from `gpui_macos/src/text_system.rs` to
@@ -96,6 +104,11 @@ The renderer layout is now:
 - Linux and FreeBSD: `gpui_wgpu`, using WGPU with Vulkan and GL backends;
 - macOS: `gpui_macos` with the extracted `gpui_apple` Metal renderer;
 - Windows: `gpui_windows`, using Direct3D 11;
+
+The native WGPU path accepts `OXIDETERM_GPU_BACKEND=auto|vulkan|opengl|software`.
+Software mode selects CPU adapters. On Linux, `OXIDETERM_DISPLAY_PROTOCOL=auto|wayland|x11`
+selects the display protocol. If the requested protocol was not built in or its
+display environment variable is unset or empty, GPUI uses automatic selection.
 
 Backdrop and content filtering, extended color support, and the associated
 window capabilities originated in the prior GPUI-CE layer. They must remain
@@ -666,6 +679,26 @@ fallback or claim that a missing Wayland global is recovered through X11.
 Any future startup fallback is a separate behavioral change requiring native
 evidence and an explicit patch.
 
+### Linux file picker without a desktop portal
+
+`gpui_linux/src/linux/platform.rs` keeps the XDG FileChooser portal first. A
+missing portal, missing FileChooser interface/backend (common on minimal window
+managers such as i3 under `xdg-desktop-portal` 1.18+), or a D-Bus
+transport/activation failure falls back to Zenity, KDialog, then YAD, in the
+active graphical session, continuing to the next tool if an installed fallback
+fails to launch or exits with an error. Zenity receives the prompt via `--title`
+rather than `--ok-label` because `--file-selection` rejects `--ok-label`, and
+both portals and fallbacks omit hardcoded English titles when no prompt is
+supplied so dialogs follow the active system locale. A cancelled or dismissed dialog ends the request. KDialog is skipped for
+multiple-folder selection because its directory picker returns only one path.
+
+### Linux fonts on minimal desktops
+
+`gpui/src/text_system.rs` tries Liberation Sans and locally available CJK
+families after the upstream Latin defaults. This lets GPUI resolve fonts on
+desktops that ship Noto Sans CJK SC, Source Han Sans, WenQuanYi, or Droid Sans
+Fallback but lack the upstream families.
+
 ### Wayland window-state restoration
 
 `gpui_linux/src/linux/wayland/window.rs` preserves the application's saved outer
@@ -694,15 +727,52 @@ remote cursor. Preserve `CursorStyle::None` across the full platform split:
   test-support feature so product interaction tests observe the painted result;
 - `crates/gpui-pre/gpui_linux/src/linux/wayland.rs` and
   `crates/gpui-pre/gpui_linux/src/linux/wayland/client.rs` preserve explicit hiding
-  across Wayland pointer events;
+  across Wayland pointer events: apply a null cursor surface with the latest
+  pointer-enter serial on style changes, entry, and restoration after a temporary hide;
 - `crates/gpui-pre/gpui_linux/src/linux/x11/client.rs` uses the cached transparent X11
-  cursor;
+  cursor with an explicitly cleared one-bit mask for both explicit and temporary hiding;
 - `crates/gpui-pre/gpui_linux/src/linux/platform.rs` rejects accidental generic mapping
   after the Linux clients have handled the variant;
-- `crates/gpui-pre/gpui_macos/src/window.rs` hides the AppKit cursor and avoids restoring
-  a visible cursor region;
+- `crates/gpui-pre/gpui_macos/src/window.rs` registers a cached transparent
+  `NSCursor` in the view's cursor rect so mouse motion does not reveal an arrow;
 - `crates/gpui-pre/gpui_windows/src/util.rs` maps the variant to a null Win32 cursor
-  handle.
+  handle; `gpui_windows/src/events.rs` applies that handle and returns TRUE
+  for a handled `WM_SETCURSOR`, leaving native resize borders to Windows.
+
+### Relative mouse capture for remote desktop
+
+Remote desktop pointers that are driven by the server need unaccelerated motion
+while the local cursor stays anchored. Preserve the whole chain, because the
+platform layers can only see platform-local motion once the core type carries
+it:
+
+- `crates/gpui-pre/gpui/src/platform.rs` adds `PlatformMouseCapture` and the
+  `PlatformWindow::capture_relative_mouse` default that fails on backends
+  without support;
+- `crates/gpui-pre/gpui/src/window.rs` forwards `Window::capture_relative_mouse`
+  to the platform window;
+- `crates/gpui-pre/gpui/src/interactive.rs` adds
+  `MouseMoveEvent::relative_delta`, an `Option<Point<Pixels>>` that is only
+  populated by a captured backend; macOS reports `NSEvent` deltas for dragged
+  and moved events regardless of capture, so consumers must gate on their own
+  capture state instead of the option;
+- `crates/gpui-pre/gpui_macos/src/window.rs` associates the cursor with the
+  AppKit window during capture, returns an owned guard that restores it, and
+  releases on key-window loss, close, and teardown;
+- `crates/gpui-pre/gpui_windows/src/events.rs` switches to anchor-warped motion
+  and `relative_delta` dispatch, and releases on window deactivation, while
+  `crates/gpui-pre/gpui_windows/src/window.rs` owns the cursor/position rollback;
+- `crates/gpui-pre/gpui_linux/src/linux/wayland/client.rs` binds
+  `zwp_relative_pointer_manager_v1` and `zwp_pointer_constraints_v1`, reports
+  `RelativeMotion` deltas as `MouseMoveEvent`, and releases on pointer leave and
+  capture drop;
+- `crates/gpui-pre/gpui_linux/src/linux/x11/client.rs` grabs the pointer into a
+  one-pixel input-only confinement window and converts XI2 `RawMotion` deltas,
+  releasing on focus loss, window teardown, and capture drop.
+
+Capture is a consumer-owned lease: dropping the returned guard must release the
+grab, and the app layer must never enter server-relative pointer mode before the
+platform reports an active capture.
 
 ### Virtual GPU metadata
 
@@ -768,8 +838,8 @@ moved into the vendored GPUI crates:
 - `crates/oxideterm-gpui-remote-desktop/src/view.rs`
   - reads `Window::renderer_resource_generation`, drains uploads during paint,
     updates dirty regions, and paints one dynamic texture;
-  - applies `CursorStyle::None` when the remote cursor should replace the local
-    pointer;
+  - registers `CursorStyle::None` on the framebuffer hitbox when the remote
+    cursor replaces the local pointer, leaving letterbox margins unchanged;
 - `crates/oxideterm-gpui-app/src/workspace/remote_desktop/session.rs`
   - drops retired or session-owned dynamic textures during reconnect,
     replacement, failure, disconnect, and close paths.

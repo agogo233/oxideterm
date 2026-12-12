@@ -321,6 +321,7 @@ impl WorkspaceApp {
     ) {
         let settings = self.settings_store.settings().clone();
         self.apply_loaded_settings_to_runtime(previous, &settings, cx);
+        self.sync_saved_ssh_tools(cx);
         self.ai.state.read(cx).key_store().clear_cache();
         self.terminal.update(cx, |terminal, _| {
             terminal.quick_commands.store.reload_from_store()
@@ -329,6 +330,7 @@ impl WorkspaceApp {
             settings.acknowledge_external_store_state()
         });
         self.sync_ssh_config_sync_service();
+        self.reconcile_discovery_sources(cx);
         self.refresh_ai_skill_registry(cx);
         self.emit_native_plugin_settings_events(previous, &settings, cx);
         self.sync_tab_titles(cx);
@@ -352,6 +354,7 @@ impl WorkspaceApp {
         let legacy_import_audit = ui_outcome.legacy_import_audit.take();
         let previous_network = self.settings_store.settings().network.clone();
         self.connection_store = ui_outcome.connection_store;
+        self.sync_saved_ssh_tools(cx);
         self.settings_store = ui_outcome.settings_store;
         if previous_network != self.settings_store.settings().network {
             oxideterm_network_proxy::install_application_proxy_policy_from_settings(

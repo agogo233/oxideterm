@@ -195,6 +195,10 @@ impl CloudSyncSources<'_> {
                 .ok(),
             quick_commands,
             serial_profiles: self.connection_store.export_serial_profiles_snapshot().ok(),
+            container_profiles: self
+                .connection_store
+                .export_container_profiles_snapshot()
+                .ok(),
             ble_profiles: self.connection_store.export_ble_profiles_snapshot().ok(),
             standalone_sftp_profiles: self
                 .connection_store
@@ -202,6 +206,7 @@ impl CloudSyncSources<'_> {
                 .ok(),
             telnet_profiles: self.connection_store.export_telnet_profiles_snapshot().ok(),
             mosh_profiles: self.connection_store.export_mosh_profiles_snapshot().ok(),
+            et_profiles: self.connection_store.export_et_profiles_snapshot().ok(),
             remote_desktop_profiles: self
                 .connection_store
                 .export_remote_desktop_profiles_snapshot()

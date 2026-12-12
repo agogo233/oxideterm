@@ -26,12 +26,16 @@ pub enum CloudSyncPreviewSelectionAction {
     ToggleQuickCommandItem(String),
     ToggleSerialProfiles,
     ToggleSerialProfileItem(String),
+    ToggleContainerProfiles,
+    ToggleContainerProfileItem(String),
     ToggleBleProfiles,
     ToggleBleProfileItem(String),
     ToggleTelnetProfiles,
     ToggleTelnetProfileItem(String),
     ToggleMoshProfiles,
     ToggleMoshProfileItem(String),
+    ToggleEtProfiles,
+    ToggleEtProfileItem(String),
     ToggleRemoteDesktopProfiles,
     ToggleRemoteDesktopProfileItem(String),
     ToggleSensitiveCredentials,
@@ -90,12 +94,16 @@ pub struct CloudSyncPreviewSelection {
     pub selected_quick_command_ids: BTreeSet<String>,
     pub import_serial_profiles: bool,
     pub selected_serial_profile_ids: BTreeSet<String>,
+    pub import_container_profiles: bool,
+    pub selected_container_profile_ids: BTreeSet<String>,
     pub import_ble_profiles: bool,
     pub selected_ble_profile_ids: BTreeSet<String>,
     pub import_telnet_profiles: bool,
     pub selected_telnet_profile_ids: BTreeSet<String>,
     pub import_mosh_profiles: bool,
     pub selected_mosh_profile_ids: BTreeSet<String>,
+    pub import_et_profiles: bool,
+    pub selected_et_profile_ids: BTreeSet<String>,
     pub import_remote_desktop_profiles: bool,
     pub selected_remote_desktop_profile_ids: BTreeSet<String>,
     pub import_sensitive_credentials: bool,
@@ -118,12 +126,16 @@ pub enum CloudSyncUploadSelectionAction {
     ToggleQuickCommandItem(String),
     ToggleSerialProfiles,
     ToggleSerialProfileItem(String),
+    ToggleContainerProfiles,
+    ToggleContainerProfileItem(String),
     ToggleBleProfiles,
     ToggleBleProfileItem(String),
     ToggleTelnetProfiles,
     ToggleTelnetProfileItem(String),
     ToggleMoshProfiles,
     ToggleMoshProfileItem(String),
+    ToggleEtProfiles,
+    ToggleEtProfileItem(String),
     ToggleRemoteDesktopProfiles,
     ToggleRemoteDesktopProfileItem(String),
     ToggleSensitiveCredentials,
@@ -146,6 +158,9 @@ pub struct CloudSyncUploadSelection {
     pub sync_serial_profiles: bool,
     pub serial_profile_item_ids: BTreeSet<String>,
     pub selected_serial_profile_ids: Option<BTreeSet<String>>,
+    pub sync_container_profiles: bool,
+    pub container_profile_item_ids: BTreeSet<String>,
+    pub selected_container_profile_ids: Option<BTreeSet<String>>,
     pub sync_ble_profiles: bool,
     pub ble_profile_item_ids: BTreeSet<String>,
     pub selected_ble_profile_ids: Option<BTreeSet<String>>,
@@ -155,6 +170,9 @@ pub struct CloudSyncUploadSelection {
     pub sync_mosh_profiles: bool,
     pub mosh_profile_item_ids: BTreeSet<String>,
     pub selected_mosh_profile_ids: Option<BTreeSet<String>>,
+    pub sync_et_profiles: bool,
+    pub et_profile_item_ids: BTreeSet<String>,
+    pub selected_et_profile_ids: Option<BTreeSet<String>>,
     pub sync_remote_desktop_profiles: bool,
     pub remote_desktop_profile_item_ids: BTreeSet<String>,
     pub selected_remote_desktop_profile_ids: Option<BTreeSet<String>>,
@@ -229,6 +247,25 @@ impl CloudSyncUploadSelection {
                 })
                 .collect(),
             selected_serial_profile_ids: None,
+            sync_container_profiles: scope.sync_container_profiles,
+            container_profile_item_ids: local
+                .container_profiles
+                .as_ref()
+                .into_iter()
+                .flat_map(|snapshot| {
+                    snapshot
+                        .records
+                        .iter()
+                        .map(|profile| profile.id.clone())
+                        .chain(
+                            snapshot
+                                .tombstones
+                                .iter()
+                                .map(|tombstone| tombstone.id.clone()),
+                        )
+                })
+                .collect(),
+            selected_container_profile_ids: None,
             sync_ble_profiles: scope.sync_ble_profiles,
             ble_profile_item_ids: local
                 .ble_profiles
@@ -286,6 +323,25 @@ impl CloudSyncUploadSelection {
                 })
                 .collect(),
             selected_mosh_profile_ids: None,
+            sync_et_profiles: scope.sync_et_profiles,
+            et_profile_item_ids: local
+                .et_profiles
+                .as_ref()
+                .into_iter()
+                .flat_map(|snapshot| {
+                    snapshot
+                        .records
+                        .iter()
+                        .map(|profile| profile.id.clone())
+                        .chain(
+                            snapshot
+                                .tombstones
+                                .iter()
+                                .map(|tombstone| tombstone.id.clone()),
+                        )
+                })
+                .collect(),
+            selected_et_profile_ids: None,
             sync_remote_desktop_profiles: scope.sync_remote_desktop_profiles,
             remote_desktop_profile_item_ids: local
                 .remote_desktop_profiles
@@ -318,9 +374,11 @@ impl CloudSyncUploadSelection {
         scope.sync_forwards = Some(self.sync_forwards);
         scope.sync_quick_commands = Some(self.sync_quick_commands);
         scope.sync_serial_profiles = Some(self.sync_serial_profiles);
+        scope.sync_container_profiles = Some(self.sync_container_profiles);
         scope.sync_ble_profiles = Some(self.sync_ble_profiles);
         scope.sync_telnet_profiles = Some(self.sync_telnet_profiles);
         scope.sync_mosh_profiles = Some(self.sync_mosh_profiles);
+        scope.sync_et_profiles = Some(self.sync_et_profiles);
         scope.sync_remote_desktop_profiles = Some(self.sync_remote_desktop_profiles);
         scope.sync_sensitive_credentials = Some(self.sync_sensitive_credentials);
         scope.sync_app_settings = Some(self.sync_app_settings);
@@ -340,9 +398,11 @@ impl CloudSyncUploadSelection {
             forward_ids: self.selected_forward_ids.clone(),
             quick_command_ids: self.selected_quick_command_ids.clone(),
             serial_profile_ids: self.selected_serial_profile_ids.clone(),
+            container_profile_ids: self.selected_container_profile_ids.clone(),
             ble_profile_ids: self.selected_ble_profile_ids.clone(),
             telnet_profile_ids: self.selected_telnet_profile_ids.clone(),
             mosh_profile_ids: self.selected_mosh_profile_ids.clone(),
+            et_profile_ids: self.selected_et_profile_ids.clone(),
             remote_desktop_profile_ids: self.selected_remote_desktop_profile_ids.clone(),
         }
     }
@@ -365,6 +425,10 @@ impl CloudSyncUploadSelection {
                 .selected_serial_profile_ids
                 .as_ref()
                 .is_none_or(|selected| selected.contains(id)),
+            CloudSyncUploadSelectionAction::ToggleContainerProfileItem(id) => self
+                .selected_container_profile_ids
+                .as_ref()
+                .is_none_or(|selected| selected.contains(id)),
             CloudSyncUploadSelectionAction::ToggleBleProfileItem(id) => self
                 .selected_ble_profile_ids
                 .as_ref()
@@ -375,6 +439,10 @@ impl CloudSyncUploadSelection {
                 .is_none_or(|selected| selected.contains(id)),
             CloudSyncUploadSelectionAction::ToggleMoshProfileItem(id) => self
                 .selected_mosh_profile_ids
+                .as_ref()
+                .is_none_or(|selected| selected.contains(id)),
+            CloudSyncUploadSelectionAction::ToggleEtProfileItem(id) => self
+                .selected_et_profile_ids
                 .as_ref()
                 .is_none_or(|selected| selected.contains(id)),
             CloudSyncUploadSelectionAction::ToggleRemoteDesktopProfileItem(id) => self
@@ -388,9 +456,11 @@ impl CloudSyncUploadSelection {
             CloudSyncUploadSelectionAction::ToggleForwards => self.sync_forwards,
             CloudSyncUploadSelectionAction::ToggleQuickCommands => self.sync_quick_commands,
             CloudSyncUploadSelectionAction::ToggleSerialProfiles => self.sync_serial_profiles,
+            CloudSyncUploadSelectionAction::ToggleContainerProfiles => self.sync_container_profiles,
             CloudSyncUploadSelectionAction::ToggleBleProfiles => self.sync_ble_profiles,
             CloudSyncUploadSelectionAction::ToggleTelnetProfiles => self.sync_telnet_profiles,
             CloudSyncUploadSelectionAction::ToggleMoshProfiles => self.sync_mosh_profiles,
+            CloudSyncUploadSelectionAction::ToggleEtProfiles => self.sync_et_profiles,
             CloudSyncUploadSelectionAction::ToggleRemoteDesktopProfiles => {
                 self.sync_remote_desktop_profiles
             }
@@ -440,6 +510,16 @@ impl CloudSyncUploadSelection {
                     id,
                 );
             }
+            CloudSyncUploadSelectionAction::ToggleContainerProfiles => {
+                self.sync_container_profiles = !self.sync_container_profiles;
+            }
+            CloudSyncUploadSelectionAction::ToggleContainerProfileItem(id) => {
+                toggle_optional_set_value(
+                    &mut self.selected_container_profile_ids,
+                    &self.container_profile_item_ids,
+                    id,
+                );
+            }
             CloudSyncUploadSelectionAction::ToggleBleProfiles => {
                 self.sync_ble_profiles = !self.sync_ble_profiles;
             }
@@ -467,6 +547,16 @@ impl CloudSyncUploadSelection {
                 toggle_optional_set_value(
                     &mut self.selected_mosh_profile_ids,
                     &self.mosh_profile_item_ids,
+                    id,
+                );
+            }
+            CloudSyncUploadSelectionAction::ToggleEtProfiles => {
+                self.sync_et_profiles = !self.sync_et_profiles;
+            }
+            CloudSyncUploadSelectionAction::ToggleEtProfileItem(id) => {
+                toggle_optional_set_value(
+                    &mut self.selected_et_profile_ids,
+                    &self.et_profile_item_ids,
                     id,
                 );
             }
@@ -528,17 +618,30 @@ pub fn cloud_sync_legacy_import_options(
     selection: &CloudSyncPreviewSelection,
 ) -> CloudSyncLegacyImportOptions {
     let import_portable_secrets = selection.import_sensitive_credentials;
+    let mut selected_names = selection.selected_connection_names_for_import(summary);
+    // The archive's name filter also limits ET records and excludes their tombstones.
+    if selection.import_et_profiles
+        && (summary.connections == 0
+            || (selection.import_connections
+                && summary
+                    .connection_record_names()
+                    .is_subset(&selection.selected_connection_names)))
+    {
+        selected_names = None;
+    }
     CloudSyncLegacyImportOptions {
         oxide_options: OxideImportOptions {
-            selected_names: selection.selected_connection_names_for_import(summary),
+            selected_names,
             selected_forward_ids: None,
             conflict_strategy: import_strategy_from_cloud_settings(
                 selection.conflict_strategy.clone(),
             ),
             import_forwards: selection.import_forwards,
             import_serial_profiles: selection.import_serial_profiles,
+            import_container_profiles: selection.import_container_profiles,
             import_telnet_profiles: selection.import_telnet_profiles,
             import_mosh_profiles: selection.import_mosh_profiles,
+            import_et_profiles: selection.import_et_profiles,
             import_standalone_sftp_profiles: selection.import_connections,
             import_remote_desktop_profiles: selection.import_remote_desktop_profiles,
             import_ble_profiles: selection.import_ble_profiles,
@@ -589,6 +692,12 @@ impl CloudSyncPreviewSelection {
                     selection.serial_profiles
                 }),
             selected_serial_profile_ids: preview_serial_profile_ids(preview),
+            import_container_profiles: structured_full_selection
+                .as_ref()
+                .map_or(summary.container_profiles > 0, |selection| {
+                    selection.container_profiles
+                }),
+            selected_container_profile_ids: preview_container_profile_ids(preview),
             import_ble_profiles: structured_full_selection
                 .as_ref()
                 .map_or(summary.ble_profiles > 0, |selection| selection.ble_profiles),
@@ -605,6 +714,10 @@ impl CloudSyncPreviewSelection {
                     selection.mosh_profiles
                 }),
             selected_mosh_profile_ids: preview_mosh_profile_ids(preview),
+            import_et_profiles: structured_full_selection
+                .as_ref()
+                .map_or(summary.et_profiles > 0, |selection| selection.et_profiles),
+            selected_et_profile_ids: preview_et_profile_ids(preview),
             import_remote_desktop_profiles: structured_full_selection
                 .as_ref()
                 .map_or(summary.remote_desktop_profiles > 0, |selection| {
@@ -690,6 +803,7 @@ impl CloudSyncPreviewSelection {
             || self.effective_import_ble_profiles(summary)
             || self.effective_import_telnet_profiles(summary)
             || self.effective_import_mosh_profiles(summary)
+            || self.effective_import_et_profiles(summary)
             || self.effective_import_remote_desktop_profiles(summary)
             || self.import_sensitive_credentials
             || self.effective_import_app_settings(summary)
@@ -737,6 +851,14 @@ impl CloudSyncPreviewSelection {
                         .as_ref()
                         .map(|snapshot| snapshot.records.len()),
                 ),
+            container_profiles: self.import_container_profiles
+                && structured_record_section_selected(
+                    !self.selected_container_profile_ids.is_empty(),
+                    preview
+                        .container_profiles_snapshot
+                        .as_ref()
+                        .map(|snapshot| snapshot.records.len()),
+                ),
             ble_profiles: self.import_ble_profiles
                 && structured_record_section_selected(
                     !self.selected_ble_profile_ids.is_empty(),
@@ -758,6 +880,14 @@ impl CloudSyncPreviewSelection {
                     !self.selected_mosh_profile_ids.is_empty(),
                     preview
                         .mosh_profiles_snapshot
+                        .as_ref()
+                        .map(|snapshot| snapshot.records.len()),
+                ),
+            et_profiles: self.import_et_profiles
+                && structured_record_section_selected(
+                    !self.selected_et_profile_ids.is_empty(),
+                    preview
+                        .et_profiles_snapshot
                         .as_ref()
                         .map(|snapshot| snapshot.records.len()),
                 ),
@@ -814,6 +944,11 @@ impl CloudSyncPreviewSelection {
     pub fn effective_import_mosh_profiles(&self, summary: &CloudSyncPreviewSummary) -> bool {
         self.import_mosh_profiles
             && (summary.mosh_profiles == 0 || !self.selected_mosh_profile_ids.is_empty())
+    }
+
+    pub fn effective_import_et_profiles(&self, summary: &CloudSyncPreviewSummary) -> bool {
+        self.import_et_profiles
+            && (summary.et_profiles == 0 || !self.selected_et_profile_ids.is_empty())
     }
 
     pub fn effective_import_remote_desktop_profiles(
@@ -951,6 +1086,19 @@ impl CloudSyncPreviewSelection {
                 action: CloudSyncPreviewSelectionAction::ToggleMoshProfiles,
             });
         }
+        if summary.et_profiles > 0 {
+            rows.push(CloudSyncPreviewSelectionRow {
+                label: CloudSyncPreviewSelectionLabel::I18nCount {
+                    key: "plugin.cloud_sync.preview.toggle_et_profiles",
+                    count_name: "count",
+                    count: summary.et_profiles,
+                },
+                meta: None,
+                checked: self.import_et_profiles,
+                disabled: false,
+                action: CloudSyncPreviewSelectionAction::ToggleEtProfiles,
+            });
+        }
         if summary.remote_desktop_profiles > 0 {
             rows.push(CloudSyncPreviewSelectionRow {
                 label: CloudSyncPreviewSelectionLabel::I18nCount {
@@ -1034,6 +1182,19 @@ impl CloudSyncPreviewSelection {
                     }),
             );
         }
+        if summary.container_profiles > 0 {
+            rows.push(CloudSyncPreviewSelectionRow {
+                label: CloudSyncPreviewSelectionLabel::I18nCount {
+                    key: "plugin.cloud_sync.preview.toggle_container_profiles",
+                    count_name: "count",
+                    count: summary.container_profiles,
+                },
+                meta: None,
+                checked: self.import_container_profiles,
+                disabled: false,
+                action: CloudSyncPreviewSelectionAction::ToggleContainerProfiles,
+            });
+        }
         if summary.forwards > 0 {
             rows.push(CloudSyncPreviewSelectionRow {
                 label: CloudSyncPreviewSelectionLabel::I18nCount {
@@ -1077,6 +1238,12 @@ impl CloudSyncPreviewSelection {
             CloudSyncPreviewSelectionAction::ToggleSerialProfileItem(profile_id) => {
                 toggle_set_value(&mut self.selected_serial_profile_ids, profile_id);
             }
+            CloudSyncPreviewSelectionAction::ToggleContainerProfiles => {
+                self.import_container_profiles = !self.import_container_profiles;
+            }
+            CloudSyncPreviewSelectionAction::ToggleContainerProfileItem(profile_id) => {
+                toggle_set_value(&mut self.selected_container_profile_ids, profile_id);
+            }
             CloudSyncPreviewSelectionAction::ToggleBleProfiles => {
                 self.import_ble_profiles = !self.import_ble_profiles;
             }
@@ -1094,6 +1261,12 @@ impl CloudSyncPreviewSelection {
             }
             CloudSyncPreviewSelectionAction::ToggleMoshProfileItem(profile_id) => {
                 toggle_set_value(&mut self.selected_mosh_profile_ids, profile_id);
+            }
+            CloudSyncPreviewSelectionAction::ToggleEtProfiles => {
+                self.import_et_profiles = !self.import_et_profiles;
+            }
+            CloudSyncPreviewSelectionAction::ToggleEtProfileItem(profile_id) => {
+                toggle_set_value(&mut self.selected_et_profile_ids, profile_id);
             }
             CloudSyncPreviewSelectionAction::ToggleRemoteDesktopProfiles => {
                 self.import_remote_desktop_profiles = !self.import_remote_desktop_profiles;
@@ -1231,6 +1404,29 @@ fn preview_serial_profile_ids(preview: &CloudSyncPendingPreview) -> BTreeSet<Str
     }
 }
 
+fn preview_container_profile_ids(preview: &CloudSyncPendingPreview) -> BTreeSet<String> {
+    match preview {
+        CloudSyncPendingPreview::Structured(preview) => preview
+            .container_profiles_snapshot
+            .as_ref()
+            .into_iter()
+            .flat_map(|snapshot| {
+                snapshot
+                    .records
+                    .iter()
+                    .map(|profile| profile.id.clone())
+                    .chain(
+                        snapshot
+                            .tombstones
+                            .iter()
+                            .map(|tombstone| tombstone.id.clone()),
+                    )
+            })
+            .collect(),
+        CloudSyncPendingPreview::Legacy { .. } => BTreeSet::new(),
+    }
+}
+
 fn preview_ble_profile_ids(preview: &CloudSyncPendingPreview) -> BTreeSet<String> {
     match preview {
         CloudSyncPendingPreview::Structured(preview) => preview
@@ -1300,6 +1496,29 @@ fn preview_mosh_profile_ids(preview: &CloudSyncPendingPreview) -> BTreeSet<Strin
     }
 }
 
+fn preview_et_profile_ids(preview: &CloudSyncPendingPreview) -> BTreeSet<String> {
+    match preview {
+        CloudSyncPendingPreview::Structured(preview) => preview
+            .et_profiles_snapshot
+            .as_ref()
+            .into_iter()
+            .flat_map(|snapshot| {
+                snapshot
+                    .records
+                    .iter()
+                    .map(|profile| profile.id.clone())
+                    .chain(
+                        snapshot
+                            .tombstones
+                            .iter()
+                            .map(|tombstone| tombstone.id.clone()),
+                    )
+            })
+            .collect(),
+        CloudSyncPendingPreview::Legacy { .. } => BTreeSet::new(),
+    }
+}
+
 fn preview_remote_desktop_profile_ids(preview: &CloudSyncPendingPreview) -> BTreeSet<String> {
     match preview {
         CloudSyncPendingPreview::Structured(preview) => preview
@@ -1334,6 +1553,7 @@ pub fn structured_apply_covers_full_remote(
         && (manifest.sections.ble_profiles.is_none() || selection.ble_profiles)
         && (manifest.sections.telnet_profiles.is_none() || selection.telnet_profiles)
         && (manifest.sections.mosh_profiles.is_none() || selection.mosh_profiles)
+        && (manifest.sections.et_profiles.is_none() || selection.et_profiles)
         && (manifest.sections.remote_desktop_profiles.is_none()
             || selection.remote_desktop_profiles)
         && (manifest.sections.sensitive_credentials.is_none() || selection.sensitive_credentials)
@@ -1376,6 +1596,9 @@ pub fn merge_structured_remote_baseline(
     }
     if selection.mosh_profiles {
         merged.mosh_profiles = next.mosh_profiles.clone();
+    }
+    if selection.et_profiles {
+        merged.et_profiles = next.et_profiles.clone();
     }
     if selection.sensitive_credentials {
         merged.sensitive_credentials = next.sensitive_credentials.clone();
@@ -1425,6 +1648,7 @@ pub fn legacy_apply_covers_full_remote(
         && (summary.ble_profiles == 0 || selection.import_ble_profiles)
         && (summary.telnet_profiles == 0 || selection.import_telnet_profiles)
         && (summary.mosh_profiles == 0 || selection.import_mosh_profiles)
+        && (summary.et_profiles == 0 || selection.import_et_profiles)
         && (summary.sensitive_credentials == 0 || selection.import_sensitive_credentials)
         && (!summary.has_app_settings
             || (selection.effective_import_app_settings(summary)
@@ -1465,6 +1689,8 @@ pub fn cloud_sync_apply_total_units(
                         && preview.telnet_profiles_snapshot.is_some(),
                 ) + usize::from(
                     structured_selection.mosh_profiles && preview.mosh_profiles_snapshot.is_some(),
+                ) + usize::from(
+                    structured_selection.et_profiles && preview.et_profiles_snapshot.is_some(),
                 ) + usize::from(
                     structured_selection.sensitive_credentials
                         && preview.sensitive_credentials_entry.is_some(),
@@ -1512,6 +1738,12 @@ pub fn history_summary_from_manifest(manifest: &StructuredManifest) -> CloudSync
             .as_ref()
             .and_then(|entry| entry.record_count)
             .unwrap_or(0),
+        container_profiles: manifest
+            .sections
+            .container_profiles
+            .as_ref()
+            .and_then(|entry| entry.record_count)
+            .unwrap_or(0),
         ble_profiles: manifest
             .sections
             .ble_profiles
@@ -1527,6 +1759,12 @@ pub fn history_summary_from_manifest(manifest: &StructuredManifest) -> CloudSync
         mosh_profiles: manifest
             .sections
             .mosh_profiles
+            .as_ref()
+            .and_then(|entry| entry.record_count)
+            .unwrap_or(0),
+        et_profiles: manifest
+            .sections
+            .et_profiles
             .as_ref()
             .and_then(|entry| entry.record_count)
             .unwrap_or(0),
@@ -1553,9 +1791,11 @@ pub fn history_summary_from_legacy_preview(preview: &LegacyPreview) -> CloudSync
         forwards: preview.preview.total_forwards,
         quick_commands: preview.metadata.quick_commands_count.unwrap_or(0),
         serial_profiles: preview.metadata.serial_profiles_count.unwrap_or(0),
+        container_profiles: preview.metadata.container_profiles_count.unwrap_or(0),
         ble_profiles: 0,
         telnet_profiles: preview.metadata.telnet_profiles_count.unwrap_or(0),
         mosh_profiles: preview.metadata.mosh_profiles_count.unwrap_or(0),
+        et_profiles: preview.preview.et_profiles_count,
         remote_desktop_profiles: 0,
         sensitive_credentials: preview.metadata.portable_secret_count.unwrap_or(0),
         has_app_settings: preview.preview.has_app_settings,
@@ -1573,9 +1813,11 @@ pub fn has_cloud_sync_structured_conflict(
             || dirty.forwards
             || dirty.quick_commands
             || dirty.serial_profiles
+            || dirty.container_profiles
             || dirty.ble_profiles
             || dirty.telnet_profiles
             || dirty.mosh_profiles
+            || dirty.et_profiles
             || dirty.sensitive_credentials
             || dirty.app_settings.values().any(|value| *value)
             || dirty.plugin_settings.values().any(|value| *value);
@@ -1593,6 +1835,9 @@ pub fn has_cloud_sync_structured_conflict(
     if dirty.serial_profiles && remote.serial_profiles != previous.serial_profiles {
         return true;
     }
+    if dirty.container_profiles && remote.container_profiles != previous.container_profiles {
+        return true;
+    }
     if dirty.ble_profiles && remote.ble_profiles != previous.ble_profiles {
         return true;
     }
@@ -1600,6 +1845,9 @@ pub fn has_cloud_sync_structured_conflict(
         return true;
     }
     if dirty.mosh_profiles && remote.mosh_profiles != previous.mosh_profiles {
+        return true;
+    }
+    if dirty.et_profiles && remote.et_profiles != previous.et_profiles {
         return true;
     }
     if dirty.sensitive_credentials && remote.sensitive_credentials != previous.sensitive_credentials
@@ -1658,6 +1906,7 @@ mod tests {
             connections_snapshot: Some(SavedConnectionsSyncSnapshot {
                 plugin_profiles: Vec::new(),
                 plugin_tombstones: Vec::new(),
+                ssh_login_credentials: Vec::new(),
                 totp_credentials: Vec::new(),
                 local_terminal_profiles: Vec::new(),
                 local_terminal_tombstones: Vec::new(),
@@ -1668,18 +1917,22 @@ mod tests {
             forwards_snapshot: None,
             quick_commands_snapshot_json: None,
             serial_profiles_snapshot: None,
+            container_profiles_snapshot: None,
             ble_profiles_snapshot: None,
             telnet_profiles_snapshot: None,
             mosh_profiles_snapshot: None,
+            et_profiles_snapshot: None,
             standalone_sftp_profiles_snapshot: None,
             remote_desktop_profiles_snapshot: None,
             base_connections_snapshot: None,
             base_forwards_snapshot: None,
             base_quick_commands_snapshot_json: None,
             base_serial_profiles_snapshot: None,
+            base_container_profiles_snapshot: None,
             base_ble_profiles_snapshot: None,
             base_telnet_profiles_snapshot: None,
             base_mosh_profiles_snapshot: None,
+            base_et_profiles_snapshot: None,
             base_standalone_sftp_profiles_snapshot: None,
             base_remote_desktop_profiles_snapshot: None,
             sensitive_credentials_entry: None,
@@ -1766,6 +2019,7 @@ mod tests {
     fn legacy_import_options_preserve_selected_scope() {
         let summary = CloudSyncPreviewSummary {
             connections: 1,
+            et_profiles: 1,
             sensitive_credentials: 1,
             records: vec![connection_record("Prod")],
             ..CloudSyncPreviewSummary::default()
@@ -1778,6 +2032,7 @@ mod tests {
 
         let options = cloud_sync_legacy_import_options(&summary, &selection);
         assert!(options.oxide_options.import_portable_secrets);
+        assert!(!options.oxide_options.import_et_profiles);
         assert_eq!(options.oxide_options.selected_names, Some(Vec::new()));
 
         selection.import_sensitive_credentials = false;
@@ -1787,7 +2042,13 @@ mod tests {
         assert!(!options.oxide_options.import_standalone_sftp_profiles);
         selection.import_connections = true;
         selection.import_remote_desktop_profiles = true;
+        selection.import_et_profiles = true;
+        selection
+            .selected_connection_names
+            .insert("Prod".to_owned());
         let options = cloud_sync_legacy_import_options(&summary, &selection);
+        assert!(options.oxide_options.import_et_profiles);
+        assert_eq!(options.oxide_options.selected_names, None);
         assert!(options.oxide_options.import_remote_desktop_profiles);
         assert!(options.oxide_options.import_standalone_sftp_profiles);
     }

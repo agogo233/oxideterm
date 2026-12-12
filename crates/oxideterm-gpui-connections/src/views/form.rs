@@ -15,15 +15,15 @@ use crate::{
     ConnectionFormState,
     form_state::{
         CONNECTION_NOTES_LINE_HEIGHT, CONNECTION_NOTES_MIN_HEIGHT,
-        CONNECTION_NOTES_VERTICAL_PADDING, ConnectionRouteTarget, NewConnectionField,
-        NewConnectionForm, NewConnectionFormMode, NewConnectionProxyHop, NewConnectionSelect,
-        NewConnectionSubmitAction, NewConnectionTransport, NewConnectionUpstreamProxyAuth,
-        NewConnectionUpstreamProxyPolicy, RDP_DEFAULT_PORT_TEXT, RemoteDesktopSessionFeature,
-        RemoteDesktopVncPreference, SSH_DEFAULT_PORT_TEXT, SavedConnectionPromptAction,
-        SshAuthFamily, SshAuthTab, SshKeyAuthSource, TELNET_DEFAULT_PORT_TEXT,
-        VNC_DEFAULT_PORT_TEXT, apply_remote_desktop_vnc_preference, apply_transport_default_port,
-        apply_transport_default_username, auth_family_from_tab, auth_tab_from_key_source,
-        backspace_current_connection_field, clear_connection_selection,
+        CONNECTION_NOTES_VERTICAL_PADDING, ConnectionRouteTarget, ContainerFormLaunchMode,
+        NewConnectionField, NewConnectionForm, NewConnectionFormMode, NewConnectionProxyHop,
+        NewConnectionSelect, NewConnectionSubmitAction, NewConnectionTransport,
+        NewConnectionUpstreamProxyAuth, NewConnectionUpstreamProxyPolicy,
+        RemoteDesktopSessionFeature, RemoteDesktopVncPreference, SSH_DEFAULT_PORT_TEXT,
+        SavedConnectionPromptAction, SshAuthFamily, SshAuthTab, SshKeyAuthSource,
+        TELNET_DEFAULT_PORT_TEXT, apply_remote_desktop_vnc_preference,
+        apply_transport_default_port, apply_transport_default_username, auth_family_from_tab,
+        auth_tab_from_key_source, backspace_current_connection_field, clear_connection_selection,
         clear_current_connection_field, connection_field_is_selected,
         connection_icon_field_visible, connection_secret_field_visible, current_connection_field,
         default_auth_tab_for_family, insert_text_into_current_connection_field,
@@ -47,21 +47,24 @@ use crate::form_model::{
     SavedUpstreamProxyProtocol, StandaloneSftpTransferMode,
 };
 use oxideterm_gpui_settings_view::{
+    components::ssh_auth::{ssh_agent_status, ssh_two_factor_hints},
     terminal_backspace_sequence_label, terminal_delete_sequence_label, terminal_encoding_label,
 };
 use oxideterm_gpui_ui::icons::LucideIcon;
 use oxideterm_gpui_ui::select::BrowserFocusOrigin;
 use oxideterm_gpui_ui::{
-    ButtonTone, SwitchOptions, TextInputView, button,
+    ButtonTone, CheckboxOptions, SwitchOptions, TextInputView, button,
     button::{
-        ButtonOptions, ButtonRadius, ButtonSize, ButtonVariant, IconButtonOptions,
-        ToolbarButtonOptions,
+        ActionChipOptions, ActionChipTextTone, ButtonOptions, ButtonRadius, ButtonSize,
+        ButtonVariant, IconButtonOptions, ToolbarButtonOptions, action_chip,
+        action_chip_foreground,
     },
-    checkbox, form_field,
+    checkbox, checkbox_with, form_field,
     modal::{dismissible_dialog_backdrop, popover_backdrop},
     modal_container, modal_footer, segmented_tab, segmented_tabs,
     select::{
-        SelectAnchorId, select_option, select_option_action, select_overlay_popup_with_max_height,
+        SelectAnchorId, select_option, select_option_action, select_option_element,
+        select_overlay_popup_with_max_height,
     },
     switch_with,
     text_input::{
@@ -164,16 +167,37 @@ pub struct FormPluginType {
 }
 
 #[derive(Clone)]
-pub struct FormTotpCredential {
+pub struct FormCredentialOption {
     pub id: String,
     pub name: String,
 }
 
+#[derive(Clone, Copy)]
+pub struct BrowserConnectionCapabilities {
+    pub simulated_profiles: bool,
+    pub bluetooth: bool,
+}
+
+impl BrowserConnectionCapabilities {
+    pub fn supports(self, transport: NewConnectionTransport) -> bool {
+        match transport {
+            NewConnectionTransport::Ssh | NewConnectionTransport::StandaloneSftp => {
+                self.simulated_profiles
+            }
+            NewConnectionTransport::Ble => self.bluetooth,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct ConnectionFormEnvironment {
+    pub global_upstream_proxy_configured: bool,
+    pub browser: Option<BrowserConnectionCapabilities>,
     pub connections: Vec<ConnectionInfo>,
     pub groups: Vec<String>,
-    pub totp: Vec<FormTotpCredential>,
+    pub login_credentials: Vec<FormCredentialOption>,
+    pub totp: Vec<FormCredentialOption>,
     pub keys: Vec<ManagedSshKeyInfo>,
     pub node_titles: HashMap<NodeId, String>,
     pub tunnel: Option<TunnelFormEnvironment>,
@@ -184,8 +208,10 @@ pub struct ConnectionFormEnvironment {
     pub plugin_types: Vec<(String, FormPluginType)>,
     pub installed_plugins: std::collections::HashSet<String>,
     pub mosh_available: bool,
+    pub et_available: bool,
     pub rdp_available: bool,
     pub vnc_available: bool,
+    pub spice_capabilities: Option<oxideterm_remote_desktop::RemoteDesktopProviderCapabilities>,
     pub panel_glass: bool,
 }
 
@@ -197,11 +223,20 @@ impl ConnectionFormEnvironment {
     ) -> Self {
         Self {
             connections: store.connection_infos(),
+            global_upstream_proxy_configured: settings.network.upstream_proxy.is_some(),
             groups: store.groups().to_vec(),
+            login_credentials: store
+                .ssh_login_credentials()
+                .iter()
+                .map(|credential| FormCredentialOption {
+                    id: credential.id.clone(),
+                    name: credential.name.clone(),
+                })
+                .collect(),
             totp: store
                 .totp_credentials()
                 .iter()
-                .map(|entry| FormTotpCredential {
+                .map(|entry| FormCredentialOption {
                     id: entry.id.clone(),
                     name: entry.name.clone(),
                 })
@@ -296,7 +331,7 @@ impl ConnectionFormView {
     ) -> Self {
         let changed = cx.observe(&state, |_, _, cx| cx.notify());
         let tokens = theme.tokens;
-        let i18n = theme.i18n.clone();
+        let i18n = theme.i18n;
         Self {
             mount,
             flow: FormOwner::Portable(state, anchors),
@@ -549,6 +584,52 @@ impl ConnectionFormView {
                 flow.ensure_kerberos_credentials_availability(runtime.clone(), cx)
             });
         }
+    }
+
+    fn ensure_macos_xquartz_status(&self, _force: bool, _cx: &mut Context<Self>) {
+        #[cfg(not(target_family = "wasm"))]
+        if let (FormOwner::Desktop(flow), Some(runtime)) = (&self.flow, &self.runtime) {
+            flow.update(_cx, |flow, cx| {
+                flow.ensure_macos_xquartz_status(runtime.clone(), _force, cx)
+            });
+        }
+    }
+
+    fn copy_macos_xquartz_brew_command(&mut self, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(
+            crate::form_model::XQUARTZ_HOMEBREW_COMMAND.to_string(),
+        ));
+        let instance_id = self.update_connection_form_state(cx, |state| {
+            state.form.as_mut().map(|form| {
+                form.macos_xquartz_brew_copied = true;
+                form.ble.instance_id
+            })
+        });
+        cx.notify();
+        let Some(instance_id) = instance_id else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(2))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let cleared = this.update_connection_form_state(cx, |state| {
+                    if let Some(form) = state.form.as_mut()
+                        && form.ble.instance_id == instance_id
+                        && form.macos_xquartz_brew_copied
+                    {
+                        form.macos_xquartz_brew_copied = false;
+                        return true;
+                    }
+                    false
+                });
+                if cleared {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn queue_workspace_tooltip(

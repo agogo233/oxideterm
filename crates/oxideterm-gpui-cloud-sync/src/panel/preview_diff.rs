@@ -358,6 +358,9 @@ impl CloudSyncPageRenderer {
             "plugin.cloud_sync.settings.sync_serial_profiles" => Some(
                 CloudSyncPreviewSelectionAction::ToggleSerialProfileItem(item.item_key.clone()),
             ),
+            "plugin.cloud_sync.settings.sync_container_profiles" => Some(
+                CloudSyncPreviewSelectionAction::ToggleContainerProfileItem(item.item_key.clone()),
+            ),
             "plugin.cloud_sync.settings.sync_ble_profiles" => Some(
                 CloudSyncPreviewSelectionAction::ToggleBleProfileItem(item.item_key.clone()),
             ),
@@ -366,6 +369,9 @@ impl CloudSyncPageRenderer {
             ),
             "plugin.cloud_sync.settings.sync_mosh_profiles" => Some(
                 CloudSyncPreviewSelectionAction::ToggleMoshProfileItem(item.item_key.clone()),
+            ),
+            "plugin.cloud_sync.settings.sync_et_profiles" => Some(
+                CloudSyncPreviewSelectionAction::ToggleEtProfileItem(item.item_key.clone()),
             ),
             "plugin.cloud_sync.settings.sync_remote_desktop_profiles" => Some(
                 CloudSyncPreviewSelectionAction::ToggleRemoteDesktopProfileItem(
@@ -397,6 +403,9 @@ impl CloudSyncPageRenderer {
             CloudSyncPreviewSelectionAction::ToggleSerialProfileItem(id) => {
                 selection.selected_serial_profile_ids.contains(id)
             }
+            CloudSyncPreviewSelectionAction::ToggleContainerProfileItem(id) => {
+                selection.selected_container_profile_ids.contains(id)
+            }
             CloudSyncPreviewSelectionAction::ToggleBleProfileItem(id) => {
                 selection.selected_ble_profile_ids.contains(id)
             }
@@ -405,6 +414,9 @@ impl CloudSyncPageRenderer {
             }
             CloudSyncPreviewSelectionAction::ToggleMoshProfileItem(id) => {
                 selection.selected_mosh_profile_ids.contains(id)
+            }
+            CloudSyncPreviewSelectionAction::ToggleEtProfileItem(id) => {
+                selection.selected_et_profile_ids.contains(id)
             }
             CloudSyncPreviewSelectionAction::ToggleRemoteDesktopProfileItem(id) => {
                 selection.selected_remote_desktop_profile_ids.contains(id)
@@ -486,11 +498,17 @@ impl CloudSyncPageRenderer {
             "plugin.cloud_sync.settings.sync_serial_profiles" => Some(
                 CloudSyncUploadSelectionAction::ToggleSerialProfileItem(item.item_key.clone()),
             ),
+            "plugin.cloud_sync.settings.sync_container_profiles" => Some(
+                CloudSyncUploadSelectionAction::ToggleContainerProfileItem(item.item_key.clone()),
+            ),
             "plugin.cloud_sync.settings.sync_ble_profiles" => Some(
                 CloudSyncUploadSelectionAction::ToggleBleProfileItem(item.item_key.clone()),
             ),
             "plugin.cloud_sync.settings.sync_telnet_profiles" => Some(
                 CloudSyncUploadSelectionAction::ToggleTelnetProfileItem(item.item_key.clone()),
+            ),
+            "plugin.cloud_sync.settings.sync_et_profiles" => Some(
+                CloudSyncUploadSelectionAction::ToggleEtProfileItem(item.item_key.clone()),
             ),
             "plugin.cloud_sync.settings.sync_app_settings" => Some(
                 CloudSyncUploadSelectionAction::ToggleAppSettingsSection(item.item_key.clone()),

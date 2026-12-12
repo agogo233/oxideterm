@@ -104,6 +104,7 @@ impl WorkspaceApp {
             settings.terminal_triggers.shell_confirmation_pending = false;
             settings.terminal_triggers.cancel_edit();
             settings.close_navigation_editor(cx);
+            settings.dismiss_ssh_login_editor(cx);
             settings.totp_draft = None;
             settings.totp_error = None;
             settings.close_settings_search(true, cx);
@@ -336,9 +337,11 @@ impl WorkspaceApp {
         let next_connections = change
             .connections
             .then(|| {
-                ConnectionStore::load(self.connection_store.path().to_path_buf()).map_err(|error| {
-                    format!("Failed to reload connections after external sync: {error}")
-                })
+                self.connection_store
+                    .reload_after_external_change()
+                    .map_err(|error| {
+                        format!("Failed to reload connections after external sync: {error}")
+                    })
             })
             .transpose()?;
         if let Some(next_settings) = next_settings {
@@ -346,12 +349,14 @@ impl WorkspaceApp {
         }
         if let Some(next_connections) = next_connections {
             self.connection_store = next_connections;
+            self.sync_saved_ssh_tools(cx);
         }
         let settings = self.settings_store.settings().clone();
         if !change.connections && settings == previous_settings {
             return Ok(());
         }
         self.sync_ssh_config_sync_service();
+        self.reconcile_discovery_sources(cx);
         // External sync mutates persisted stores outside the GPUI controls.
         // Re-apply the same runtime side effects used by edit_settings instead
         // of relying on stale in-memory settings or browser-style stores.

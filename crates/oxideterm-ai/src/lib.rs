@@ -48,6 +48,10 @@ mod provider_embeddings;
 mod providers;
 #[cfg(not(target_family = "wasm"))]
 mod rag;
+#[path = "rag/chunker.rs"]
+mod rag_chunker;
+#[path = "rag/keyword.rs"]
+pub mod rag_keyword;
 #[path = "rag/model.rs"]
 mod rag_model;
 mod reasoning;
@@ -156,6 +160,8 @@ pub use providers::{
     fetch_provider_models,
 };
 #[cfg(not(target_family = "wasm"))]
+pub use rag::store::HnswIndexStatus;
+#[cfg(not(target_family = "wasm"))]
 pub use rag::{
     RagError, RagStore, rag_add_document, rag_copy_document, rag_create_blank_document,
     rag_create_collection, rag_delete_collection, rag_document_semantic_index_state,
@@ -236,9 +242,9 @@ pub use tool_result_protocol::{
 };
 pub use types::{
     AiApiProtocol, AiChatMessage, AiChatMessageMetadata, AiChatRole, AiChatState,
-    AiChatStreamConfig, AiConversation, AiFollowUpSuggestion, AiHistoryRange, AiMessageBranches,
-    AiProviderTemplate, AiProviderView, AiStreamEvent, AiToolCall, AiToolChoice, AiToolDefinition,
-    ModelSelectorProviderGroup, ModelSelectorProviderProbe, ProviderModelRefresh,
+    AiChatStreamConfig, AiCompactionPolicy, AiConversation, AiFollowUpSuggestion, AiHistoryRange,
+    AiMessageBranches, AiProviderTemplate, AiProviderView, AiStreamEvent, AiToolCall, AiToolChoice,
+    AiToolDefinition, ModelSelectorProviderGroup, ModelSelectorProviderProbe, ProviderModelRefresh,
     SharedAiProviderKey, stream_error_http_status, stream_error_label,
 };
 

@@ -86,6 +86,7 @@ pub struct AiQueuedChatTurn {
     pub task_system_prompt: Option<zeroize::Zeroizing<String>>,
     pub participant: Option<String>,
     pub skill: Option<(String, String)>,
+    pub cross_conversation: Option<oxideterm_ai::tool_resources::AiCrossConversationMeta>,
 }
 
 pub struct AiPendingChatStream {
@@ -487,18 +488,11 @@ impl AiWorkspaceEntity {
         self.chat_ui.image_import = task;
     }
 
-    pub fn set_chat_image_preview(&mut self, image: Option<(String, Arc<gpui::Image>)>) {
+    pub fn set_chat_image_preview(&mut self, image: Option<AiImagePreview>) {
         if image.is_none() {
             self.chat_ui.image_preview_task = None;
         }
         self.chat_ui.image_preview = image;
-        self.chat_ui
-            .message_signature_cache
-            .borrow_mut()
-            .invalidate_all();
-        self.chat_ui
-            .message_list_state
-            .remeasure_items(0..self.chat_ui.message_list_state.item_count());
     }
 
     pub fn set_chat_image_preview_task(&mut self, task: Task<()>) {
@@ -557,6 +551,7 @@ impl AiWorkspaceEntity {
         self.chat_ui.reasoning_menu_open = false;
         self.chat_ui.safety_menu_open = false;
         self.chat_ui.context_popover_open = false;
+        self.set_chat_image_preview(None);
         self.clear_conversation_rename();
     }
 
@@ -851,10 +846,12 @@ impl AiWorkspaceEntity {
     pub fn clear_chat_expansions(&mut self) {
         self.chat_ui.thinking_expansion_state.clear();
         self.chat_ui.tool_call_expansion_state.clear();
+        self.chat_ui.user_message_expansion_state.clear();
     }
 
     pub fn remove_thinking_expansion(&mut self, message_id: &str) {
         self.chat_ui.thinking_expansion_state.remove(message_id);
+        self.chat_ui.user_message_expansion_state.remove(message_id);
     }
 
     pub fn clear_chat_input_after_submit(&mut self) {
@@ -1046,6 +1043,17 @@ impl AiWorkspaceEntity {
         }
     }
 
+    pub fn toggle_user_message_expansion(&mut self, message_id: String) {
+        self.anchor_chat_before_disclosure();
+        if !self
+            .chat_ui
+            .user_message_expansion_state
+            .remove(&message_id)
+        {
+            self.chat_ui.user_message_expansion_state.insert(message_id);
+        }
+    }
+
     pub fn model_selector_is_open(&self, scope: AiModelSelectorScope) -> bool {
         self.model_ui.selector_open && self.model_ui.selector_scope == Some(scope)
     }
@@ -1204,7 +1212,8 @@ impl AiWorkspaceEntity {
         cx: &mut Context<Self>,
     ) -> Self {
         let mcp_registry = oxideterm_ai::McpRegistry::new(key_store.clone());
-        let rag_store = LazyAiRagStore::default();
+        let (accessed, accesses) = async_channel::bounded(1);
+        let rag_store = LazyAiRagStore::new(accessed);
         let knowledge_page = cx.new(|_| {
             let store = rag_store.clone();
             KnowledgePage::new(
@@ -1220,14 +1229,20 @@ impl AiWorkspaceEntity {
         );
         let store = rag_store.clone();
         let cleanup = cx.spawn(async move |_, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_secs(60))
-                    .await;
-                let store = store.clone();
-                cx.background_executor()
-                    .spawn(async move { store.release_idle_index() })
-                    .await;
+            while accesses.recv().await.is_ok() {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_secs(60))
+                        .await;
+                    let store = store.clone();
+                    if !cx
+                        .background_executor()
+                        .spawn(async move { store.release_idle_index() })
+                        .await
+                    {
+                        break;
+                    }
+                }
             }
         });
         let desktop = DesktopWorkspace {
@@ -1563,8 +1578,14 @@ impl AiWorkspaceEntity {
     pub fn active_conversation_safety_mode(&self) -> oxideterm_gpui_ui::ai::AiSafetyMode {
         self.conversation_state
             .active_conversation_id
-            .as_ref()
-            .and_then(|id| self.safety_modes_by_conversation.get(id))
+            .as_deref()
+            .map(|id| self.conversation_safety_mode(id))
+            .unwrap_or(oxideterm_gpui_ui::ai::AiSafetyMode::Default)
+    }
+
+    pub fn conversation_safety_mode(&self, id: &str) -> oxideterm_gpui_ui::ai::AiSafetyMode {
+        self.safety_modes_by_conversation
+            .get(id)
             .copied()
             .unwrap_or(oxideterm_gpui_ui::ai::AiSafetyMode::Default)
     }
@@ -3498,6 +3519,8 @@ impl AiWorkspaceEntity {
             conversation_id: conversation_id.to_string(),
             phase: AiCompactionNoticePhase::Running,
             compacted_count: None,
+            before_tokens: None,
+            after_tokens: None,
             timestamp_ms: ai_now_ms(),
         });
         cx.emit(AiWorkspaceEvent::CompactionStateChanged);
@@ -3508,6 +3531,8 @@ impl AiWorkspaceEntity {
         &mut self,
         conversation_id: &str,
         compacted_count: usize,
+        before_tokens: Option<usize>,
+        after_tokens: Option<usize>,
         cx: &mut Context<Self>,
     ) {
         let timestamp_ms = ai_now_ms();
@@ -3515,11 +3540,17 @@ impl AiWorkspaceEntity {
             conversation_id: conversation_id.to_string(),
             phase: AiCompactionNoticePhase::Done,
             compacted_count: Some(compacted_count),
+            before_tokens,
+            after_tokens,
             timestamp_ms,
         });
         let conversation_id = conversation_id.to_string();
         cx.spawn(async move |entity, cx| {
-            cx.background_executor().timer(Duration::from_secs(5)).await;
+            // Keep the post-compaction banner visible long enough for the user
+            // to read token savings or jump straight to the summary card.
+            cx.background_executor()
+                .timer(Duration::from_secs(12))
+                .await;
             let _ = entity.update(cx, |entity, cx| {
                 let should_clear = entity.compaction_notice.as_ref().is_some_and(|notice| {
                     notice.conversation_id == conversation_id
@@ -4185,6 +4216,16 @@ pub struct AiToolCandidateSelectionState {
     footer_focus: Option<AiChatFooterAction>,
 }
 
+/// Active image lightbox preview rendered above the workspace chrome.
+#[derive(Clone)]
+pub struct AiImagePreview {
+    pub id: String,
+    pub title: String,
+    pub width: u32,
+    pub height: u32,
+    pub image: Arc<gpui::Image>,
+}
+
 /// Owns AI chat presentation, conversation persistence, streaming, and compaction state.
 pub struct AiChatWorkspaceState {
     pub overlay_window_size: Option<(f32, f32)>,
@@ -4210,7 +4251,7 @@ pub struct AiChatWorkspaceState {
     pub draft: String,
     pub images: Vec<oxideterm_ai::AiImageAttachment>,
     pub image_import: Option<Task<()>>,
-    pub image_preview: Option<(String, Arc<gpui::Image>)>,
+    pub image_preview: Option<AiImagePreview>,
     pub image_preview_task: Option<Task<()>>,
     pub image_thumbnails: RefCell<HashMap<String, Arc<gpui::Image>>>,
     pub input_focused: bool,
@@ -4225,6 +4266,7 @@ pub struct AiChatWorkspaceState {
     pub editing_message_caret_position: std::cell::Cell<Option<(usize, usize, usize)>>,
     pub thinking_expansion_state: HashMap<String, bool>,
     pub tool_call_expansion_state: HashSet<String>,
+    pub user_message_expansion_state: HashSet<String>,
     pub tool_candidate_selection: Option<AiToolCandidateSelectionState>,
     pub autocomplete_index: usize,
     pub autocomplete_scroll: ScrollHandle,
@@ -4293,6 +4335,7 @@ impl AiChatWorkspaceState {
             editing_message_caret_position: std::cell::Cell::new(None),
             thinking_expansion_state: HashMap::new(),
             tool_call_expansion_state: HashSet::new(),
+            user_message_expansion_state: HashSet::new(),
             tool_candidate_selection: None,
             autocomplete_index: 0,
             autocomplete_scroll: ScrollHandle::new(),
@@ -4429,11 +4472,13 @@ mod entity_tests {
                 tool_policy: Default::default(),
                 tools: Vec::new(),
                 tool_choice: oxideterm_ai::AiToolChoice::Auto,
+                compaction: Default::default(),
             },
             request_content: None,
             task_system_prompt: None,
             participant: None,
             skill: None,
+            cross_conversation: None,
         }
     }
 

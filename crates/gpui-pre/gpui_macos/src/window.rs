@@ -40,8 +40,8 @@ use objc2::{
 use objc2_app_kit::NSFilenamesPboardType;
 use objc2_app_kit::{
     NSAlert, NSAlertStyle, NSAppearance, NSAutoresizingMaskOptions, NSBackingStoreType, NSBeep,
-    NSButton, NSColor, NSDragOperation, NSDraggingContext, NSDraggingImageComponent,
-    NSDraggingImageComponentIconKey, NSDraggingItem, NSEventModifierFlags, NSEventType,
+    NSButton, NSColor, NSCursor, NSDragOperation, NSDraggingContext, NSDraggingImageComponent,
+    NSDraggingImageComponentIconKey, NSDraggingItem, NSEventModifierFlags, NSEventType, NSImage,
     NSPasteboardWriting, NSRequestUserAttentionType, NSScreen, NSTrackingArea,
     NSTrackingAreaOptions, NSView, NSViewLayerContentsRedrawPolicy, NSVisualEffectBlendingMode,
     NSVisualEffectMaterial, NSVisualEffectState, NSWindow, NSWindowAnimationBehavior,
@@ -395,9 +395,6 @@ pub(crate) unsafe fn set_active_window_cursor_style(style: CursorStyle) {
     // SAFETY: The caller guarantees AppKit main-thread access. `is_gpui_window` ensures the
     // window has our WINDOW_STATE_IVAR before reading it.
     unsafe {
-        if style == CursorStyle::None {
-            let _: () = msg_send![class!(NSCursor), setHiddenUntilMouseMoves: Bool::YES];
-        }
         let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
         let key_window: *mut AnyObject = msg_send![app, keyWindow];
         let main_window: *mut AnyObject = msg_send![app, mainWindow];
@@ -417,10 +414,10 @@ pub(crate) unsafe fn set_active_window_cursor_style(style: CursorStyle) {
         let mut window_state = window_state.lock();
         if window_state.cursor_style != style {
             window_state.cursor_style = style;
-            let _: () = msg_send![
-                window_state.native_window,
-                invalidateCursorRectsForView: window_state.native_view.as_ptr()
-            ];
+            let view = window_state.native_view.as_ptr();
+            // AppKit can call resetCursorRects synchronously on the key window.
+            drop(window_state);
+            let _: () = msg_send![active_window, invalidateCursorRectsForView: view];
         }
     }
 }
@@ -665,6 +662,8 @@ enum FrameSource {
 }
 
 struct MacWindowState {
+    mouse_captured: bool,
+    mouse_capture_generation: u64,
     handle: AnyWindowHandle,
     foreground_executor: ForegroundExecutor,
     background_executor: BackgroundExecutor,
@@ -724,6 +723,20 @@ struct MacWindowState {
 }
 
 impl MacWindowState {
+    /// Re-attaches the cursor to the pointer after a relative capture.
+    ///
+    /// Guests that stop the capture expect the cursor to start following the
+    /// mouse again; leaving it detached would make the pointer appear stuck.
+    fn release_mouse_capture(&mut self) {
+        if self.mouse_captured {
+            self.mouse_captured = false;
+            unsafe {
+                core_graphics::display::CGAssociateMouseAndMouseCursorPosition(1);
+            }
+            let _ = core_graphics::display::CGDisplay::main().show_cursor();
+        }
+    }
+
     fn move_traffic_light(&mut self) {
         if let Some(traffic_light_position) = self.traffic_light_position {
             if self.is_fullscreen() && !self.is_exiting_fullscreen {
@@ -1165,6 +1178,8 @@ impl MacWindow {
                 background_appearance: WindowBackgroundAppearance::Opaque,
                 cursor_style: CursorStyle::Arrow,
                 cursor_visible,
+                mouse_captured: false,
+                mouse_capture_generation: 0,
                 frame_source: match &metal_frames {
                     Some(metal_frames) => FrameSource::Metal(metal_frames.clone()),
                     None => FrameSource::DisplayLink(None),
@@ -1443,9 +1458,36 @@ impl MacWindow {
     }
 }
 
+/// Releases the window's relative capture when the owning consumer drops it.
+///
+/// The generation guards against a stale owner releasing a newer capture that
+/// was started after a key-window change.
+struct MacMouseCapture(Weak<Mutex<MacWindowState>>, u64);
+
+impl gpui::PlatformMouseCapture for MacMouseCapture {
+    fn is_active(&self) -> bool {
+        self.0.upgrade().is_some_and(|state| {
+            let state = state.lock();
+            state.mouse_captured && state.mouse_capture_generation == self.1
+        })
+    }
+}
+
+impl Drop for MacMouseCapture {
+    fn drop(&mut self) {
+        if let Some(state) = self.0.upgrade() {
+            let mut state = state.lock();
+            if state.mouse_capture_generation == self.1 {
+                state.release_mouse_capture();
+            }
+        }
+    }
+}
+
 impl Drop for MacWindow {
     fn drop(&mut self) {
         let mut this = self.0.lock();
+        this.release_mouse_capture();
         // AppKit closes asynchronously, but GPUI has already removed this window.
         this.closed.store(true, Ordering::Release);
         this.request_frame_callback.take();
@@ -1515,6 +1557,32 @@ fn run_frame_callback(
 }
 
 impl PlatformWindow for MacWindow {
+    fn capture_relative_mouse(&self) -> anyhow::Result<Box<dyn gpui::PlatformMouseCapture>> {
+        let mut state = self.0.lock();
+        anyhow::ensure!(
+            !state.mouse_captured && !state.closed.load(Ordering::Acquire),
+            "window cannot capture the mouse"
+        );
+        anyhow::ensure!(
+            state.native_window().isKeyWindow(),
+            "mouse capture requires an active window"
+        );
+        let result = unsafe { core_graphics::display::CGAssociateMouseAndMouseCursorPosition(0) };
+        anyhow::ensure!(result == 0, "platform mouse capture failed ({result})");
+        if let Err(error) = core_graphics::display::CGDisplay::main().hide_cursor() {
+            unsafe {
+                core_graphics::display::CGAssociateMouseAndMouseCursorPosition(1);
+            }
+            anyhow::bail!("platform cursor hiding failed ({error})");
+        }
+        state.mouse_captured = true;
+        state.mouse_capture_generation = state.mouse_capture_generation.wrapping_add(1);
+        Ok(Box::new(MacMouseCapture(
+            Rc::downgrade(&self.0),
+            state.mouse_capture_generation,
+        )))
+    }
+
     fn bounds(&self) -> Bounds<Pixels> {
         self.0.as_ref().lock().bounds()
     }
@@ -2636,6 +2704,16 @@ fn add_mouse_tracking_area(native_view: &NSView) {
 }
 
 extern "C" fn reset_cursor_rects(this: &AnyObject, _: Sel) {
+    thread_local! {
+        static TRANSPARENT_CURSOR: Retained<NSCursor> = {
+            let image = NSImage::imageWithSize_flipped_drawingHandler(
+                NSSize::new(1.0, 1.0),
+                false,
+                &RcBlock::new(|_: NSRect| Bool::YES),
+            );
+            NSCursor::initWithImage_hotSpot(NSCursor::alloc(), &image, NSPoint::ZERO)
+        };
+    }
     // SAFETY: AppKit invokes cursor-rect updates on the main thread for GPUIView instances,
     // whose WINDOW_STATE_IVAR is initialized when the view is created. The cursor registered
     // below is a valid NSCursor.
@@ -2645,7 +2723,7 @@ extern "C" fn reset_cursor_rects(this: &AnyObject, _: Sel) {
         let window_state = get_window_state(this);
         let cursor_style = window_state.lock().cursor_style;
 
-        let cursor: *mut AnyObject = match cursor_style {
+        let cursor: *const NSCursor = match cursor_style {
             CursorStyle::Arrow => msg_send![class!(NSCursor), arrowCursor],
             CursorStyle::IBeam => msg_send![class!(NSCursor), IBeamCursor],
             CursorStyle::Crosshair => msg_send![class!(NSCursor), crosshairCursor],
@@ -2679,10 +2757,7 @@ extern "C" fn reset_cursor_rects(this: &AnyObject, _: Sel) {
             CursorStyle::DragLink => msg_send![class!(NSCursor), dragLinkCursor],
             CursorStyle::DragCopy => msg_send![class!(NSCursor), dragCopyCursor],
             CursorStyle::ContextualMenu => msg_send![class!(NSCursor), contextualMenuCursor],
-            CursorStyle::None => {
-                let _: () = msg_send![class!(NSCursor), setHiddenUntilMouseMoves: Bool::YES];
-                return;
-            }
+            CursorStyle::None => TRANSPARENT_CURSOR.with(Retained::as_ptr),
         };
 
         let bounds: NSRect = msg_send![this, bounds];
@@ -3035,7 +3110,7 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
                 // Synthetic drag is used for selecting long buffer contents while buffer is being scrolled.
                 // External file drag and drop is able to emit its own synthetic mouse events which will conflict
                 // with these ones.
-                if !lock.external_files_dragged {
+                if !lock.external_files_dragged && !lock.mouse_captured {
                     lock.synthetic_drag_counter += 1;
                     let executor = lock.foreground_executor.clone();
                     executor
@@ -3299,11 +3374,16 @@ fn report_display_change(window_state: &Rc<Mutex<MacWindowState>>) {
 extern "C" fn window_did_change_key_status(this: &AnyObject, selector: Sel, _: *mut AnyObject) {
     let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);
     let window_state = unsafe { get_window_state(this) };
-    let lock = window_state.lock();
+    let mut lock = window_state.lock();
     if lock.closed.load(Ordering::Acquire) {
         return;
     }
     let is_active = lock.native_window().isKeyWindow();
+    if !is_active {
+        // The OS keeps delivering motion to a non-key window; continuing the
+        // capture would leave the guest without any pointer to release.
+        lock.release_mouse_capture();
+    }
 
     // AppKit also unhides the cursor on activation changes, so mirror that here.
     lock.cursor_visible.store(true, Ordering::Relaxed);
@@ -3421,6 +3501,7 @@ extern "C" fn close_window(this: &AnyObject, _: Sel) {
             let window_state = get_window_state(this);
             let mut lock = window_state.as_ref().lock();
             lock.closed.store(true, Ordering::Release);
+            lock.release_mouse_capture();
             lock.request_frame_callback.take();
             match &mut lock.frame_source {
                 FrameSource::Metal(frames) => frames.replace(None),

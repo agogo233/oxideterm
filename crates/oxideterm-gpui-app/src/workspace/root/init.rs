@@ -37,7 +37,10 @@ impl WorkspaceApp {
         settings_store.settings_mut().sidebar_ui.zen_mode = false;
         if let Err(error) = ensure_bundled_workspace_backgrounds(settings_store.path()) {
             // A background-gallery failure must not prevent the workspace from opening.
-            eprintln!("failed to install built-in workspace backgrounds: {error}");
+            tracing::warn!(
+                error = %format!("{error:#}"),
+                "failed to install built-in workspace backgrounds"
+            );
         }
         let version_migration = VersionMigrationState::from_settings_path(
             settings_store.path(),
@@ -70,13 +73,16 @@ impl WorkspaceApp {
             settings.terminal.session_log.directory.as_deref(),
         );
         let session_log_retention_days = settings.terminal.session_log.retention_days.max(0) as u64;
-        cx.background_executor()
-            .spawn(async move {
-                // Cleanup is one-shot and non-fatal; it never owns or observes a terminal connection.
-                let _ =
-                    prune_terminal_session_logs(&session_log_directory, session_log_retention_days);
-            })
-            .detach();
+        if settings.terminal.session_log.directory_cleanup_safe {
+            cx.background_executor()
+                .spawn(async move {
+                    let _ = prune_terminal_session_logs(
+                        &session_log_directory,
+                        session_log_retention_days,
+                    );
+                })
+                .detach();
+        }
         oxideterm_network_proxy::install_application_proxy_policy_from_settings(
             &settings,
             &connection_store,
@@ -111,13 +117,15 @@ impl WorkspaceApp {
             .collect();
         let skill_registry = oxideterm_gpui_ai::state::skills::AiSkillCatalog::discover(
             oxideterm_skills::SkillDiscoveryOptions {
-                workspace_root: skill_workspace_root.clone(),
+                workspace_root: skill_workspace_root,
                 settings_path: Some(settings_store.path().to_path_buf()),
                 plugin_roots,
                 disabled_paths,
             },
         );
-        let local_shells = scan_shells();
+        // Use fast filesystem/PATH discovery before first frame so external probes
+        // (e.g. wsl.exe) cannot block UI startup; full discovery runs asynchronously below.
+        let local_shells = scan_shells_fast();
         let system_dark = matches!(
             window.appearance(),
             gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
@@ -182,6 +190,21 @@ impl WorkspaceApp {
                 .worker_threads(Self::WORKSPACE_ASYNC_RUNTIME_WORKER_THREADS)
                 .build()?,
         );
+        let discovery = oxideterm_discovery::DiscoveryService::shared(
+            connection_store.path(),
+            &forwarding_runtime,
+        );
+        let mut discovery_changes = discovery.subscribe();
+        let discovery_updates = cx.spawn(async move |workspace, cx| {
+            while discovery_changes.changed().await.is_ok() {
+                if workspace
+                    .update(cx, |workspace, cx| workspace.publish_discovery_catalog(cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
         cx.set_http_client(Arc::new(
             oxideterm_gpui_platform::http_client::AssetHttpClient::new(forwarding_runtime.clone())?,
         ));
@@ -201,7 +224,10 @@ impl WorkspaceApp {
                 ForwardingRegistry::new_with_event_delivery_and_store(forwarding_event_tx, store)
             }
             Err(error) => {
-                eprintln!("failed to load saved forwards store: {error}");
+                tracing::warn!(
+                    error = %format!("{error:#}"),
+                    "failed to load saved forwards store"
+                );
                 ForwardingRegistry::new_with_event_delivery(forwarding_event_tx)
             }
         };
@@ -271,6 +297,13 @@ impl WorkspaceApp {
                     cx.entity().downgrade(),
                 ),
                 finish_portable,
+                vault_dispatch: Rc::new({
+                    let owner = cx.weak_entity();
+                    move |request, cx| {
+                        let _ = owner
+                            .update(cx, |app, cx| app.handle_vault_settings_request(request, cx));
+                    }
+                }),
                 theme_picker_frame,
                 apply_theme,
             },
@@ -304,10 +337,11 @@ impl WorkspaceApp {
                 cx,
             )
         });
-        workspace_runtime.update(cx, |runtime, _cx| {
+        workspace_runtime.update(cx, |runtime, cx| {
             runtime.configure_ssh_latency(
                 settings.terminal.command_bar.enabled && settings.terminal.command_bar.ssh_latency,
                 settings.terminal.command_bar.ssh_latency_interval_secs,
+                cx,
             );
             runtime.configure_remote_shell_integration(
                 settings.terminal.remote_shell_integration_mode,
@@ -322,10 +356,6 @@ impl WorkspaceApp {
             |workspace, _runtime, event: &runtime_entity::WorkspaceRuntimeEvent, cx| {
                 workspace.enqueue_runtime_window_effect(*event, cx);
             },
-        );
-        let public_mcp = public_mcp::PublicMcpWorkspaceBridge::start(
-            settings_store.path(),
-            forwarding_runtime.handle(),
         );
         let (forwarding_worker_tx, forwarding_worker_rx) =
             delivery::ActiveDeliverySender::channel_with_wake(forwarding_delivery_wake);
@@ -410,6 +440,7 @@ impl WorkspaceApp {
             host_tools.set_messages(host_tools_messages);
             host_tools
         });
+        let host_tools_panel = Self::mount_host_tools_panel(host_tools.clone(), cx);
         let host_tool_dialogs = Self::mount_host_tool_dialogs(
             host_tools.clone(),
             tokens,
@@ -454,6 +485,13 @@ impl WorkspaceApp {
             },
         );
         let sftp_transfer_manager = Arc::new(SftpTransferManager::new());
+        let public_mcp = public_mcp::PublicMcpWorkspaceBridge::start(
+            settings_store.path(),
+            forwarding_runtime.handle(),
+            node_router.clone(),
+            sftp_transfer_manager.clone(),
+            Arc::new(forwarding_service.clone()),
+        );
         sftp_transfer_manager.apply_settings(sftp_runtime_settings_from_settings(&settings));
         let background_transfer_observation =
             Self::observe_background_transfers(sftp_transfer_manager.clone(), cx);
@@ -489,7 +527,10 @@ impl WorkspaceApp {
                 .map(|path| path.to_string_lossy().to_string())
                 .collect::<Vec<_>>(),
             Err(error) => {
-                eprintln!("failed to load background image gallery: {error}");
+                tracing::warn!(
+                    error = %format!("{error:#}"),
+                    "failed to load background image gallery"
+                );
                 Vec::new()
             }
         };
@@ -616,7 +657,7 @@ impl WorkspaceApp {
                 header: chat_header,
                 background: background_view,
                 model_trigger: model_picker.sidebar.clone(),
-                composer: composer_editor,
+                composer: composer_editor.into(),
             },
             tokens,
             i18n.clone(),
@@ -760,7 +801,9 @@ impl WorkspaceApp {
                 workspace.enqueue_plugin_window_effect(event, cx);
             },
         );
-        plugin_entity.update(cx, |plugins, _cx| plugins.start_compatibility_refresh());
+        if !settings_store.settings().general.effective_offline_mode() {
+            plugin_entity.update(cx, |plugins, _cx| plugins.start_compatibility_refresh());
+        }
         let text_input_anchors = TextInputAnchorStore::default();
         quick_commands::mount(
             &terminal,
@@ -1009,6 +1052,7 @@ impl WorkspaceApp {
                 _background_subscription: ai_background_tasks_subscription,
             },
             mosh_plugin_sessions: Arc::new(oxideterm_mosh::MoshPluginSessions::default()),
+            et_plugin_sessions: Arc::new(oxideterm_et::EtPluginSessions::default()),
             plugin_overlay_members: HashMap::new(),
             plugin_overlay_generation: 0,
             plugin_toolbar_states: HashMap::new(),
@@ -1106,6 +1150,7 @@ impl WorkspaceApp {
             standalone_sftp_tabs: HashMap::new(),
             standalone_sftp_sessions: HashMap::new(),
             ftp_sessions: HashMap::new(),
+            container_file_sessions: HashMap::new(),
             dedicated_sftp_connections: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             ssh_consumer_prompt_handler,
             ssh_consumer_managed_key_resolver,
@@ -1125,6 +1170,7 @@ impl WorkspaceApp {
             graphics_surface,
             _graphics_subscription: graphics_subscription,
             host_tools,
+            host_tools_panel,
             host_tool_dialogs,
             _host_tools_subscription: host_tools_subscription,
             cloud_sync,
@@ -1148,9 +1194,13 @@ impl WorkspaceApp {
             window_state_save_task: None,
             connection_store,
             ssh_config_sync_service: None,
+            discovery,
+            pending_discovery_opens: HashMap::new(),
+            _discovery_updates: discovery_updates,
             _session_manager_subscription: session_manager_subscription,
             remote_desktop,
             local_shells,
+            local_shells_scan: None,
             local_shell_launcher_open: false,
             local_shell_launcher_selected_id: None,
             archive_command: None,
@@ -1167,6 +1217,11 @@ impl WorkspaceApp {
         });
         let workspace_window_activation =
             cx.observe_window_activation(window, |this, window, cx| {
+                this.handle_window_activation_change(
+                    window.is_window_active(),
+                    window.is_visible(),
+                    cx,
+                );
                 if window.is_window_active() {
                     this.knowledge_sync_external_edit(false, cx);
                 } else {
@@ -1174,9 +1229,45 @@ impl WorkspaceApp {
                     this.finish_rail_resize(cx);
                 }
             });
+        cx.observe_window_visibility(window, |this, visibility, window, cx| {
+            let window_id = window.window_handle().window_id();
+            let visible = visibility.is_visible();
+            this.handle_window_visibility_change(window_id, visible, cx);
+            this.handle_window_activation_change(window.is_window_active(), visible, cx);
+        })
+        .detach();
+        // Wake event-driven plugin subscription sampling whenever core workspace
+        // entities notify, avoiding periodic background polling while idle.
+        cx.observe(&cx.entity(), |this, _, cx| {
+            this.plugin_entity.read(cx).request_subscription_sample();
+        })
+        .detach();
+        cx.observe(&workspace.tab_host, |this, _, cx| {
+            this.plugin_entity.read(cx).request_subscription_sample();
+        })
+        .detach();
+        cx.observe(&workspace.workspace_runtime, |this, _, cx| {
+            this.plugin_entity.read(cx).request_subscription_sample();
+        })
+        .detach();
+        cx.observe(&workspace.host_tools, |this, _, cx| {
+            this.plugin_entity.read(cx).request_subscription_sample();
+        })
+        .detach();
+        cx.observe(&workspace.ai.state, |this, _, cx| {
+            this.plugin_entity.read(cx).request_subscription_sample();
+        })
+        .detach();
         workspace.ai.state.update(cx, |ai, _cx| {
             ai.retain_window_observers(workspace_window_bounds, workspace_window_activation);
         });
+        let main_window_id = window.window_handle().window_id();
+        workspace.handle_window_visibility_change(main_window_id, window.is_visible(), cx);
+        workspace.handle_window_activation_change(
+            window.is_window_active(),
+            window.is_visible(),
+            cx,
+        );
         if workspace.app_lock.locked {
             workspace.focus_app_lock_screen(window, cx);
         }
@@ -1189,12 +1280,16 @@ impl WorkspaceApp {
             workspace.refresh_cli_companion_status(cx);
         }
         workspace.bootstrap_cloud_sync_controller(cx);
+        workspace.sync_et_plugin_availability(cx);
         workspace.start_public_mcp_delivery(cx);
         workspace.sync_ssh_config_sync_service();
+        workspace.reconcile_discovery_sources(cx);
+        workspace.apply_host_list_expand_groups_default(cx);
         if workspace.rails.section == SidebarSection::Connections
             && !workspace.rails.left.collapsed()
         {
             workspace.refresh_session_manager_ssh_config_hosts(cx);
+            workspace.discovery.ensure_visible();
         }
         workspace.restore_session_tree_snapshot();
         workspace.start_startup_ssh_tunnels(window, cx);
@@ -1212,8 +1307,24 @@ impl WorkspaceApp {
         workspace.sync_active_terminal_recording_elapsed_tick(cx);
         workspace.sync_active_privilege_prompt_inline_hint(cx);
         workspace.refresh_terminal_trigger_runtime(cx);
+        // Complete full local-shell discovery (including bounded WSL probing on Windows)
+        // off the UI thread and merge results once ready.
+        workspace.local_shells_scan = Some(cx.spawn(async move |workspace, cx| {
+            let discovered = cx
+                .background_executor()
+                .spawn(async move { scan_shells() })
+                .await;
+            let _ = workspace.update(cx, |workspace, cx| {
+                workspace.local_shells_scan = None;
+                if workspace.local_shells != discovered {
+                    workspace.local_shells = discovered;
+                    cx.notify();
+                }
+            });
+        }));
         cx.on_release(|workspace, cx| {
             workspace.mosh_plugin_sessions.set_available(false);
+            workspace.et_plugin_sessions.set_available(false);
             workspace.flush_main_window_state(cx);
             workspace.shutdown_terminal_trigger_runtime();
             // Shutdown ordering is security-sensitive: late broker callbacks
@@ -1239,12 +1350,19 @@ impl WorkspaceApp {
     ) -> TerminalUiPreferences {
         // The large CJK fallback is terminal-only, so keep an empty workspace
         // lean and register it immediately before the first terminal is built.
-        let cjk_font_family = &self.settings_store.settings().terminal.cjk_font_family;
+        let settings = self.settings_store.settings();
+        if let Err(error) =
+            bundled_fonts::load_terminal_font_open_critical(settings, &cx.text_system())
+        {
+            tracing::warn!(%error, "failed to load selected bundled terminal font");
+        }
+        let cjk_font_family = &settings.terminal.cjk_font_family;
         if let Err(error) =
             bundled_fonts::load_terminal_cjk_fallback_regular(&cx.text_system(), cjk_font_family)
         {
-            eprintln!(
-                "failed to load bundled CJK terminal fallback; falling back to system fonts: {error}"
+            tracing::warn!(
+                error = %format!("{error:#}"),
+                "failed to load bundled CJK terminal fallback; falling back to system fonts"
             );
         }
         self.terminal_preferences_for_background_key(tab_background_key(kind), cx)
@@ -1289,6 +1407,7 @@ impl WorkspaceApp {
                         | TerminalSessionKind::Serial
                         | TerminalSessionKind::Ble
                         | TerminalSessionKind::Mosh
+                        | TerminalSessionKind::Et
                 )
             })
             .map(|pane| pane.command_history())
@@ -1491,7 +1610,11 @@ impl WorkspaceApp {
                 SettingsCursorStyle::Bar => TerminalCursorShape::Bar,
             },
             cursor_blink: terminal.cursor_blink,
-            scrollback_lines: terminal.scrollback.clamp(500, 20_000) as usize,
+            cursor_trail: terminal.cursor_trail.clone(),
+            scrollback_lines: terminal.scrollback.clamp(
+                oxideterm_settings::TERMINAL_SCROLLBACK_MIN,
+                oxideterm_settings::TERMINAL_SCROLLBACK_MAX,
+            ) as usize,
             smooth_scroll: terminal.smooth_scroll,
             optical_bloom: terminal.optical_bloom,
             crt_effect: terminal.crt_effect,
@@ -1523,9 +1646,21 @@ impl WorkspaceApp {
             selection_requires_shift: terminal.selection_requires_shift,
             free_type_mode: terminal.free_type_mode,
             autosuggest_enabled: terminal.autosuggest.enabled,
+            ssh_client_side_history_fallback: terminal.autosuggest.ssh_client_side_history_fallback,
             backspace_sequence: terminal.backspace_sequence,
             delete_sequence: terminal.delete_sequence,
             bidi_enabled: terminal.unicode.bidi_enabled,
+            unicode_width_policy: match terminal.unicode.width_mode {
+                oxideterm_settings::TerminalUnicodeWidthMode::Auto => {
+                    oxideterm_terminal::UnicodeWidthPolicy::Auto
+                }
+                oxideterm_settings::TerminalUnicodeWidthMode::Codepoint => {
+                    oxideterm_terminal::UnicodeWidthPolicy::Codepoint
+                }
+                oxideterm_settings::TerminalUnicodeWidthMode::Grapheme => {
+                    oxideterm_terminal::UnicodeWidthPolicy::Grapheme
+                }
+            },
             current_directory_awareness_enabled: terminal.command_bar.current_directory_awareness,
             command_marks_enabled: terminal.command_marks.enabled,
             command_folding_enabled: terminal.command_marks.folding_enabled,
@@ -1535,6 +1670,48 @@ impl WorkspaceApp {
             command_history: SharedTerminalCommandHistory::default(),
             terminal_encoding: session_terminal_encoding(terminal.terminal_encoding),
             show_performance_overlay: terminal.show_fps_overlay,
+            performance_overlay_labels: TerminalPerformanceOverlayLabels {
+                tier_boost: self.i18n.t("terminal.performance_overlay.tier_boost"),
+                tier_normal: self.i18n.t("terminal.performance_overlay.tier_normal"),
+                tier_idle: self.i18n.t("terminal.performance_overlay.tier_idle"),
+                backend_local: self.i18n.t("terminal.performance_overlay.backend_local"),
+                backend_ssh: self.i18n.t("terminal.performance_overlay.backend_ssh"),
+                backend_telnet: self.i18n.t("terminal.performance_overlay.backend_telnet"),
+                backend_mosh: self.i18n.t("terminal.performance_overlay.backend_mosh"),
+                backend_et: self.i18n.t("terminal.performance_overlay.backend_et"),
+                backend_serial: self.i18n.t("terminal.performance_overlay.backend_serial"),
+                backend_ble: self.i18n.t("terminal.performance_overlay.backend_ble"),
+                backend_container: self
+                    .i18n
+                    .t("terminal.performance_overlay.backend_container"),
+                expand: self.i18n.t("terminal.performance_overlay.expand"),
+                collapse: self.i18n.t("terminal.performance_overlay.collapse"),
+                copy: self.i18n.t("terminal.performance_overlay.copy"),
+                copied: self.i18n.t("terminal.performance_overlay.copied"),
+                section_render: self.i18n.t("terminal.performance_overlay.section_render"),
+                section_input: self.i18n.t("terminal.performance_overlay.section_input"),
+                section_io: self.i18n.t("terminal.performance_overlay.section_io"),
+                section_activity: self.i18n.t("terminal.performance_overlay.section_activity"),
+                frame: self.i18n.t("terminal.performance_overlay.frame"),
+                snapshot: self.i18n.t("terminal.performance_overlay.snapshot"),
+                layout: self.i18n.t("terminal.performance_overlay.layout"),
+                paint: self.i18n.t("terminal.performance_overlay.paint"),
+                cache_hit: self.i18n.t("terminal.performance_overlay.cache_hit"),
+                scrollback: self.i18n.t("terminal.performance_overlay.scrollback"),
+                memory: self.i18n.t("terminal.performance_overlay.memory"),
+                writes_per_sec: self.i18n.t("terminal.performance_overlay.writes_per_sec"),
+                pending: self.i18n.t("terminal.performance_overlay.pending"),
+                drained: self.i18n.t("terminal.performance_overlay.drained"),
+                max_chunk: self.i18n.t("terminal.performance_overlay.max_chunk"),
+                drain: self.i18n.t("terminal.performance_overlay.drain"),
+                drain_p95: self.i18n.t("terminal.performance_overlay.drain_p95"),
+                processing: self.i18n.t("terminal.performance_overlay.processing"),
+                lock_wait: self.i18n.t("terminal.performance_overlay.lock_wait"),
+                scroll_snapshot: self.i18n.t("terminal.performance_overlay.scroll_snapshot"),
+                search: self.i18n.t("terminal.performance_overlay.search"),
+                image_prepare: self.i18n.t("terminal.performance_overlay.image_prepare"),
+                lines_unit: self.i18n.t("terminal.performance_overlay.lines_unit"),
+            },
             render_policy: self.render_policy,
             background: self.terminal_background_preferences(background_key).map(
                 |mut background| {
@@ -1546,6 +1723,9 @@ impl WorkspaceApp {
             paste_labels: TerminalPasteLabels {
                 edit_title: self.i18n.t("terminal.paste.edit_title"),
                 strip_fence: self.i18n.t("terminal.paste.strip_fence"),
+                send_by_line: self.i18n.t("terminal.paste.send_by_line"),
+                stop_sending: self.i18n.t("terminal.paste.stop_sending"),
+                interrupted: self.i18n.t("terminal.paste.interrupted"),
                 undo: self.i18n.t("terminal.paste.undo"),
                 redo: self.i18n.t("terminal.paste.redo"),
                 editor_menu: oxideterm_gpui_editor::EditorContextMenuLabels {
@@ -1708,6 +1888,7 @@ impl WorkspaceApp {
                 directory_template: session_log_settings.directory_template.clone(),
                 include_control_sequences: session_log_settings.include_control_sequences,
                 retention_days: session_log_settings.retention_days.max(0) as u64,
+                allow_retention_cleanup: session_log_settings.directory_cleanup_safe,
                 // Zero is the explicit unlimited setting; positive values keep a byte boundary.
                 max_file_bytes: u64::try_from(session_log_settings.max_file_size_mib)
                     .ok()
@@ -1974,6 +2155,10 @@ pub(in crate::workspace) fn terminal_preference_overrides(
             ConnectionTerminalBellPolicy::Inherit => TerminalBellPolicy::Inherit,
             ConnectionTerminalBellPolicy::Silent => TerminalBellPolicy::Silent,
             ConnectionTerminalBellPolicy::TabHighlight => TerminalBellPolicy::TabHighlight,
+            ConnectionTerminalBellPolicy::SoftFlash => TerminalBellPolicy::SoftFlash,
+            ConnectionTerminalBellPolicy::EdgeGlow => TerminalBellPolicy::EdgeGlow,
+            ConnectionTerminalBellPolicy::CursorPulse => TerminalBellPolicy::CursorPulse,
+            ConnectionTerminalBellPolicy::HeaderStrip => TerminalBellPolicy::HeaderStrip,
         }),
     }
 }

@@ -5,8 +5,7 @@ workspace = true
 name = "oxideterm-gpui-terminal"
 edition.workspace = true
 license.workspace = true
-version.workspace = true
-
+version = "0.1.0"
 [features]
 bench = ["oxideterm-gpui-terminal-view/bench"]
 
@@ -42,6 +41,8 @@ parking_lot.workspace = true
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde_json.workspace = true
 tempfile = "3.23"
+tokio-util.workspace = true
+tracing.workspace = true
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
 vte.workspace = true
@@ -56,6 +57,9 @@ criterion = { version = "0.8.2", features = ["html_reports"] }
 gpui = { workspace = true, features = ["bench", "test-support"] }
 gpui_platform = { workspace = true, features = ["font-kit", "bench-support"] }
 
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui_apple = { package = "gpui-pre-apple", path = "../gpui-pre/gpui_apple", features = ["font-kit"] }
+
 [[bench]]
 name = "terminal_render"
 harness = false
@@ -64,3 +68,4 @@ required-features = ["bench"]
 [[bench]]
 name = "image_cache"
 harness = false
+required-features = ["bench"]

@@ -16,9 +16,9 @@ use oxideterm_ssh::{ConnectionConsumer, SshConnectionHandle, SshConnectionRegist
 
 use crate::{
     ApplySavedForwardsSyncSnapshotResult, ForwardEvent, ForwardEventDeliverySender, ForwardRule,
-    ForwardingError, ForwardingManager, OwnedForwardImportRecord, PersistedForward,
-    PortDetectionProfiler, PortDetectionSnapshot, SavedForwardCheckpoint, SavedForwardError,
-    SavedForwardStore, SavedForwardsSyncSnapshot,
+    ForwardRuleSnapshot, ForwardingError, ForwardingManager, OwnedForwardImportRecord,
+    PersistedForward, PortDetectionProfiler, PortDetectionSnapshot, SavedForwardCheckpoint,
+    SavedForwardError, SavedForwardStore, SavedForwardsSyncSnapshot,
 };
 
 const REGISTRY_RUNNING: u8 = 0;
@@ -141,6 +141,19 @@ impl ForwardingRegistry {
         Arc<ForwardingManager>,
         Vec<Result<ForwardRule, ForwardingError>>,
     ) {
+        self.register_or_rebind_with_policy(session_id, ssh_connection, |_| true)
+            .await
+    }
+
+    pub async fn register_or_rebind_with_policy(
+        &self,
+        session_id: impl Into<String>,
+        ssh_connection: SshConnectionHandle,
+        allows: impl Fn(&ForwardRule) -> bool,
+    ) -> (
+        Arc<ForwardingManager>,
+        Vec<Result<ForwardRule, ForwardingError>>,
+    ) {
         let session_id = session_id.into();
         let existing_manager = self.get(&session_id);
         let previous_connection_id = existing_manager.as_ref().and_then(|manager| {
@@ -166,7 +179,9 @@ impl ForwardingRegistry {
         let manager = self.register(session_id.clone(), ssh_connection.clone());
         let restored = if let Some(connection) = previous_connection_id {
             self.stop_session_port_profiler(&session_id, &connection);
-            manager.restore_saved_forwards(ssh_connection).await
+            manager
+                .restore_allowed_forwards(ssh_connection, allows)
+                .await
         } else {
             Vec::new()
         };
@@ -454,6 +469,32 @@ impl ForwardingRegistry {
             }
         }
         counts
+    }
+
+    pub fn list_forward_snapshots_by_connection(
+        &self,
+    ) -> HashMap<String, Vec<ForwardRuleSnapshot>> {
+        let mut by_connection: HashMap<String, Vec<ForwardRuleSnapshot>> = HashMap::new();
+        for manager in self.managers.iter() {
+            let snapshots = manager.list_forward_snapshots();
+            if snapshots.is_empty() {
+                continue;
+            }
+            let connection_id = manager.ssh_connection_handle().connection_id().to_owned();
+            by_connection
+                .entry(connection_id)
+                .or_default()
+                .extend(snapshots);
+        }
+        for rules in by_connection.values_mut() {
+            rules.sort_by(|left, right| {
+                left.rule
+                    .bind_port
+                    .cmp(&right.rule.bind_port)
+                    .then_with(|| left.rule.id.cmp(&right.rule.id))
+            });
+        }
+        by_connection
     }
 
     pub fn session_ids(&self) -> Vec<String> {

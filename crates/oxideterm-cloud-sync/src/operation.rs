@@ -9,10 +9,10 @@ use std::{
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
 use oxideterm_connections::{
-    BleProfilesSyncSnapshot, ConnectionStore, MoshProfilesSyncSnapshot,
-    RemoteDesktopProfilesSyncSnapshot, SavedConnectionsConflictStrategy,
-    SavedConnectionsSyncSnapshot, SerialProfilesSyncSnapshot, StandaloneSftpProfilesSyncSnapshot,
-    TelnetProfilesSyncSnapshot,
+    BleProfilesSyncSnapshot, ConnectionStore, ContainerProfilesSyncSnapshot,
+    EtProfilesSyncSnapshot, MoshProfilesSyncSnapshot, RemoteDesktopProfilesSyncSnapshot,
+    SavedConnectionsConflictStrategy, SavedConnectionsSyncSnapshot, SerialProfilesSyncSnapshot,
+    StandaloneSftpProfilesSyncSnapshot, TelnetProfilesSyncSnapshot,
     oxide_file::{
         AppSettingsSectionPreview, EncryptedPortableSecret, ImportConflictStrategy, ImportPreview,
         ImportResultEnvelope, OxideBatchDecryptionContext, OxideBatchEncryptionContext,
@@ -37,8 +37,8 @@ use crate::{
     StructuredLocalState, StructuredManifest, StructuredManifestSections, StructuredObjectEntry,
     StructuredSectionRevisions,
     backend::{CloudSyncBackend, RemoteMetadata, RemoteUploadObject},
-    ble_profiles_object_path, connections_object_path, forwards_object_path,
-    mosh_profiles_object_path,
+    ble_profiles_object_path, connections_object_path, container_profiles_object_path,
+    et_profiles_object_path, forwards_object_path, mosh_profiles_object_path,
     progress::{
         CloudSyncProgressSink, CloudSyncProgressStage, report_fractional_progress, report_progress,
     },
@@ -76,11 +76,14 @@ impl CloudSyncOperationGuard {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if active.is_some() {
             if skip_if_busy {
+                tracing::debug!(kind = ?kind, active = ?*active, "Skipped cloud sync operation while busy");
                 return Ok(None);
             }
+            tracing::warn!(kind = ?kind, active = ?*active, "Rejected concurrent cloud sync operation");
             bail!("operation_in_progress: another cloud sync operation is already running");
         }
         *active = Some(kind);
+        tracing::info!(kind = ?kind, "Started cloud sync operation");
         Ok(Some(CloudSyncOperationPermit {
             guard: self.clone(),
             kind,
@@ -144,9 +147,11 @@ pub struct StructuredUploadItemFilter {
     pub forward_ids: Option<BTreeSet<String>>,
     pub quick_command_ids: Option<BTreeSet<String>>,
     pub serial_profile_ids: Option<BTreeSet<String>>,
+    pub container_profile_ids: Option<BTreeSet<String>>,
     pub ble_profile_ids: Option<BTreeSet<String>>,
     pub telnet_profile_ids: Option<BTreeSet<String>>,
     pub mosh_profile_ids: Option<BTreeSet<String>>,
+    pub et_profile_ids: Option<BTreeSet<String>>,
     pub remote_desktop_profile_ids: Option<BTreeSet<String>>,
 }
 
@@ -213,18 +218,22 @@ pub struct StructuredPreview {
     pub forwards_snapshot: Option<SavedForwardsSyncSnapshot>,
     pub quick_commands_snapshot_json: Option<String>,
     pub serial_profiles_snapshot: Option<SerialProfilesSyncSnapshot>,
+    pub container_profiles_snapshot: Option<ContainerProfilesSyncSnapshot>,
     pub ble_profiles_snapshot: Option<BleProfilesSyncSnapshot>,
     pub telnet_profiles_snapshot: Option<TelnetProfilesSyncSnapshot>,
     pub mosh_profiles_snapshot: Option<MoshProfilesSyncSnapshot>,
+    pub et_profiles_snapshot: Option<EtProfilesSyncSnapshot>,
     pub standalone_sftp_profiles_snapshot: Option<StandaloneSftpProfilesSyncSnapshot>,
     pub remote_desktop_profiles_snapshot: Option<RemoteDesktopProfilesSyncSnapshot>,
     pub base_connections_snapshot: Option<SavedConnectionsSyncSnapshot>,
     pub base_forwards_snapshot: Option<SavedForwardsSyncSnapshot>,
     pub base_quick_commands_snapshot_json: Option<String>,
     pub base_serial_profiles_snapshot: Option<SerialProfilesSyncSnapshot>,
+    pub base_container_profiles_snapshot: Option<ContainerProfilesSyncSnapshot>,
     pub base_ble_profiles_snapshot: Option<BleProfilesSyncSnapshot>,
     pub base_telnet_profiles_snapshot: Option<TelnetProfilesSyncSnapshot>,
     pub base_mosh_profiles_snapshot: Option<MoshProfilesSyncSnapshot>,
+    pub base_et_profiles_snapshot: Option<EtProfilesSyncSnapshot>,
     pub base_standalone_sftp_profiles_snapshot: Option<StandaloneSftpProfilesSyncSnapshot>,
     pub base_remote_desktop_profiles_snapshot: Option<RemoteDesktopProfilesSyncSnapshot>,
     pub sensitive_credentials_entry: Option<Vec<u8>>,
@@ -268,9 +277,11 @@ impl StructuredPreview {
             forwards: self.forwards_snapshot.is_some(),
             quick_commands: self.quick_commands_snapshot_json.is_some(),
             serial_profiles: self.serial_profiles_snapshot.is_some(),
+            container_profiles: self.container_profiles_snapshot.is_some(),
             ble_profiles: self.ble_profiles_snapshot.is_some(),
             telnet_profiles: self.telnet_profiles_snapshot.is_some(),
             mosh_profiles: self.mosh_profiles_snapshot.is_some(),
+            et_profiles: self.et_profiles_snapshot.is_some(),
             remote_desktop_profiles: self.remote_desktop_profiles_snapshot.is_some(),
             sensitive_credentials: self.sensitive_credentials_entry.is_some(),
             app_settings_sections: self.app_settings_entries.keys().cloned().collect(),

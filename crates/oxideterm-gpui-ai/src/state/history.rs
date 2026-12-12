@@ -426,7 +426,7 @@ fn metadata(conversation: &AiConversation) -> AiConversation {
 }
 
 impl AiWorkspaceEntity {
-    pub(crate) fn committed_history(&mut self) -> futures::channel::oneshot::Receiver<bool> {
+    pub fn committed_history(&mut self) -> futures::channel::oneshot::Receiver<bool> {
         let (sender, receiver) = futures::channel::oneshot::channel();
         self.after_history_commit(Box::new(sender));
         receiver
@@ -915,6 +915,23 @@ impl AiWorkspaceEntity {
         self.history_created(&id);
         id
     }
+    pub fn create_background_conversation(
+        &mut self,
+        id: String,
+        title: String,
+        now: i64,
+    ) -> String {
+        // Insert a new conversation without changing active_conversation_id so
+        // cross-conversation delivery never steals focus from the user's open chat.
+        let previous_active = self.conversation_state.active_conversation_id.clone();
+        let created_id = self
+            .conversation_state
+            .create_conversation(id, Some(title), now, None);
+        self.conversation_state.active_conversation_id = previous_active;
+        self.history_created(&created_id);
+        created_id
+    }
+
     pub fn ensure_conversation(
         &mut self,
         id: String,

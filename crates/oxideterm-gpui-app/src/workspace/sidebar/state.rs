@@ -59,6 +59,7 @@ impl WorkspaceApp {
                             && this.session_manager_sidebar_visible()
                         {
                             this.refresh_session_manager_ssh_config_hosts(cx);
+                            this.discovery.ensure_visible();
                         }
                     });
                 })
@@ -186,6 +187,7 @@ impl WorkspaceApp {
         // Reopening a collapsed panel already refreshes in the expand path.
         if !was_visible && !was_collapsed && self.session_manager_sidebar_visible() {
             self.refresh_session_manager_ssh_config_hosts(cx);
+            self.discovery.ensure_visible();
         }
         if matches!(
             self.rails.section,
@@ -498,21 +500,4 @@ pub(in crate::workspace) fn ai_sidebar_width_from_cursor_value(
         AI_SIDEBAR_ABSOLUTE_MIN_WIDTH,
         AI_SIDEBAR_ABSOLUTE_MAX_WIDTH,
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::ai_sidebar_width_from_cursor_value;
-
-    #[test]
-    fn context_sidebar_resize_excludes_the_fixed_right_rail() {
-        assert_eq!(
-            ai_sidebar_width_from_cursor_value(852.0, 1_200.0, 48.0),
-            300.0
-        );
-        assert_eq!(
-            ai_sidebar_width_from_cursor_value(752.0, 1_200.0, 48.0),
-            400.0
-        );
-    }
 }

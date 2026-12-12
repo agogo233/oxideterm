@@ -117,6 +117,28 @@ impl NodeRouter {
         self.runtime.metadata_snapshot(node_id)
     }
 
+    pub fn node_ssh_tools(
+        &self,
+        node_id: &NodeId,
+    ) -> Option<oxideterm_connections::ConnectionSshTools> {
+        self.runtime.ssh_tools(node_id)
+    }
+
+    pub fn available_node_ssh_tools(
+        &self,
+        node_id: &NodeId,
+    ) -> Option<oxideterm_connections::ConnectionSshTools> {
+        self.runtime.available_ssh_tools(node_id)
+    }
+
+    pub fn update_node_ssh_tools(
+        &self,
+        node_id: &NodeId,
+        tools: oxideterm_connections::ConnectionSshTools,
+    ) -> bool {
+        self.runtime.update_node_ssh_tools(node_id, tools)
+    }
+
     /// Returns the secret-bearing runtime snapshot only to explicit connection actions.
     pub fn node_runtime_snapshot(&self, node_id: &NodeId) -> Option<NodeRuntimeSnapshot> {
         self.runtime.snapshot(node_id)
@@ -185,8 +207,11 @@ impl NodeRouter {
         &self,
         parent_id: NodeId,
         config: SshConfig,
+        saved_connection_id: Option<String>,
+        saved_prefix_count: usize,
     ) -> Result<NodeId, RouteError> {
-        self.runtime.drill_down(parent_id, config)
+        self.runtime
+            .drill_down(parent_id, config, saved_connection_id, saved_prefix_count)
     }
 
     pub fn expand_temporary_chain(
@@ -350,6 +375,11 @@ impl NodeRouter {
         let runtime_snapshot = self
             .node_runtime_snapshot(node_id)
             .ok_or_else(|| RouteError::NodeNotFound(node_id.0.clone()))?;
+        if runtime_snapshot.config.discovery_origin.is_some() {
+            return Err(RouteError::CapabilityUnavailable(
+                "Discovery terminal does not authorize a dedicated connection".into(),
+            ));
+        }
         let parent_connection_id = runtime_snapshot
             .parent_id
             .map(|parent_id| {
@@ -388,18 +418,19 @@ impl NodeRouter {
             .get(&connection_id)
             .ok_or_else(|| RouteError::NotConnected(node_id.0.clone()))?;
         let connection = connection_info_for_runtime(&handle);
-        self.bind_connection_snapshot(node_id, connection)
+        self.bind_connection_snapshot(node_id, connection, None)
     }
 
     fn bind_connection_snapshot(
         &self,
         node_id: &NodeId,
         connection: ConnectionInfo,
+        replacement: Option<&SshConfig>,
     ) -> Result<NodeStateEvent, RouteError> {
         let connection_id = &connection.connection_id;
         let previous = self.runtime.connection_id_for_node(node_id);
         self.runtime
-            .bind_connection(node_id, connection_id.clone(), &connection)?;
+            .bind_connection(node_id, connection_id.clone(), &connection, replacement)?;
         if let Some(previous) = previous.filter(|id| id != connection_id) {
             self.emitter.unbind_node(&previous, node_id);
             self.registry.release(
@@ -525,15 +556,18 @@ impl NodeRouter {
         self.runtime.connection_id_for_node(node_id)
     }
 
+    pub(crate) fn node_remote_env(&self, node_id: &NodeId) -> Option<crate::RemoteEnvInfo> {
+        self.connection_id_for_node(node_id)
+            .and_then(|connection_id| self.registry.get(&connection_id))
+            .and_then(|handle| handle.remote_env())
+    }
+
     /// Keeps the exact transport alive while work crosses a queue or an async ownership boundary.
     pub fn lease_connection_handoff(
         &self,
         connection_id: &str,
     ) -> Option<crate::ConnectionConsumerLease> {
-        self.registry.lease_consumer(
-            connection_id,
-            ConnectionConsumer::NodeRouter(format!("handoff:{}", Uuid::new_v4())),
-        )
+        self.registry.lease_connection_handoff(connection_id)
     }
 
     pub fn bind_established_connection(
@@ -549,7 +583,13 @@ impl NodeRouter {
         if readiness_for_connection(&connection) != NodeReadiness::Ready {
             return Err(RouteError::NotConnected(node_id.0.clone()));
         }
-        self.bind_connection_snapshot(node_id, connection)?;
+        let config = handoff.handle().config();
+        let replacement = config
+            .discovery_origin
+            .as_ref()
+            .and_then(|origin| origin.reconnect_from.as_ref())
+            .map(|_| config);
+        self.bind_connection_snapshot(node_id, connection, replacement)?;
         Ok(handoff)
     }
 

@@ -19,6 +19,7 @@ pub fn auth_label(auth_type: AuthType) -> String {
         AuthType::Certificate => "Certificate",
         AuthType::KeyboardInteractive => "Keyboard Interactive",
         AuthType::Agent => "Agent",
+        AuthType::Shared => "Shared",
     }
     .to_string()
 }
@@ -95,6 +96,9 @@ pub fn session_manager_row_menu_selection_target(
         SessionManagerRowActionTarget::Serial(id) => {
             Some(SessionManagerSelectionTarget::Serial(id.clone()))
         }
+        SessionManagerRowActionTarget::Container(id) => {
+            Some(SessionManagerSelectionTarget::Container(id.clone()))
+        }
         SessionManagerRowActionTarget::Ble(id) => {
             Some(SessionManagerSelectionTarget::Ble(id.clone()))
         }
@@ -110,6 +114,9 @@ pub fn session_manager_row_menu_selection_target(
         SessionManagerRowActionTarget::Mosh(id) => {
             Some(SessionManagerSelectionTarget::Mosh(id.clone()))
         }
+        SessionManagerRowActionTarget::Et(id) => {
+            Some(SessionManagerSelectionTarget::Et(id.clone()))
+        }
         SessionManagerRowActionTarget::StandaloneSftp(id) => {
             Some(SessionManagerSelectionTarget::StandaloneSftp(id.clone()))
         }
@@ -117,6 +124,8 @@ pub fn session_manager_row_menu_selection_target(
             Some(SessionManagerSelectionTarget::RemoteDesktop(id.clone()))
         }
         SessionManagerRowActionTarget::SshConfig(_)
+        | SessionManagerRowActionTarget::DiscoverySource(_)
+        | SessionManagerRowActionTarget::Discovery(_)
         | SessionManagerRowActionTarget::GroupRoot
         | SessionManagerRowActionTarget::Group(_) => None,
     }

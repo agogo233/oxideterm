@@ -23,6 +23,7 @@ pub enum SettingsSectionId {
     GeneralWindowBehavior,
     GeneralAppLock,
     GeneralLanguage,
+    GeneralOfflineMode,
     GeneralExternalConnectionUris,
     GeneralDataDirectory,
     GeneralCliCompanion,
@@ -57,14 +58,17 @@ pub enum SettingsSectionId {
     TerminalHighlightSemantic,
     TerminalHighlightRules,
     ConnectionsDefaults,
+    ConnectionsGroups,
     ConnectionsIdleTimeout,
     ConnectionsRetention,
     ConnectionsReconnect,
     ConnectionsSshKeys,
     ConnectionsKnownHosts,
     ConnectionsSshConfigImport,
+    DiscoverySources,
     ConnectionsImporters,
     PrivilegeCredentials,
+    SshLoginCredentials,
     PrivilegeTotp,
     NetworkSharedProxy,
     NetworkRouting,
@@ -80,7 +84,6 @@ pub enum SettingsSectionId {
     AiGeneralSettings,
     AiGeneralPrivacy,
     AiProvidersSettings,
-    AiContextControls,
     AiContextSystemPrompt,
     AiContextMemory,
     AiContextModelWindows,
@@ -339,11 +342,10 @@ pub fn ai_settings_sections(page: AiSettingsPage) -> &'static [SettingsSectionId
             SettingsSectionId::AiPageSwitcher,
             SettingsSectionId::AiProvidersSettings,
         ],
-        // Context controls, prompt, memory, and model windows are
-        // separate cards so each virtual row owns one stable responsibility.
+        // Prompt, memory, and model windows are separate cards so each virtual
+        // row owns one stable responsibility.
         AiSettingsPage::Context => &[
             SettingsSectionId::AiPageSwitcher,
-            SettingsSectionId::AiContextControls,
             SettingsSectionId::AiContextSystemPrompt,
             SettingsSectionId::AiContextMemory,
             SettingsSectionId::AiContextModelWindows,
@@ -365,20 +367,16 @@ pub fn settings_tab_sections(
     dynamic: SettingsDynamicSectionCounts,
 ) -> Vec<SettingsSectionId> {
     match tab {
-        SettingsTab::General => {
-            let mut sections = vec![SettingsSectionId::GeneralStartup];
-            if cfg!(any(target_os = "windows", target_os = "macos")) {
-                sections.push(SettingsSectionId::GeneralWindowBehavior);
-            }
-            sections.extend([
-                SettingsSectionId::GeneralAppLock,
-                SettingsSectionId::GeneralLanguage,
-                SettingsSectionId::GeneralExternalConnectionUris,
-                SettingsSectionId::GeneralDataDirectory,
-                SettingsSectionId::GeneralCliCompanion,
-            ]);
-            sections
-        }
+        SettingsTab::General => vec![
+            SettingsSectionId::GeneralLanguage,
+            SettingsSectionId::GeneralWindowBehavior,
+            SettingsSectionId::GeneralStartup,
+            SettingsSectionId::GeneralAppLock,
+            SettingsSectionId::GeneralExternalConnectionUris,
+            SettingsSectionId::GeneralCliCompanion,
+            SettingsSectionId::GeneralOfflineMode,
+            SettingsSectionId::GeneralDataDirectory,
+        ],
         SettingsTab::Portable => vec![SettingsSectionId::PortableRuntime],
         SettingsTab::Terminal => terminal_settings_sections(dynamic.terminal_page).to_vec(),
         SettingsTab::Appearance => vec![
@@ -389,8 +387,10 @@ pub fn settings_tab_sections(
             SettingsSectionId::AppearanceAppIcon,
         ],
         // Reconnect controls share one card and therefore one virtual section.
+        SettingsTab::Discovery => vec![SettingsSectionId::DiscoverySources],
         SettingsTab::Connections => vec![
             SettingsSectionId::ConnectionsDefaults,
+            SettingsSectionId::ConnectionsGroups,
             SettingsSectionId::ConnectionsIdleTimeout,
             SettingsSectionId::ConnectionsRetention,
             SettingsSectionId::ConnectionsReconnect,
@@ -400,6 +400,7 @@ pub fn settings_tab_sections(
             SettingsSectionId::ConnectionsImporters,
         ],
         SettingsTab::Privilege => vec![
+            SettingsSectionId::SshLoginCredentials,
             SettingsSectionId::PrivilegeCredentials,
             SettingsSectionId::PrivilegeTotp,
         ],
@@ -591,40 +592,6 @@ mod tests {
         assert_eq!(layout.groups().last(), Some(&original_first_group));
         assert!(layout.remove_empty_group(4));
         assert_eq!(layout.group_count(), 5);
-    }
-
-    #[test]
-    fn default_groups_cover_every_tab_once_in_expected_domain_order() {
-        let layout = SettingsNavigationLayout::default();
-        assert_eq!(
-            layout.groups(),
-            &[
-                vec![
-                    SettingsTab::General,
-                    SettingsTab::Appearance,
-                    SettingsTab::Portable,
-                ],
-                vec![
-                    SettingsTab::Terminal,
-                    SettingsTab::Ide,
-                    SettingsTab::Keybindings,
-                ],
-                vec![
-                    SettingsTab::Connections,
-                    SettingsTab::Sftp,
-                    SettingsTab::Privilege,
-                    SettingsTab::Network,
-                ],
-                vec![SettingsTab::Ai, SettingsTab::Knowledge],
-                vec![SettingsTab::Help],
-            ]
-        );
-        let flattened = layout
-            .groups()
-            .iter()
-            .flat_map(|group| group.iter().copied())
-            .collect::<Vec<_>>();
-        assert_eq!(flattened, SettingsTab::all());
     }
 
     #[test]

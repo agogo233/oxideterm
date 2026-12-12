@@ -1,5 +1,8 @@
 {
   "sessionManager": {
+    "browser_load_failed": "Gespeicherte Verbindungen konnten nicht geladen werden. Änderungen bleiben in diesem Tab.",
+    "browser_not_saved": "Die Änderungen sind nur in diesem Tab verfügbar. Erlaube die Speicherung von Websitedaten und speichere erneut.",
+    "browser_conflict": "Ein anderer Tab hat die Verbindungen geändert. Deine Änderungen wurden nicht gespeichert. Lade die Seite neu, um die gespeicherten Versionen zu sehen.",
     "title": "Sitzungsmanager",
     "toolbar": {
       "search_placeholder": "Verbindungen suchen...",
@@ -25,6 +28,7 @@
       "no_groups": "Es wurden noch keine Gruppen erstellt.",
       "delete_group": "Gruppe löschen",
       "new_subgroup": "Neue Untergruppe",
+      "connect_group": "Gruppe verbinden",
       "confirm_delete_group": "Gruppe \"{{name}}\" löschen? Gespeicherte Sitzungen dieser Gruppe und ihrer Untergruppen werden in Nicht gruppiert verschoben."
     },
     "table": {
@@ -67,7 +71,10 @@
       "title": "Stapelaktionen",
       "delete": "Auswahl löschen",
       "move_to_group": "In Gruppe verschieben",
-      "add_tags": "Tags hinzufügen"
+      "add_tags": "Tags hinzufügen",
+      "select": "Auswählen",
+      "done": "Fertig",
+      "selected_of_total": "{{selected}} / {{total}} ausgewählt"
     },
     "tags": {
       "add_tag": "Tag hinzufügen...",
@@ -78,6 +85,8 @@
       "connections_deleted": "{{count}} Verbindungen gelöscht",
       "connection_duplicated": "Verbindung dupliziert",
       "connection_not_found": "Gespeicherte Verbindung wurde nicht gefunden",
+      "connect_group_skipped": "{{count}} Profile benötigen Zugangsdaten oder eine Korrektur, bevor sie verbunden werden",
+      "connect_group_skipped_more": "+ {{count}} weitere",
       "group_created": "Gruppe erstellt",
       "create_group_failed": "Gruppe konnte nicht erstellt werden",
       "group_renamed": "Gruppe umbenannt",
@@ -334,6 +343,13 @@
       "preset_aws_name": "Standardvorlage - AWS",
       "apply_blocked_issues": "Beheben Sie zuerst die aufgeführten Probleme",
       "templates_load_failed": "Gespeicherte Vorlagen konnten nicht gelesen werden"
+    },
+    "container_profiles": {
+      "delete": "Löschen",
+      "open_failed": "Container-Profil konnte nicht geöffnet werden",
+      "container_not_found": "Kein Container passt zum gespeicherten Namen; er wurde möglicherweise entfernt oder umbenannt.",
+      "confirm_delete": "Container-Profil „{{name}}“ löschen?",
+      "delete_failed": "Container-Profil konnte nicht gelöscht werden"
     }
   }
 }

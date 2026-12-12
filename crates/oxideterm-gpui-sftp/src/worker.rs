@@ -74,6 +74,13 @@ impl SftpWorkspaceEntity {
     }
 
     pub fn activate_view(&mut self, surface_id: SftpSurfaceId, remote_id: SftpRemoteId) {
+        if self.current_surface_id != Some(surface_id)
+            || self.current_remote_id.as_ref() != Some(&remote_id)
+        {
+            self.sync_browsing = false;
+            self.bookmark_menu = None;
+            self.folder_picker_task = None;
+        }
         self.pair_primary_remote_id = None;
         self.pair_primary_loading = false;
         self.current_surface_id = Some(surface_id);
@@ -111,7 +118,7 @@ impl SftpWorkspaceEntity {
         self.remote_path = remembered_remote.clone();
         self.remote_path_input = remembered_remote;
         self.remote_path_completion.dismiss();
-        self.remote_path_completion_pending_selection = None;
+        self.completion_selection.clear();
         self.remote_files.clear();
         self.remote_selected.clear();
         self.remote_last_selected = None;
@@ -133,7 +140,21 @@ impl SftpWorkspaceEntity {
         primary_initial_path: Option<String>,
     ) {
         self.activate_view(surface_id, secondary_remote_id);
+        self.set_primary_endpoint(primary_remote_id, primary_initial_path);
+    }
+
+    /// Replacing the left endpoint must not restart or clear the right directory.
+    pub fn set_primary_endpoint(
+        &mut self,
+        primary_remote_id: SftpRemoteId,
+        primary_initial_path: Option<String>,
+    ) {
+        self.completion_selection.remove(&SftpPane::Local);
+        self.local_path_completion.dismiss();
         self.pair_primary_remote_id = Some(primary_remote_id.clone());
+        self.sync_browsing = false;
+        self.bookmark_menu = None;
+        self.folder_picker_task = None;
         let path = primary_initial_path
             .filter(|path| !path.trim().is_empty())
             .or_else(|| self.local_path_by_remote.get(&primary_remote_id).cloned())
@@ -165,6 +186,7 @@ impl SftpWorkspaceEntity {
                 .insert(remote_id.clone(), self.remote_path.clone());
         }
         self.current_surface_id = None;
+        self.sync_browsing = false;
         self.current_remote_id = None;
         self.pair_primary_remote_id = None;
         self.pair_primary_loading = false;
@@ -176,7 +198,7 @@ impl SftpWorkspaceEntity {
         self.remote_selected.clear();
         self.remote_last_selected = None;
         self.remote_path_completion.dismiss();
-        self.remote_path_completion_pending_selection = None;
+        self.completion_selection.clear();
         self.set_input_focus(None, cx);
         self.editing_local_path = false;
         self.editing_remote_path = false;
@@ -239,16 +261,7 @@ impl SftpWorkspaceEntity {
                 self.clear_sftp_tree_state();
                 self.remote_selected.clear();
                 self.remote_last_selected = None;
-                if self
-                    .remote_path_completion_pending_selection
-                    .as_ref()
-                    .is_some_and(|(parent_path, _)| parent_path == &cwd)
-                    && let Some((_, name)) = self.remote_path_completion_pending_selection.take()
-                    && self.remote_files.iter().any(|entry| entry.name == name)
-                {
-                    self.remote_selected.insert(name.clone());
-                    self.remote_last_selected = Some(name);
-                }
+                self.select_completed_path(SftpPane::Remote);
                 self.init_error = None;
                 SftpRemoteListOutcome {
                     bind_session: Some((remote_id.clone(), session_id, cwd)),
@@ -273,8 +286,15 @@ impl SftpWorkspaceEntity {
                     self.remote_loading = true;
                     self.init_error = None;
                 } else {
+                    self.sync_browsing = false;
                     self.remote_load_retry_count = 0;
                     self.remote_load_retry_task = None;
+                    tracing::warn!(
+                        remote_id = ?remote_id,
+                        path = %path,
+                        error = %error,
+                        "SFTP directory listing failed"
+                    );
                     if oxideterm_sftp::error_is_permission_denied(&error) {
                         if let Some(previous_path) =
                             self.remote_path_by_remote.get(&remote_id).cloned()
@@ -459,6 +479,7 @@ impl SftpWorkspaceEntity {
                         self.local_files = listing.files;
                         self.local_selected.clear();
                         self.local_last_selected = None;
+                        self.select_completed_path(SftpPane::Local);
                         self.init_error = None;
                     }
                     Err(error) => {
@@ -516,7 +537,7 @@ impl SftpWorkspaceEntity {
                 let should_refresh =
                     if let Some(item) = self.transfers.iter_mut().find(|item| item.id == id) {
                         let should_refresh = apply_tauri_transfer_completion(item, &result);
-                        batch_update = item.batch_id.map(|batch_id| (batch_id, item.state));
+                        batch_update = item.batch_id.take().map(|batch_id| (batch_id, item.state));
                         should_refresh
                     } else {
                         success
@@ -590,6 +611,11 @@ impl SftpWorkspaceEntity {
                         }
                     }
                     Err(error) => {
+                        tracing::warn!(
+                            remote_id = ?self.current_remote_id,
+                            error = %error,
+                            "SFTP remote operation failed"
+                        );
                         if let Some(toast) = toast {
                             effects.push_back(SftpWorkspaceEffect::Toast {
                                 title: toast.error_title,
@@ -634,6 +660,11 @@ impl SftpWorkspaceEntity {
                         }
                     }
                     Err(error) => {
+                        tracing::warn!(
+                            transfer_id = %transfer_id,
+                            error = %error,
+                            "failed to discard incomplete SFTP transfer"
+                        );
                         if let Some(progress) = self
                             .incomplete_transfers
                             .iter_mut()
@@ -656,6 +687,11 @@ impl SftpWorkspaceEntity {
                         }
                     }
                     Err(error) => {
+                        tracing::warn!(
+                            remote_id = ?remote_id,
+                            error = %error,
+                            "failed to load background SFTP transfers"
+                        );
                         self.init_error = Some(SftpViewError::Operation(error));
                     }
                 }
@@ -890,12 +926,25 @@ impl SftpWorkspaceEntity {
                         AssetFileKind::Image | AssetFileKind::Video | AssetFileKind::Office => {}
                     }
                 }
+                self.preview_image = match &content {
+                    PreviewContent::Image { data, mime_type } => {
+                        use base64::Engine;
+                        gpui::ImageFormat::from_mime_type(mime_type).and_then(|format| {
+                            base64::engine::general_purpose::STANDARD
+                                .decode(data)
+                                .ok()
+                                .map(|bytes| Arc::new(gpui::Image::from_bytes(format, bytes)))
+                        })
+                    }
+                    _ => None,
+                };
                 self.preview_asset_owner = asset_owner;
                 self.preview_content = Some(Arc::new(content));
                 self.preview_error = None;
             }
             Err(error) => {
                 self.preview_content = None;
+                self.preview_image = None;
                 self.preview_asset_owner = None;
                 self.preview_error = Some(error);
             }
@@ -954,7 +1003,7 @@ impl SftpWorkspaceEntity {
         true
     }
 
-    pub(crate) fn apply_preview_saved(
+    pub fn apply_preview_saved(
         &mut self,
         generation: u64,
         path: String,
@@ -1005,7 +1054,14 @@ impl SftpWorkspaceEntity {
                 (true, true)
             }
             Err(error) => {
-                if sftp_preview_editor_is_network_error(&error) {
+                let network_error = sftp_preview_editor_is_network_error(&error);
+                tracing::warn!(
+                    path = %path,
+                    network_error,
+                    error = %error,
+                    "SFTP preview editor save failed"
+                );
+                if network_error {
                     self.preview_editor_network_error = true;
                     self.preview_editor_save_error = Some(network_error_message.to_string());
                 } else {

@@ -23,7 +23,7 @@ impl WorkspaceApp {
             FormKeyAction::CloseForm if self.ssh_tunnels.form.is_some() => {
                 self.close_ssh_tunnel_form(window, cx)
             }
-            FormKeyAction::CloseForm => self.close_new_connection_form(window, cx),
+            FormKeyAction::CloseForm => self.cancel_new_connection_form(window, cx),
             FormKeyAction::Submit if self.ssh_tunnels.form.is_some() => {
                 self.save_ssh_tunnel(true, window, cx)
             }
@@ -71,5 +71,9 @@ impl WorkspaceApp {
 
     pub(in crate::workspace) fn refresh_ble_adapters(&mut self, cx: &mut Context<Self>) {
         self.connections.refresh_ble_adapters(cx);
+    }
+
+    pub(in crate::workspace) fn refresh_container_engines(&mut self, cx: &mut Context<Self>) {
+        self.connections.refresh_container_engines(cx);
     }
 }

@@ -6,6 +6,25 @@ pub struct NodeRuntimeStore {
 }
 
 impl NodeRuntimeStore {
+    pub fn shared_login_credential(&self, node_id: &NodeId) -> Option<crate::SharedLoginAuth> {
+        self.nodes
+            .get(node_id)?
+            .config
+            .auth
+            .shared_login_credential()
+            .cloned()
+    }
+
+    pub fn update_shared_login_revision(&self, node_id: &NodeId, auth: &crate::AuthMethod) {
+        if let Some(current) = auth.shared_login_credential()
+            && let Some(mut node) = self.nodes.get_mut(node_id)
+            && let Some(previous) = node.config.auth.shared_login_credential_mut()
+            && previous.credential_id() == current.credential_id()
+        {
+            previous.revision.clone_from(&current.revision);
+        }
+    }
+
     pub fn upsert_node(&self, node_id: NodeId, config: SshConfig) {
         self.upsert_node_with_origin(node_id, config, NodeOrigin::Direct);
     }
@@ -167,7 +186,13 @@ impl NodeRuntimeStore {
         Ok(())
     }
 
-    pub fn drill_down(&self, parent_id: NodeId, config: SshConfig) -> Result<NodeId, RouteError> {
+    pub fn drill_down(
+        &self,
+        parent_id: NodeId,
+        config: SshConfig,
+        saved_connection_id: Option<String>,
+        saved_prefix_count: usize,
+    ) -> Result<NodeId, RouteError> {
         let parent = self
             .nodes
             .get(&parent_id)
@@ -188,6 +213,8 @@ impl NodeRuntimeStore {
             config,
             NodeOrigin::DrillDown {
                 timestamp: now_ms() as i64 / 1000,
+                saved_prefix_count: saved_connection_id.as_ref().map(|_| saved_prefix_count),
+                saved_connection_id,
             },
         )?;
         Ok(node_id)
@@ -394,7 +421,13 @@ impl NodeRuntimeStore {
             .iter()
             .filter_map(|entry| {
                 let route = entry.value();
-                let config = if route.origin.saved_connection_id().is_some() {
+                // A discovered node has a live authorization that cannot be restored from disk.
+                if route.config.discovery_origin.is_some() {
+                    return None;
+                }
+                let config = if route.origin.saved_connection_id().is_some()
+                    || route.origin.ssh_tools_profile_id().is_some()
+                {
                     None
                 } else if route.config.has_runtime_auth_secret() {
                     return None;
@@ -540,6 +573,48 @@ impl NodeRuntimeStore {
     }
 
     /// Returns the non-secret projection used by UI and plugin readers.
+    pub fn discovery_origin(
+        &self,
+        node_id: &NodeId,
+    ) -> Option<oxideterm_discovery::DiscoveryOrigin> {
+        self.nodes.get(node_id)?.config.discovery_origin.clone()
+    }
+
+    pub fn ssh_tools(&self, node_id: &NodeId) -> Option<oxideterm_connections::ConnectionSshTools> {
+        Some(self.nodes.get(node_id)?.config.ssh_tools)
+    }
+
+    pub fn available_ssh_tools(
+        &self,
+        node_id: &NodeId,
+    ) -> Option<oxideterm_connections::ConnectionSshTools> {
+        let route = self.nodes.get(node_id)?;
+        let mut tools = route.config.ssh_tools;
+        if let Some(origin) = &route.config.discovery_origin {
+            let assets = origin.allows_asset_channels();
+            tools.sftp &= assets;
+            tools.ide &= assets;
+            tools.port_forwarding &= assets;
+            tools.drill_down = false;
+        }
+        Some(tools)
+    }
+
+    pub fn update_node_ssh_tools(
+        &self,
+        node_id: &NodeId,
+        tools: oxideterm_connections::ConnectionSshTools,
+    ) -> bool {
+        let Some(mut route) = self.nodes.get_mut(node_id) else {
+            return false;
+        };
+        if route.config.ssh_tools == tools {
+            return false;
+        }
+        route.config.ssh_tools = tools;
+        true
+    }
+
     pub fn metadata_snapshot(&self, node_id: &NodeId) -> Option<NodeMetadataSnapshot> {
         let route = self.nodes.get(node_id)?;
         Some(node_metadata_snapshot(node_id.clone(), &route))
@@ -882,11 +957,36 @@ impl NodeRuntimeStore {
         node_id: &NodeId,
         connection_id: String,
         connection: &ConnectionInfo,
+        replacement: Option<&SshConfig>,
     ) -> Result<NodeStateEvent, RouteError> {
         let mut route = self
             .nodes
             .get_mut(node_id)
             .ok_or_else(|| RouteError::NodeNotFound(node_id.0.clone()))?;
+        if let Some(config) = replacement {
+            // Commit the authenticated instance and transport under the same node lock.
+            let matches = route
+                .config
+                .discovery_origin
+                .as_ref()
+                .zip(config.discovery_origin.as_ref())
+                .is_some_and(|(previous, next)| {
+                    next.reconnect_from.as_ref().is_some_and(|(id, instance)| {
+                        id == &node_id.0 && instance == &previous.instance_id
+                    }) && previous.same_access_identity(next) == Some(true)
+                        && next.consumer_authority_current()
+                });
+            if !matches
+                || route.state.readiness == NodeReadiness::Ready
+                || route.connection_id.is_some()
+            {
+                return Err(RouteError::NotConnected(node_id.0.clone()));
+            }
+            let mut accepted = config.clone();
+            accepted.discovery_origin.as_mut().unwrap().reconnect_from = None;
+            accepted.pre_connect_completed = false;
+            route.config = accepted;
+        }
         if let Some(previous_id) = route.connection_id.as_ref()
             && previous_id != &connection_id
         {
@@ -1254,6 +1354,7 @@ impl NodeRuntimeStore {
 
 fn node_metadata_snapshot(node_id: NodeId, route: &NodeRuntimeEntry) -> NodeMetadataSnapshot {
     NodeMetadataSnapshot {
+        ssh_tools: route.config.ssh_tools,
         id: node_id,
         parent_id: route.parent_id.clone(),
         children_ids: route.children_ids.clone(),

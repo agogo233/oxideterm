@@ -30,16 +30,22 @@ impl WorkspaceApp {
                     SettingsInputDraftApply::Applied
                 ) && &next != self.settings_store.settings()
                 {
-                    if let Ok(saved) = self.settings_store.replace_and_save(next) {
-                        settings.update(cx, |settings, cx| {
-                            settings.acknowledge_external_store_state();
-                            settings.queue_highlight_preferences_refresh(cx);
-                        });
-                        if let Ok(value) = serde_json::to_value(saved.settings) {
-                            self.emit_native_plugin_app_settings_changed(value, cx);
+                    match self.settings_store.replace_and_save(next) {
+                        Ok(saved) => {
+                            settings.update(cx, |settings, cx| {
+                                settings.acknowledge_external_store_state();
+                                settings.queue_highlight_preferences_refresh(cx);
+                            });
+                            if let Ok(value) = serde_json::to_value(saved.settings) {
+                                self.emit_native_plugin_app_settings_changed(value, cx);
+                            }
                         }
-                    } else {
-                        eprintln!("failed to save terminal highlight settings");
+                        Err(error) => {
+                            tracing::warn!(
+                                error = %format!("{error:#}"),
+                                "failed to save terminal highlight settings"
+                            );
+                        }
                     }
                 }
             }
@@ -108,5 +114,20 @@ impl WorkspaceApp {
             .collect::<Vec<_>>();
         self.edit_settings(|settings| settings.keybindings.overrides = overrides, cx);
         Self::apply_runtime_key_bindings(bindings, cx);
+    }
+
+    pub(in crate::workspace) fn is_offline_mode(&self) -> bool {
+        self.settings_store
+            .settings()
+            .general
+            .effective_offline_mode()
+    }
+
+    pub(in crate::workspace) fn notify_offline_mode_blocked(&mut self, cx: &mut Context<Self>) {
+        self.send_settings_notice(
+            self.i18n.t("settings_view.general.offline_mode_blocked"),
+            TerminalNoticeVariant::Warning,
+            cx,
+        );
     }
 }

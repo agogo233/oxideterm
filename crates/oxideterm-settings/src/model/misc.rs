@@ -48,6 +48,10 @@ impl LocalTerminalSettings {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SftpSettings {
+    #[serde(default)]
+    pub auto_open_on_connect: bool,
+    #[serde(default)]
+    pub follow_terminal_directory: bool,
     // The default keeps existing installations neutral until the user chooses a surface.
     #[serde(default)]
     pub presentation: SftpPresentationPreference,
@@ -73,6 +77,8 @@ pub struct SftpSettings {
 impl Default for SftpSettings {
     fn default() -> Self {
         Self {
+            auto_open_on_connect: false,
+            follow_terminal_directory: false,
             presentation: SftpPresentationPreference::Ask,
             sidebar_view_mode: SftpSidebarViewMode::Flat,
             sidebar_session_fraction: default_sftp_sidebar_session_fraction(),
@@ -362,6 +368,120 @@ impl Default for SshConfigSettings {
     }
 }
 
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DiscoverySshAuth {
+    #[default]
+    Password,
+    DefaultKey,
+    KeyFile(String),
+    Certificate {
+        key_path: String,
+        cert_path: String,
+    },
+    ManagedKey(String),
+    Agent,
+    TwoFactor,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DiscoverySshPreferences {
+    pub auth: DiscoverySshAuth,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared_credential_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub passphrase_revision: Option<uuid::Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub identity_agent: Option<String>,
+    pub totp_credential_id: Option<String>,
+    pub skip_connection_form: bool,
+}
+
+pub const DISCOVERY_SSH_PASSPHRASE_FIELD: &str = "ssh-passphrase";
+
+impl DiscoverySshPreferences {
+    pub fn passphrase_account(&self, source: &str) -> Option<String> {
+        Some(Self::revision_account(
+            source,
+            self.active_passphrase_revision()?,
+        ))
+    }
+
+    pub(crate) fn revision_account(source: &str, revision: uuid::Uuid) -> String {
+        format!("discovery-ssh:{}:{source}:{revision}", source.len())
+    }
+
+    pub(crate) fn active_passphrase_revision(&self) -> Option<uuid::Uuid> {
+        if self.shared_credential_id.is_some() {
+            return None;
+        }
+        match self.auth {
+            DiscoverySshAuth::DefaultKey
+            | DiscoverySshAuth::KeyFile(_)
+            | DiscoverySshAuth::ManagedKey(_)
+            | DiscoverySshAuth::Certificate { .. } => self.passphrase_revision,
+            _ => None,
+        }
+    }
+
+    fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DiscoverySource {
+    pub id: String,
+    pub plugin_id: Option<String>,
+    pub provider_id: String,
+    pub name: String,
+    pub enabled: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub removal_pending: bool,
+    // Rebuild keychain accounts from this source's ID; never persist a raw account to delete.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub retired_secret_revisions: Vec<(String, uuid::Uuid)>,
+    pub refresh_minutes: Option<std::num::NonZeroU32>,
+    // Manual refresh can retain the user's interval without arming a timer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_refresh_minutes: Option<std::num::NonZeroU32>,
+    pub config: Value,
+    #[serde(skip_serializing_if = "DiscoverySshPreferences::is_default")]
+    pub ssh_preferences: DiscoverySshPreferences,
+}
+
+impl DiscoverySource {
+    pub fn apply_ssh_policy(
+        &mut self,
+        provider: &oxideterm_plugin_manifest::discovery::NativePluginDiscoveryProviderDef,
+    ) {
+        use oxideterm_plugin_manifest::discovery::DiscoveryLaunchKind;
+        if !provider.launch_kinds.contains(&DiscoveryLaunchKind::Ssh) {
+            self.ssh_preferences = Default::default();
+        }
+    }
+}
+
+impl Default for DiscoverySource {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            plugin_id: None,
+            provider_id: String::new(),
+            name: String::new(),
+            enabled: true,
+            removal_pending: false,
+            retired_secret_revisions: Vec::new(),
+            refresh_minutes: None,
+            last_refresh_minutes: None,
+            config: Value::Object(Map::new()),
+            ssh_preferences: Default::default(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiagnosticsSettings {
@@ -521,6 +641,8 @@ pub struct PersistedSettings {
     pub new_connection: NewConnectionSettings,
     #[serde(default)]
     pub ssh_config: SshConfigSettings,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub discovery_sources: Vec<DiscoverySource>,
     #[serde(default)]
     pub diagnostics: DiagnosticsSettings,
     #[serde(default)]
@@ -559,6 +681,7 @@ impl Default for PersistedSettings {
             agent_roles: None,
             new_connection: NewConnectionSettings::default(),
             ssh_config: SshConfigSettings::default(),
+            discovery_sources: Vec::new(),
             diagnostics: DiagnosticsSettings::default(),
             host_tools: HostToolsSettings::default(),
             extra: ExtraFields::new(),
@@ -610,54 +733,44 @@ mod misc_tests {
     }
 
     #[test]
-    fn settings_navigation_groups_round_trip_with_camel_case_key() {
+    fn persisted_settings_round_trip_and_missing_field_defaults() {
         let mut settings = PersistedSettings::default();
         settings.settings_navigation.groups = vec![
             vec!["terminal".to_string(), "general".to_string()],
             vec!["appearance".to_string()],
         ];
-
-        let serialized = settings.to_value();
-        let restored: PersistedSettings =
-            serde_json::from_value(serialized.clone()).expect("settings should deserialize");
-
-        assert_eq!(serialized["settingsNavigation"]["groups"][0][0], "terminal");
-        assert_eq!(restored.settings_navigation, settings.settings_navigation);
-    }
-
-    #[test]
-    fn onboarding_disclaimer_acceptance_round_trips_independently() {
-        let mut settings = PersistedSettings::default();
         settings.onboarding_disclaimer_accepted = true;
 
         let serialized = settings.to_value();
         let restored: PersistedSettings =
             serde_json::from_value(serialized.clone()).expect("settings should deserialize");
-
+        assert_eq!(serialized["settingsNavigation"]["groups"][0][0], "terminal");
+        assert_eq!(restored.settings_navigation, settings.settings_navigation);
         assert_eq!(serialized["onboardingDisclaimerAccepted"], true);
         assert!(restored.onboarding_disclaimer_accepted);
         assert!(!restored.onboarding_completed);
-    }
 
-    #[test]
-    fn missing_settings_fields_preserve_onboarding_appearance_and_ssh_defaults() {
-        let mut serialized = PersistedSettings::default().to_value();
-        let root = serialized.as_object_mut().unwrap();
+        let mut sparse = PersistedSettings::default().to_value();
+        let root = sparse.as_object_mut().unwrap();
         root.remove("onboardingDisclaimerAccepted");
         root.remove("sshConfig");
-        serialized["appearance"]
+        sparse["appearance"]
             .as_object_mut()
             .unwrap()
             .remove("showWindowTitlebar");
+        sparse["general"]
+            .as_object_mut()
+            .unwrap()
+            .remove("wrapTabSwitching");
 
-        let restored: PersistedSettings = serde_json::from_value(serialized).unwrap();
-
-        assert!(!restored.onboarding_disclaimer_accepted);
-        assert!(restored.appearance.show_window_titlebar);
-        assert_eq!(restored.appearance.window_opacity, DEFAULT_WINDOW_OPACITY);
-        assert!(restored.ssh_config.auto_load_hosts);
-        assert!(!restored.ssh_config.auto_sync_hosts);
-        assert!(!restored.ssh_config.allow_proxy_command);
+        let defaulted: PersistedSettings = serde_json::from_value(sparse).unwrap();
+        assert!(!defaulted.onboarding_disclaimer_accepted);
+        assert!(defaulted.general.wrap_tab_switching);
+        assert!(defaulted.appearance.show_window_titlebar);
+        assert_eq!(defaulted.appearance.window_opacity, DEFAULT_WINDOW_OPACITY);
+        assert!(defaulted.ssh_config.auto_load_hosts);
+        assert!(!defaulted.ssh_config.auto_sync_hosts);
+        assert!(!defaulted.ssh_config.allow_proxy_command);
     }
 
     #[test]
@@ -690,30 +803,24 @@ mod misc_tests {
     }
 
     #[test]
-    fn legacy_application_proxy_flag_migrates_to_explicit_routing_mode() {
-        let mut serialized = PersistedSettings::default().to_value();
-        let network = serialized["network"]
+    fn application_proxy_mode_migrates_legacy_flag_and_omits_it_on_save() {
+        let mut legacy = PersistedSettings::default().to_value();
+        let network = legacy["network"]
             .as_object_mut()
             .expect("network settings should be an object");
         network.remove("applicationProxyMode");
         network.insert("applicationProxyEnabled".to_string(), true.into());
 
         let restored: PersistedSettings =
-            serde_json::from_value(serialized).expect("legacy settings should deserialize");
-
+            serde_json::from_value(legacy).expect("legacy settings should deserialize");
         assert_eq!(
             restored.network.application_proxy_mode,
             SettingsApplicationProxyMode::Shared
         );
-    }
 
-    #[test]
-    fn application_proxy_mode_serializes_without_the_legacy_flag() {
         let mut settings = PersistedSettings::default();
         settings.network.application_proxy_mode = SettingsApplicationProxyMode::Direct;
-
         let serialized = settings.to_value();
-
         assert_eq!(serialized["network"]["applicationProxyMode"], "direct");
         assert!(
             serialized["network"]

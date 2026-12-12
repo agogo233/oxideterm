@@ -151,10 +151,12 @@ impl SessionManagerState {
             Row::Group(group) => return self.request_delete_session_group(group, cx),
             Row::Connection(id) => name.map(|name| Confirm::Single { id, name }),
             Row::Serial(id) => name.map(|name| Confirm::SerialProfile { id, name }),
+            Row::Container(id) => name.map(|name| Confirm::ContainerProfile { id, name }),
             Row::Ble(id) => name.map(|name| Confirm::BleProfile { id, name }),
             Row::LocalTerminal(id) => name.map(|name| Confirm::LocalTerminalProfile { id, name }),
             Row::Telnet(id) => name.map(|name| Confirm::TelnetProfile { id, name }),
             Row::Mosh(id) => name.map(|name| Confirm::MoshProfile { id, name }),
+            Row::Et(id) => name.map(|name| Confirm::EtProfile { id, name }),
             Row::StandaloneSftp(id) => name.map(|name| Confirm::StandaloneSftpProfile { id, name }),
             Row::RemoteDesktop(id) => name.map(|name| Confirm::RemoteDesktopProfile { id, name }),
             Row::Ftp(id) => Some(Confirm::Batch {
@@ -215,12 +217,14 @@ impl SessionManagerState {
         let target = match self.take_delete(cx)? {
             Confirm::Single { id, .. } => SessionManagerSelectionTarget::Connection(id),
             Confirm::SerialProfile { id, .. } => SessionManagerSelectionTarget::Serial(id),
+            Confirm::ContainerProfile { id, .. } => SessionManagerSelectionTarget::Container(id),
             Confirm::BleProfile { id, .. } => SessionManagerSelectionTarget::Ble(id),
             Confirm::LocalTerminalProfile { id, .. } => {
                 SessionManagerSelectionTarget::LocalTerminal(id)
             }
             Confirm::TelnetProfile { id, .. } => SessionManagerSelectionTarget::Telnet(id),
             Confirm::MoshProfile { id, .. } => SessionManagerSelectionTarget::Mosh(id),
+            Confirm::EtProfile { id, .. } => SessionManagerSelectionTarget::Et(id),
             Confirm::StandaloneSftpProfile { id, .. } => {
                 SessionManagerSelectionTarget::StandaloneSftp(id)
             }

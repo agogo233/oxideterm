@@ -92,6 +92,16 @@ impl ConnectionFormState {
                 "enter" if form.jump_server_form.is_some() => (FormKeyAction::AddJumpServer, false),
                 "enter" => (FormKeyAction::Submit, false),
                 "tab" => {
+                    if form.transport == NewConnectionTransport::Et
+                        && form.jump_server_form.is_none()
+                    {
+                        let Some(field) =
+                            crate::form_state::next_et_connection_field(form, !modifiers.shift)
+                        else {
+                            return (FormKeyAction::Handled, false);
+                        };
+                        form.focused_field = field;
+                    }
                     form.field_focused = true;
                     cx.notify();
                     (FormKeyAction::Handled, true)
@@ -121,6 +131,15 @@ impl ConnectionFormState {
                 | NewConnectionField::TunnelTargetHost
                 | NewConnectionField::Host
                 | NewConnectionField::Username
+                | NewConnectionField::RdpDomain
+                | NewConnectionField::RdpAlternateShell
+                | NewConnectionField::RdpWorkDir
+                | NewConnectionField::VncRouteAddress
+                | NewConnectionField::VncRepeaterId
+                | NewConnectionField::SpiceTlsPort
+                | NewConnectionField::SpiceHostSubject
+                | NewConnectionField::SpiceTlsCiphers
+                | NewConnectionField::SpiceProxy
                 | NewConnectionField::Group
                 | NewConnectionField::Notes
                 | NewConnectionField::InitialRemotePath
@@ -132,9 +151,24 @@ impl ConnectionFormState {
                 | NewConnectionField::Color
                 | NewConnectionField::IdentityAgent
                 | NewConnectionField::TelnetProfileName
+                | NewConnectionField::ContainerShell
+                | NewConnectionField::ContainerCommand
+                | NewConnectionField::ContainerDebugImage
+                | NewConnectionField::ContainerUser
+                | NewConnectionField::ContainerWorkdir
                 | NewConnectionField::MoshServerExecutable
                 | NewConnectionField::MoshUdpHost
                 | NewConnectionField::MoshLocale
+                | NewConnectionField::EtHostOverride
+                | NewConnectionField::EtServerExecutable
+                | NewConnectionField::EtServerFifo
+                | NewConnectionField::EtTunnels
+                | NewConnectionField::EtReverseTunnels
+                | NewConnectionField::EtJumphostHost
+                | NewConnectionField::EtJumphostUsername
+                | NewConnectionField::EtJumphostKeyPath
+                | NewConnectionField::EtJumphostServerExecutable
+                | NewConnectionField::EtJumphostServerFifo
                 | NewConnectionField::JumpHost
                 | NewConnectionField::JumpUsername
                 | NewConnectionField::JumpIdentityAgent
@@ -151,21 +185,33 @@ impl ConnectionFormState {
                     show_caret = true;
                 }
                 "c" if form.selected_field == Some(form.focused_field) => {
-                    cx.write_to_clipboard(ClipboardItem::new_string(
-                        current_connection_field(form).to_string(),
-                    ));
+                    let secret_masked = form.focused_field.is_secret()
+                        && connection_secret_field_visible(form, form.focused_field) != Some(true);
+                    if !secret_masked {
+                        let selected =
+                            zeroize::Zeroizing::new(current_connection_field(form).to_string());
+                        cx.write_to_clipboard(ClipboardItem::new_string(
+                            selected.as_str().to_owned(),
+                        ));
+                    }
                 }
                 "x" if form.selected_field == Some(form.focused_field) => {
-                    cx.write_to_clipboard(ClipboardItem::new_string(
-                        current_connection_field(form).to_string(),
-                    ));
-                    clear_current_connection_field(form);
-                    restore_saved_password_placeholder_if_empty(
-                        form,
-                        saved_connection_form_uses_unloaded_secret,
-                    );
-                    form.error = None;
-                    show_caret = true;
+                    let secret_masked = form.focused_field.is_secret()
+                        && connection_secret_field_visible(form, form.focused_field) != Some(true);
+                    if !secret_masked {
+                        let selected =
+                            zeroize::Zeroizing::new(current_connection_field(form).to_string());
+                        cx.write_to_clipboard(ClipboardItem::new_string(
+                            selected.as_str().to_owned(),
+                        ));
+                        clear_current_connection_field(form);
+                        restore_saved_password_placeholder_if_empty(
+                            form,
+                            saved_connection_form_uses_unloaded_secret,
+                        );
+                        form.error = None;
+                        show_caret = true;
+                    }
                 }
                 "v" => return (FormKeyAction::Paste, false),
                 _ => {}
@@ -191,28 +237,40 @@ impl ConnectionFormState {
             "escape" => (FormKeyAction::CloseForm, false),
             "enter" if form.jump_server_form.is_some() => (FormKeyAction::AddJumpServer, false),
             "enter" => (FormKeyAction::Submit, false),
+            "tab" if tunnel_fields.is_some_and(<[_]>::is_empty) => (FormKeyAction::Handled, false),
             "tab" => {
                 form.focused_field = if let Some(fields) = tunnel_fields {
-                    let current = fields
+                    let index = fields
                         .iter()
-                        .position(|field| *field == form.focused_field)
-                        .unwrap_or(0);
-                    fields[(current + if modifiers.shift { fields.len() - 1 } else { 1 })
-                        % fields.len()]
+                        .position(|field| form.field_focused && *field == form.focused_field);
+                    let step = if modifiers.shift { fields.len() - 1 } else { 1 };
+                    fields[index.map_or(if modifiers.shift { fields.len() - 1 } else { 0 }, |i| {
+                        (i + step) % fields.len()
+                    })]
                 } else if let Some(jump_form) = form.jump_server_form.as_ref() {
                     next_jump_connection_field(
                         form.focused_field,
-                        jump_form.auth_tab,
+                        jump_form
+                            .shared_credential_id
+                            .is_none()
+                            .then_some(jump_form.auth_tab),
                         jump_form.gssapi_enabled,
                         jump_form.empty_password,
                         !modifiers.shift,
                     )
                 } else if form.transport == NewConnectionTransport::StandaloneSftp {
                     next_standalone_sftp_field(form, !modifiers.shift)
+                } else if form.transport == NewConnectionTransport::Et {
+                    let Some(field) =
+                        crate::form_state::next_et_connection_field(form, !modifiers.shift)
+                    else {
+                        return (FormKeyAction::Handled, false);
+                    };
+                    field
                 } else {
                     next_connection_field(
                         form.focused_field,
-                        form.auth_tab,
+                        form.shared_credential_id.is_none().then_some(form.auth_tab),
                         form.gssapi_enabled,
                         form.transport,
                         form.upstream_proxy_policy,
@@ -275,7 +333,7 @@ impl ConnectionFormState {
             } else {
                 // All other connection form controls remain single-line inputs.
                 let single_line =
-                    zeroize::Zeroizing::new(normalized.lines().collect::<Vec<_>>().join(" "));
+                    crate::input::single_line_form_text(form.focused_field, &normalized);
                 if saved_connection_form_uses_unloaded_secret
                     && form.focused_field == NewConnectionField::Password
                     && !form.password_loaded
@@ -304,6 +362,7 @@ impl NewConnectionForm {
                 form.transport,
                 NewConnectionTransport::Ssh
                     | NewConnectionTransport::Mosh
+                    | NewConnectionTransport::Et
                     | NewConnectionTransport::StandaloneSftp
             )
             && (form.host.trim().is_empty()

@@ -3,6 +3,10 @@
     "required": "Install or enable the Mosh plugin before connecting.",
     "ready": "Mosh plugin is installed and enabled."
   },
+  "et_plugin": {
+    "required": "Install or enable the Eternal Terminal plugin before connecting.",
+    "ready": "Eternal Terminal plugin is installed and enabled."
+  },
   "file_preview": {
     "entry_file_offset": "Entry file offset",
     "subject": "Subject",
@@ -120,6 +124,7 @@
     "placeholder": "Search or type user@host...",
     "no_results": "No results found",
     "section_commands": "Commands",
+    "section_quick_commands": "Quick Commands",
     "section_connections": "Saved Connections",
     "section_sessions": "Active Sessions",
     "quick_connect": "Quick Connect",
@@ -142,9 +147,10 @@
     "placeholder_commands": "Search commands...",
     "placeholder_sessions": "Search open tabs...",
     "placeholder_connections": "Search saved connections...",
+    "placeholder_quick_commands": "Search quick commands...",
     "section_recent": "Recently Used",
     "section_plugins": "Plugin Commands",
-    "mode_hint": "Type > commands, @ tabs, # connections",
+    "mode_hint": "Type > commands, ! quick commands, @ tabs, # connections",
     "cmd_next_tab": "Next Tab",
     "cmd_prev_tab": "Previous Tab",
     "cmd_close_other_tabs": "Close Other Tabs",
@@ -172,6 +178,9 @@
     "cmd_open_runtime": "Open Dashboard",
     "cmd_health_check": "Run Health Check",
     "health_result": "{{healthy}}/{{total}} connections healthy",
+    "cmd_demo_session_status": "Show demo terminal status",
+    "demo_session_status": "Demo terminals running: {{running}} of {{total}}",
+    "gateway_auth_unavailable": "This gateway cannot receive SSH passwords.",
     "cmd_shell_launcher": "Shell Launcher",
     "cmd_detach_terminal": "Detach Terminal",
     "cmd_cleanup_dead": "Cleanup Dead Sessions",
@@ -227,6 +236,7 @@
     "status_connecting": "Connecting"
   },
   "topology": {
+    "demo_workspace": "SSH hosts and file endpoints in this demo workspace.",
     "button_title": "Topology View",
     "title": "Connection Matrix",
     "system_status": "SYSTEM_STATUS: ONLINE",
@@ -250,10 +260,28 @@
       "navigate_session": "Navigate to Active Session",
       "new_terminal": "New Terminal",
       "open_sftp": "Open SFTP",
-      "close_hint": "Click outside to close"
+      "close_hint": "Click outside to close",
+      "open_forwards": "Open Forwards",
+      "open_ide": "Open IDE",
+      "disconnect": "Disconnect"
     },
     "controls": {
       "instructions": "Scroll to zoom · Drag to pan · Double-click node for menu"
+    },
+    "canvas": {
+      "local_machine": "Local",
+      "no_forwards_session": "Active session · No forwards",
+      "jump_hop_prefix": "Hop #",
+      "forwards_running": "{{active}} forwards active · {{nodes}} live nodes",
+      "filter_all": "All",
+      "filter_forwards": "Forwards",
+      "filter_attention": "Attention",
+      "fit_view": "Fit view",
+      "reset_layout": "Reset layout",
+      "zoom_in": "Zoom in",
+      "zoom_out": "Zoom out",
+      "new_connection": "New Connection",
+      "attention_title": "Connections Needing Attention"
     }
   },
   "plugin": {
@@ -298,12 +326,14 @@
     "marketplace_all": "All",
     "marketplace_updates_only": "Updates only",
     "manager_title": "Plugin Manager",
+    "browser_catalog_description": "Browse the official desktop plugin catalog. Plugins don’t run in the browser workspace.",
     "manager_description": "Manage installed plugins and browse the plugin registry",
     "compatibility_title": "Compatibility",
     "manager_compatibility_notice": "Native plugins can use a manifest, WASM, or a separate process. Legacy JavaScript plugins from the Tauri version remain available for inspection or removal, but cannot run in the native version.",
     "cloud_sync": {
       "causal": {
         "password_mismatch": "The current password does not match the one used for this sync space. Enter and save the original password before changing it. If you have forgotten it, use a new namespace and upload this device's configuration.",
+        "ssh_login_material_pending": "The updated SSH login secret is missing. Your saved credential was kept. Enable sensitive credential sync on both devices, sync the source device, then retry here.",
         "protocol_upgrade_required": "Update your sync server to a version that supports the new cloud sync protocol, then synchronize again.",
         "password_change_pending": "A password change is pending. Retry with the same new password.",
         "change_password": "Change sync password",
@@ -332,7 +362,11 @@
         "configuration": "Configuration",
         "protected": "Protected value",
         "current": "Current device",
-        "conflict_hint": "Choose a version for conflicting fields. Unselected conflicts keep this device’s current value."
+        "conflict_hint": "Choose a version for conflicting fields. Unselected conflicts keep this device’s current value.",
+        "keep_all_current": "Keep Current for All",
+        "use_all_remote": "Use Remote for All",
+        "field_presence": "Presence",
+        "unresolved_remaining": "{{count}} conflict(s) remaining"
       },
       "panel_title": "Oxide Cloud Sync",
       "backend": {
@@ -352,7 +386,8 @@
         "checking": "Sync Checking",
         "remote_update": "Remote Update Available",
         "conflict": "Sync Conflict",
-        "error": "Sync Error"
+        "error": "Sync Error",
+        "unsaved_changes": "Unsaved changes"
       },
       "actions": {
         "open_tab": "Open Cloud Sync",
@@ -377,7 +412,8 @@
         "microsoft_oauth_login": "Microsoft Login",
         "google_oauth_login": "Google Login",
         "import_local": "Import from Local File",
-        "export_local": "Export to Local File"
+        "export_local": "Export to Local File",
+        "open_configure": "Open Configuration"
       },
       "fields": {
         "backend": "Backend",
@@ -420,7 +456,9 @@
         "local_backup": "Local Backup and Restore",
         "local_backup_description": "Back up or restore an encrypted .oxide file without configuring cloud sync.",
         "version_info": "Version Info",
-        "notes": "Notes"
+        "notes": "Notes",
+        "encryption": "End-to-End Encryption",
+        "diagnostics": "Diagnostics & Coverage"
       },
       "guide": {
         "webdav_title": "Recommended WebDAV setup",
@@ -498,6 +536,7 @@
         "sync_ble_profiles": "Sync BLE profiles",
         "sync_telnet_profiles": "Sync Telnet profiles",
         "sync_mosh_profiles": "Sync Mosh profiles",
+        "sync_et_profiles": "Sync Eternal Terminal profiles",
         "sync_remote_desktop_profiles": "Sync remote desktop connections",
         "sync_app_settings": "Sync application settings",
         "include_local_terminal_env_vars": "Include local terminal environment variables",
@@ -508,7 +547,8 @@
         "github_oauth_client_id": "GitHub OAuth Client ID",
         "microsoft_oauth_client_id": "Microsoft OAuth Client ID",
         "microsoft_access_token": "Microsoft Access Token",
-        "google_oauth_client_id": "Google OAuth Client ID"
+        "google_oauth_client_id": "Google OAuth Client ID",
+        "sync_container_profiles": "Sync container profiles"
       },
       "auth": {
         "bearer": "Bearer",
@@ -542,13 +582,15 @@
         "ble_profiles_detail": "BLE device profiles are included.",
         "telnet_profiles_detail": "Telnet connection profiles are included.",
         "mosh_profiles_detail": "Mosh connection profiles are included without device-local credentials.",
+        "et_profiles_detail": "Eternal Terminal connection profiles are included without device-local credentials.",
         "app_settings_sections_detail": "Selected sections: {{sections}}",
         "app_settings_disabled_detail": "Application settings are excluded by the current sync scope.",
         "plugin_settings_all_detail": "All syncable plugin settings are included.",
         "plugin_settings_selected_detail": "Selected plugins: {{plugins}}",
         "plugin_settings_disabled_detail": "Plugin settings are excluded by the current sync scope.",
         "sensitive_credentials_enabled_detail": "Encrypted sensitive credential objects are included.",
-        "sensitive_credentials_disabled_detail": "Connection passwords, key passphrases, managed private keys, AI keys, and privilege credentials are excluded until sensitive credential sync is enabled."
+        "sensitive_credentials_disabled_detail": "Connection passwords, key passphrases, managed private keys, AI keys, and privilege credentials are excluded until sensitive credential sync is enabled.",
+        "container_profiles_detail": "Container connection profiles are included."
       },
       "notes": {
         "upload_only": "Auto sync only uploads. Remote updates always require user confirmation.",
@@ -586,6 +628,7 @@
         "missing_s3_access_key_id": "Configure the S3 access key ID before syncing.",
         "missing_s3_secret_access_key": "Configure the S3 secret access key before syncing.",
         "missing_sync_password": "Configure a sync password before uploading or importing snapshots.",
+        "sync_decryption_failed": "Failed to decrypt remote sync data. Verify that your Sync Password matches the password used on the other device (not your WebDAV or provider account password), or check whether the remote file is corrupted.",
         "remote_changed_before_upload": "Remote snapshot changed since the last known revision. Pull and preview before uploading again.",
         "remote_update_conflict_hint": "Remote revision {{revision}} differs from your last known revision while local changes are still pending.",
         "etag_conflict_detected": "The remote snapshot changed during upload. Check remote changes before retrying.",
@@ -716,6 +759,7 @@
         "ble_profiles_label": "BLE Profiles",
         "telnet_profiles_label": "Telnet Profiles",
         "mosh_profiles_label": "Mosh Profiles",
+        "et_profiles_label": "Eternal Terminal Profiles",
         "will_import": "Will import",
         "will_merge": "Will merge",
         "will_replace": "Will replace",
@@ -737,6 +781,7 @@
         "toggle_ble_profiles": "Import BLE profiles ({{count}})",
         "toggle_telnet_profiles": "Import Telnet profiles ({{count}})",
         "toggle_mosh_profiles": "Import Mosh profiles ({{count}})",
+        "toggle_et_profiles": "Import Eternal Terminal profiles ({{count}})",
         "toggle_remote_desktop_profiles": "Import remote desktop connections ({{count}})",
         "section_field_count": "{{count}} fields",
         "section_general": "General",
@@ -762,7 +807,9 @@
         "sensitive_summary_title": "Sensitive credentials",
         "profile_credential_actions": "{{name}}: {{stored}} saved credential(s), {{cleared}} deletion request(s).",
         "sensitive_remote_summary": "Remote encrypted credentials include {{connections}} connection record(s) and {{portableSecrets}} portable secret(s). Values stay hidden.",
-        "sensitive_upload_summary": "Will upload {{passwords}} password(s), {{keyPassphrases}} key passphrase(s), {{managedKeys}} managed key(s), {{managedKeyPassphrases}} managed-key passphrase(s), and {{portableSecrets}} portable secret(s)."
+        "sensitive_upload_summary": "Will upload {{passwords}} password(s), {{keyPassphrases}} key passphrase(s), {{managedKeys}} managed key(s), {{managedKeyPassphrases}} managed-key passphrase(s), and {{portableSecrets}} portable secret(s).",
+        "container_profiles_label": "Container Profiles",
+        "toggle_container_profiles": "Import container profiles ({{count}})"
       },
       "confirm": {
         "import_title": "Import remote snapshot?",
@@ -808,6 +855,7 @@
         "google_oauth_client_id": "Google Desktop OAuth client ID"
       },
       "native_description": "Encrypted self-hosted sync for OxideTerm.",
+      "browser_preview": "Configuration preview. Changes stay on this page; no data is synced.",
       "native_service_pending": "The built-in sync service is being connected to the compatibility layer.",
       "native_service_ready": "The built-in sync service is connected to the compatibility layer.",
       "native_scope_summary": "Default synced app sections: {{sections}}.",
@@ -908,6 +956,7 @@
         "protocols": "Protocols",
         "parameters": "Parameters",
         "confirmation": "Confirmation policy",
+        "send_enter": "Send Enter",
         "port_path": "Port path",
         "baud_rate": "Baud rate",
         "data_bits": "Data bits",
@@ -926,7 +975,10 @@
         "tls_mode": "TLS mode",
         "tls_verification": "TLS verification",
         "tls_server_name": "TLS server name",
-        "setting_field": "Setting field"
+        "setting_field": "Setting field",
+        "container_name": "Container name",
+        "engine": "Engine",
+        "launch_mode": "Launch mode"
       },
       "tabs": {
         "overview": "Overview",
@@ -935,7 +987,9 @@
       },
       "overview": {
         "recent_history": "Recent Activity",
-        "view_all_history": "View all history"
+        "view_all_history": "View all history",
+        "setup_title": "Cloud Sync is not configured yet",
+        "setup_description": "Choose a storage backend and set an encryption password to sync connections and settings across devices."
       }
     },
     "native_description": "Native plugin hosting is not enabled yet.",
@@ -948,6 +1002,14 @@
     "native_sidebar_empty_description": "Open the plugin tab for current native status.",
     "refresh": "Refresh",
     "open_plugins_dir": "Open Directory",
+    "local_import": "Import Package",
+    "local_import_inspecting": "Inspecting plugin archive...",
+    "local_import_confirm": "Install",
+    "local_import_replace_confirm": "Replace & Install",
+    "local_import_permissions": "Permissions:",
+    "local_import_error": "Failed to import plugin package: {{error}}",
+    "offline_marketplace_title": "Marketplace Unavailable in Offline Mode",
+    "offline_marketplace_desc": "Online plugin catalog requests are disabled. Use Import Package to install local .zip or .tar.gz plugin archives.",
     "wasm_runtime_unavailable": "This OxideTerm build does not include Wasm plugin support.",
     "empty_title": "Installed Plugins",
     "empty_description": "Place plugin folders in ~/.oxideterm/plugins/ to get started.",
@@ -1151,7 +1213,7 @@
     "internal_ownership_title": "Node-level ownership",
     "internal_ownership_description": "Closing one terminal no longer implicitly destroys unrelated SFTP, forwarding, editing, or Host Tools work.",
     "internal_security_title": "Pure-Rust SSH and safer secrets",
-    "internal_security_description": "russh with ring, strict host keys, OS keychain storage, and explicit secret boundaries replace older transport layers.",
+    "internal_security_description": "russh with aws-lc-rs, strict host keys, OS keychain storage, and explicit secret boundaries replace older transport layers.",
     "internal_plugins_title": "Native plugin architecture",
     "internal_plugins_description": "Native manifests, Wasm, and process runtimes replace the legacy WebView plugin path.",
     "internal_sync_title": "Built-in cloud sync",
@@ -1215,6 +1277,9 @@
     "quick_start_desc": "Get started right away — open a local terminal, connect to a server, or import your existing SSH config.",
     "open_terminal": "Open Terminal",
     "open_terminal_desc": "Launch a local shell session",
+    "demo_terminal_desc": "Open a terminal in the demo workspace",
+    "browser_save_failed": "Could not save your setup. Allow this site to store data and try again.",
+    "gateway_terminal_desc": "Open a terminal on the connected gateway",
     "new_connection": "New Connection",
     "new_connection_desc": "Connect to an SSH server",
     "import_apps": "Import from Other Apps",
@@ -1404,6 +1469,9 @@
     "confirm_close_all_desc": "Close all {{count}} tabs? Active connections will be disconnected.",
     "confirm_close_other_title": "Close Other Tabs",
     "confirm_close_other_desc": "Close {{count}} other tabs? Active connections will be disconnected.",
+    "web_close_tabs": "Close {{count}} tabs? Their terminals will stop receiving output.",
+    "close_terminals": "Close terminals",
+    "close_terminals_desc": "Close these {{count}} terminals? Other panes will stay open.",
     "confirm_close_tabs_to_right_title": "Close Tabs to the Right",
     "confirm_close_tabs_to_right_desc": "Close {{count}} tabs to the right? Active SSH sessions will be disconnected.",
     "send_to_background": "Send to Background",
@@ -1412,6 +1480,7 @@
   "remote_desktop": {
     "rdp_preview_title": "RDP Preview",
     "vnc_preview_title": "VNC Preview",
+    "spice_preview_title": "SPICE Preview",
     "provider_missing": "Remote desktop provider is unavailable.",
     "plugin_ready": "The remote desktop plugin is installed and enabled.",
     "plugin_required": "Install or enable the remote desktop plugin before connecting.",
@@ -1422,6 +1491,9 @@
     "resize_unknown": "Resize not detected",
     "fit_current_window": "Fit current window",
     "follow_window_size": "Follow window size",
+    "stretch_to_fill": "Stretch to fill window",
+    "local_cursor": "Use local pointer",
+    "pointer_captured_release": "Press Esc to release the pointer",
     "current_remote_size": "Current remote size",
     "common_resolutions": "Common resolutions",
     "size_unavailable": "Size unavailable",
@@ -1442,14 +1514,14 @@
     "capability_extended_mouse": "Extended mouse buttons",
     "capability_lock_sync": "Lock-key synchronization",
     "disconnect": "Disconnect",
-    "certificate_unknown_title": "Verify the remote desktop server certificate",
-    "certificate_unknown_description": "This server certificate is not trusted yet. Compare the SHA-256 fingerprint before sending your credentials.",
-    "certificate_changed_title": "The remote desktop server certificate changed",
-    "certificate_changed_description": "The certificate no longer matches the saved fingerprint. This can indicate a server change or an interception attempt.",
+    "certificate_unknown_title": "Verify the remote desktop server’s identity",
+    "certificate_unknown_description": "Compare the SHA-256 fingerprint with your administrator before sending credentials.",
+    "certificate_changed_title": "The server fingerprint has changed",
+    "certificate_changed_description": "The presented fingerprint does not match the saved one. Confirm the server’s new identity before continuing.",
     "certificate_endpoint": "Endpoint: {{endpoint}}",
     "certificate_presented_fingerprint": "Presented SHA-256 fingerprint",
     "certificate_saved_fingerprint": "Saved SHA-256 fingerprint",
-    "certificate_remember": "Remember this certificate on this device",
+    "certificate_remember": "Remember this fingerprint on this device",
     "certificate_trust": "Trust and continue",
     "vnc_anonymous_tls_title": "VNC server identity is not verified",
     "vnc_anonymous_tls_description": "The connection is encrypted, but anonymous TLS cannot prove which server you reached. Continue only if you trust this endpoint and network.",
@@ -1481,7 +1553,31 @@
     "file_download_failed_remote": "The VNC server could not provide the requested file",
     "file_download_failed_local": "The remote file could not be saved locally",
     "file_download_failed_protocol": "The VNC file transfer response was invalid",
-    "file_download_canceled": "Remote file download canceled"
+    "file_download_canceled": "Remote file download canceled",
+    "view_only_badge": "View only",
+    "waiting_first_frame_title": "Waiting for the first remote frame",
+    "waiting_first_frame_desc": "The helper is connected, but no desktop frame has arrived yet.",
+    "frame_incomplete_title": "Remote frame is incomplete",
+    "frame_incomplete_desc": "The framebuffer cache was not available.",
+    "status_idle": "Remote desktop is idle",
+    "status_connecting": "Opening remote desktop",
+    "status_reconnecting": "Reconnecting remote desktop",
+    "status_disconnected": "Remote desktop disconnected",
+    "status_default": "Remote desktop",
+    "error_title": "Remote desktop failed",
+    "error_default_desc": "The helper reported a connection failure.",
+    "spice_mount_iso": "Mount ISO",
+    "spice_eject_iso": "Eject ISO",
+    "spice_upload_files": "Send Files",
+    "spice_usb_devices": "USB Devices",
+    "spice_usb_empty": "No redirectable USB devices",
+    "spice_display_tuning": "Display",
+    "spice_image_compression": "Image Compression",
+    "spice_video_codec": "Video Codec",
+    "capability_spice_webdav": "WebDAV Shared Folder",
+    "capability_spice_usb_cdrom": "Virtual CD-ROM",
+    "capability_spice_usb_redirection": "USB Redirection",
+    "capability_spice_file_upload": "File Upload"
   },
   "portable_bootstrap": {
     "title": "Portable Mode",
@@ -1500,6 +1596,20 @@
     "setup_pending": "Creating portable keystore...",
     "unlock_submit": "Unlock & continue",
     "unlock_pending": "Unlocking portable data..."
+  },
+  "vault_bootstrap": {
+    "title": "Local credential vault",
+    "setup_description": "The system keychain is unavailable. Create a master password of at least 6 characters to protect your saved credentials.",
+    "unlock_description": "Enter your master password to unlock your saved credentials.",
+    "retry_description": "Your local vault is protected by the system keychain. Unlock the keychain or restore access to it, then retry.",
+    "password_label": "Master password",
+    "confirm_password_label": "Confirm master password",
+    "setup_pending": "Creating vault...",
+    "unlock_pending": "Unlocking vault...",
+    "retry_submit": "Retry OS Keychain",
+    "retry_pending": "Retrying keychain...",
+    "retry_failed": "The system keychain is still unavailable.",
+    "restart_required": "Restart OxideTerm to open the workspace."
   },
   "local_session": {
     "directory": "Startup directory",

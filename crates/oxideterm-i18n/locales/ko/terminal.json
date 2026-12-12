@@ -1,5 +1,6 @@
 {
   "terminal": {
+    "demo_shell_welcome": "브라우저 데모 터미널입니다. help를 입력하면 명령 목록을 볼 수 있습니다.",
     "ssh_latency": {
       "measured": "SSH 왕복 지연: {{millis}} ms. 네트워크 및 서버 응답 시간을 포함합니다. {{seconds}}초 전에 갱신되었습니다.",
       "pending": "SSH 지연 시간 측정 중…",
@@ -101,6 +102,10 @@
     },
     "paste": {
       "edit_title": "붙여넣기 전에 편집",
+      "clipboard_read_failed": "클립보드를 읽을 수 없습니다. 키보드 단축키로 붙여넣으세요.",
+      "send_by_line": "한 줄씩 보내기",
+      "stop_sending": "전송 중지",
+      "interrupted": "{{sent}}개 줄을 모두 보냈습니다. {{line}}번째 줄에서 전송이 중단되었습니다.",
       "strip_fence": "코드 블록 구분자 제거",
       "undo": "실행 취소",
       "redo": "다시 실행",
@@ -206,6 +211,10 @@
       "player_empty": "No playback output yet"
     },
     "session_log": {
+      "select_directory": "세션 로그 폴더 선택",
+      "directory_prompt_title": "로그 저장 위치 확인",
+      "remember_directory": "이 위치를 기억하고 다시 묻지 않기",
+      "remember_failed": "로그 저장 위치를 기억할 수 없습니다",
       "title": "세션 로그",
       "started": "세션 로그를 시작했습니다",
       "start_failed": "세션 로그를 시작할 수 없습니다",
@@ -361,6 +370,7 @@
       "protocol_local": "로컬",
       "protocol_ssh": "SSH",
       "protocol_mosh": "Mosh",
+      "protocol_et": "Eternal Terminal",
       "protocol_telnet": "Telnet",
       "protocol_serial": "직렬",
       "protocol_tmux": "tmux",
@@ -377,6 +387,10 @@
       "parameter_optional": "선택 사항",
       "confirmation_always": "실행 전에 항상 확인",
       "confirmation_inherit": "전역 확인 정책 사용",
+      "send_enter_on": "Enter 전송(즉시 실행)",
+      "send_enter_off": "명령 텍스트만 전송(Enter 없음)",
+      "text_only_badge": "텍스트만",
+      "send_text": "텍스트 전송",
       "execution_title": "{{name}} 실행",
       "preview": "대상 미리보기",
       "preview_contains_secrets": "비밀값이 포함되어 확장된 명령 미리보기를 숨겼습니다",
@@ -640,7 +654,7 @@
       "sftp": "SFTP",
       "convert": "IDE로 전환",
       "return": "터미널로 돌아가기",
-      "confirm": "제출하지 않은 입력이 없는 셸 프롬프트인지 확인하세요. 명령 또는 에이전트는 현재 사용자, 컨테이너와 디렉터리를 사용합니다. IDE에서 돌아올 때까지 터미널 입력이 중지됩니다.",
+      "confirm": "Linux 셸만 지원합니다. 입력 중인 내용이 없는 프롬프트에서 계속하세요.",
       "failed": "파일 접근을 시작할 수 없습니다. 셸 상태와 환경 요구 사항을 확인하세요. 터미널을 복구하지 못했다면 다시 연결하세요.",
       "preparing": "IDE 파일 서비스를 시작하는 중입니다. 터미널 입력이 일시 중지됩니다…",
       "ssh": "SSH",
@@ -655,8 +669,49 @@
       "connection_failed": "BLE 연결 실패: {error}",
       "runtime_init_failed": "BLE 런타임 초기화 실패",
       "adapter_index_out_of_range": "Bluetooth 어댑터 인덱스 {n}이(가) 범위를 벗어났습니다",
+      "write_failed": "블루투스 쓰기에 실패했습니다. 데이터를 더 보내려면 기기를 다시 연결하세요.",
       "service_not_found": "서비스 {uuid}를 찾을 수 없습니다",
       "no_notify_write_pair": "선택한 서비스에 notify+write 특성 쌍이 없습니다"
+    },
+    "performance_overlay": {
+      "tier_boost": "부스트",
+      "tier_normal": "일반",
+      "tier_idle": "유휴",
+      "backend_local": "로컬",
+      "backend_ssh": "SSH",
+      "backend_telnet": "Telnet",
+      "backend_mosh": "Mosh",
+      "backend_et": "ET",
+      "backend_serial": "시리얼",
+      "backend_ble": "BLE",
+      "backend_container": "컨테이너",
+      "expand": "성능 진단 펼치기",
+      "collapse": "성능 진단 접기",
+      "copy": "스냅샷 복사",
+      "copied": "성능 진단 스냅샷을 복사했습니다",
+      "section_render": "렌더링",
+      "section_input": "입력 지연",
+      "section_io": "I/O 및 드레인",
+      "section_activity": "부가 작업",
+      "frame": "프레임",
+      "snapshot": "스냅샷",
+      "layout": "레이아웃",
+      "paint": "페인트",
+      "cache_hit": "캐시 적중",
+      "scrollback": "기록 줄 수",
+      "memory": "터미널 메모리",
+      "writes_per_sec": "쓰기/초",
+      "pending": "대기 중",
+      "drained": "처리됨",
+      "max_chunk": "최대 청크",
+      "drain": "드레인",
+      "drain_p95": "드레인 P95",
+      "processing": "출력 처리",
+      "lock_wait": "잠금 대기",
+      "scroll_snapshot": "스크롤",
+      "search": "검색",
+      "image_prepare": "이미지 준비",
+      "lines_unit": "줄"
     }
   },
   "search": {
@@ -672,5 +727,18 @@
   },
   "workspace": {
     "new_local_terminal": "새 로컬 터미널"
+  },
+  "local_shell": {
+    "background": {
+      "kill": "종료",
+      "lines": "행",
+      "resume": "재개",
+      "title": "백그라운드 세션"
+    },
+    "toast": {
+      "attached": "세션이 재개됨",
+      "detached": "세션이 백그라운드로 이동됨",
+      "detached_desc": "{{shell}}이(가) 백그라운드에서 실행 중입니다"
+    }
   }
 }

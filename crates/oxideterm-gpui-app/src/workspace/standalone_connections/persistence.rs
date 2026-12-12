@@ -1,7 +1,8 @@
 use super::*;
 use oxideterm_connections::{
-    MoshProfile, RemoteDesktopProfile, SavedAuth, SavedProxyHop, SavedUpstreamProxyAuth,
-    SavedUpstreamProxyConfig, SavedUpstreamProxyPolicy, SavedUpstreamProxyProtocol,
+    MoshProfile, RemoteDesktopProfile, SavedAuth, SavedEtJumphost, SavedEtProfile, SavedEtTunnel,
+    SavedEtTunnelEndpoint, SavedProxyHop, SavedUpstreamProxyAuth, SavedUpstreamProxyConfig,
+    SavedUpstreamProxyPolicy, SavedUpstreamProxyProtocol,
 };
 use serde::{Deserialize, Serialize};
 
@@ -31,12 +32,19 @@ enum LaunchSnapshot {
         upstream_proxy: SavedUpstreamProxyPolicy,
         terminal: ConnectionTerminalOptions,
     },
+    Container {
+        config: oxideterm_docker::ContainerConnectionConfig,
+        terminal: ConnectionTerminalOptions,
+    },
     Ble {
         clues: BleConnectionClues,
         terminal: ConnectionTerminalOptions,
     },
     Mosh {
         profile: MoshProfile,
+    },
+    Et {
+        profile: SavedEtProfile,
     },
     RemoteDesktop {
         profile: RemoteDesktopProfile,
@@ -48,14 +56,22 @@ impl StandaloneConnectionRegistry {
         let snapshots = match fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<Vec<SessionSnapshot>>(&bytes) {
                 Ok(snapshots) => snapshots,
-                Err(_) => {
-                    eprintln!("failed to parse standalone session snapshot");
+                Err(error) => {
+                    tracing::warn!(
+                        path = %path.display(),
+                        error = %error,
+                        "failed to parse standalone session snapshot"
+                    );
                     Vec::new()
                 }
             },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(error) => {
-                eprintln!("failed to read standalone session snapshot: {error}");
+                tracing::warn!(
+                    path = %path.display(),
+                    error = %error,
+                    "failed to read standalone session snapshot"
+                );
                 Vec::new()
             }
         };
@@ -92,6 +108,10 @@ impl StandaloneConnectionRegistry {
         let snapshots = self
             .records
             .iter()
+            .filter(|record| !matches!(&record.launch,
+                StandaloneConnectionLaunch::Container { config, .. }
+                if matches!(config.launch, oxideterm_docker::ContainerLaunchMode::Command { .. })
+            ))
             .map(|record| SessionSnapshot {
                 id: record.id.clone(),
                 title: record.title.clone(),
@@ -103,7 +123,11 @@ impl StandaloneConnectionRegistry {
             .map_err(std::io::Error::other)
             .and_then(|bytes| oxideterm_atomic_file::durable_write(path, &bytes));
         if let Err(error) = result {
-            eprintln!("failed to persist standalone session snapshot: {error}");
+            tracing::warn!(
+                path = %path.display(),
+                error = %error,
+                "failed to persist standalone session snapshot"
+            );
         }
     }
 
@@ -137,7 +161,9 @@ impl LaunchSnapshot {
         match &record.launch {
             StandaloneConnectionLaunch::SavedSerial { profile_id, .. }
             | StandaloneConnectionLaunch::SavedTelnet { profile_id, .. }
+            | StandaloneConnectionLaunch::SavedContainer { profile_id, .. }
             | StandaloneConnectionLaunch::SavedMosh { profile_id }
+            | StandaloneConnectionLaunch::SavedEt { profile_id }
             | StandaloneConnectionLaunch::SavedRemoteDesktop { profile_id } => Self::Saved {
                 profile_id: profile_id.clone(),
             },
@@ -155,6 +181,13 @@ impl LaunchSnapshot {
             } => Self::Telnet {
                 config: config.clone(),
                 upstream_proxy: upstream_proxy.clone(),
+                terminal: terminal_options.clone(),
+            },
+            StandaloneConnectionLaunch::Container {
+                config,
+                terminal_options,
+            } => Self::Container {
+                config: config.clone(),
                 terminal: terminal_options.clone(),
             },
             StandaloneConnectionLaunch::Ble {
@@ -176,27 +209,9 @@ impl LaunchSnapshot {
                     auth_metadata(&config.auth),
                 );
                 profile.id = record.id.clone();
-                profile.proxy_chain = config
-                    .proxy_chain
-                    .iter()
-                    .flatten()
-                    .map(|hop| SavedProxyHop {
-                        totp_credential_id: hop
-                            .totp
-                            .as_ref()
-                            .map(|binding| binding.credential_id.clone()),
-                        host: hop.host.clone(),
-                        port: hop.port,
-                        username: hop.username.clone(),
-                        auth: auth_metadata(&hop.auth),
-                        agent_forwarding: hop.agent_forwarding,
-                        identity_agent: hop.identity_agent.clone(),
-                        agent_forwarding_socket: hop.agent_forwarding_socket.clone(),
-                        legacy_ssh_compatibility: hop.legacy_ssh_compatibility,
-                        ssh_algorithms: hop.ssh_algorithms.clone(),
-                    })
-                    .collect();
+                profile.proxy_chain = proxy_chain_metadata(config);
                 profile.server_executable = options.server_executable.clone();
+                profile.default_project_directory = options.default_project_directory.clone();
                 profile.udp_host_override = options.udp_host_override.clone();
                 profile.udp_port = options.udp_port;
                 profile.ip_family = options.ip_family;
@@ -207,6 +222,41 @@ impl LaunchSnapshot {
                 profile.legacy_ssh_compatibility = config.legacy_ssh_compatibility;
                 profile.ssh_algorithms = config.ssh_algorithms.clone();
                 Self::Mosh { profile }
+            }
+            StandaloneConnectionLaunch::EtPreflight { config, options } => {
+                let mut profile = SavedEtProfile::new(
+                    &record.title,
+                    &config.host,
+                    config.port,
+                    &config.username,
+                    auth_metadata(&config.auth),
+                );
+                profile.id = record.id.clone();
+                profile.proxy_chain = proxy_chain_metadata(config);
+                profile.et_port = options.et_port;
+                profile.et_host_override = options.et_host_override.clone();
+                profile.server_executable = options.server_executable.clone();
+                profile.default_project_directory = options.default_project_directory.clone();
+                profile.server_fifo = options.server_fifo.clone();
+                profile.ip_family = options.ip_family;
+                profile.disconnect_timeout_secs = options.disconnect_timeout_secs;
+                profile.jumphost = options.jumphost.as_ref().map(|jump| SavedEtJumphost {
+                    host: jump.ssh.host.clone(),
+                    ssh_port: jump.ssh.port,
+                    et_port: jump.et_port,
+                    username: jump.ssh.username.clone(),
+                    auth: auth_metadata(&jump.ssh.auth),
+                    server_executable: jump.server_executable.clone(),
+                    server_fifo: jump.server_fifo.clone(),
+                });
+                profile.tunnels = et_tunnel_metadata(&options.tunnels);
+                profile.reverse_tunnels = et_tunnel_metadata(&options.reverse_tunnels);
+                profile.identity_agent = config.identity_agent.clone();
+                profile.legacy_ssh_compatibility = config.legacy_ssh_compatibility;
+                profile.ssh_algorithms = config.ssh_algorithms.clone();
+                profile.terminal = options.terminal.clone();
+                // Unsaved commands may contain credentials; keep them in the live attempt only.
+                Self::Et { profile }
             }
             StandaloneConnectionLaunch::RemoteDesktop {
                 profile,
@@ -223,7 +273,7 @@ impl LaunchSnapshot {
                 saved.username = profile.username.clone();
                 saved.domain = profile.domain.clone();
                 saved.read_only = profile.read_only;
-                saved.session_options = profile.session_options;
+                saved.session_options = profile.session_options.clone();
                 saved.ssh_gateway_connection_id = ssh_gateway_connection_id.clone();
                 if let Some(proxy) = &profile.socks_proxy {
                     saved.upstream_proxy = SavedUpstreamProxyPolicy::Custom {
@@ -247,6 +297,9 @@ impl LaunchSnapshot {
                 Self::RemoteDesktop { profile: saved }
             }
             StandaloneConnectionLaunch::RestoredMosh { profile } => Self::Mosh {
+                profile: profile.clone(),
+            },
+            StandaloneConnectionLaunch::RestoredEt { profile } => Self::Et {
                 profile: profile.clone(),
             },
             StandaloneConnectionLaunch::RestoredRemoteDesktop { profile } => Self::RemoteDesktop {
@@ -332,9 +385,25 @@ impl LaunchSnapshot {
                     store.get_mosh_profile(&profile_id)?;
                     StandaloneConnectionLaunch::SavedMosh { profile_id }
                 }
-                StandaloneConnectionKind::Rdp | StandaloneConnectionKind::Vnc => {
+                StandaloneConnectionKind::Et => {
+                    store.get_et_profile(&profile_id)?;
+                    StandaloneConnectionLaunch::SavedEt { profile_id }
+                }
+                StandaloneConnectionKind::Rdp
+                | StandaloneConnectionKind::Vnc
+                | StandaloneConnectionKind::Spice => {
                     store.get_remote_desktop_profile(&profile_id)?;
                     StandaloneConnectionLaunch::SavedRemoteDesktop { profile_id }
+                }
+                StandaloneConnectionKind::Container => {
+                    let profile = store.get_container_profile(&profile_id)?;
+                    // The placeholder id is replaced by a live name match on
+                    // every reconnect.
+                    StandaloneConnectionLaunch::SavedContainer {
+                        profile_id,
+                        config: container_launch_config_from_profile(profile),
+                        terminal_options: profile.terminal.clone(),
+                    }
                 }
             },
             Self::Serial { config, terminal } if kind == StandaloneConnectionKind::Serial => {
@@ -352,6 +421,12 @@ impl LaunchSnapshot {
                 upstream_proxy,
                 terminal_options: terminal,
             },
+            Self::Container { config, terminal } if kind == StandaloneConnectionKind::Container => {
+                StandaloneConnectionLaunch::Container {
+                    config,
+                    terminal_options: terminal,
+                }
+            }
             Self::Ble { clues, terminal } if kind == StandaloneConnectionKind::Ble => {
                 StandaloneConnectionLaunch::Ble {
                     clues,
@@ -361,10 +436,15 @@ impl LaunchSnapshot {
             Self::Mosh { profile } if kind == StandaloneConnectionKind::Mosh => {
                 StandaloneConnectionLaunch::RestoredMosh { profile }
             }
+            Self::Et { profile } if kind == StandaloneConnectionKind::Et => {
+                StandaloneConnectionLaunch::RestoredEt { profile }
+            }
             Self::RemoteDesktop { profile }
                 if matches!(
                     kind,
-                    StandaloneConnectionKind::Rdp | StandaloneConnectionKind::Vnc
+                    StandaloneConnectionKind::Rdp
+                        | StandaloneConnectionKind::Vnc
+                        | StandaloneConnectionKind::Spice
                 ) =>
             {
                 StandaloneConnectionLaunch::RestoredRemoteDesktop { profile }
@@ -374,9 +454,58 @@ impl LaunchSnapshot {
     }
 }
 
+fn et_tunnel_metadata(tunnels: &[oxideterm_et::EtTunnelSpec]) -> Vec<SavedEtTunnel> {
+    fn endpoint(value: &oxideterm_et::EtTunnelEndpoint) -> SavedEtTunnelEndpoint {
+        match value {
+            oxideterm_et::EtTunnelEndpoint::Tcp { host, port } => SavedEtTunnelEndpoint::Tcp {
+                host: Some(host.clone()),
+                port: *port,
+            },
+            oxideterm_et::EtTunnelEndpoint::Unix { path } => {
+                SavedEtTunnelEndpoint::Unix { path: path.clone() }
+            }
+        }
+    }
+    tunnels
+        .iter()
+        .map(|tunnel| SavedEtTunnel {
+            id: uuid::Uuid::new_v4().to_string(),
+            // An allocated reverse socket has no fixed source; its environment variable
+            // tells the saved-profile adapter to disregard the required source field.
+            source: endpoint(tunnel.source.as_ref().unwrap_or(&tunnel.destination)),
+            destination: endpoint(&tunnel.destination),
+            environment_variable: tunnel.environment_variable.clone(),
+        })
+        .collect()
+}
+
+fn proxy_chain_metadata(config: &SshConfig) -> Vec<SavedProxyHop> {
+    config
+        .proxy_chain
+        .iter()
+        .flatten()
+        .map(|hop| SavedProxyHop {
+            totp_credential_id: hop
+                .totp
+                .as_ref()
+                .map(|binding| binding.credential_id.clone()),
+            host: hop.host.clone(),
+            port: hop.port,
+            username: hop.username.clone(),
+            auth: auth_metadata(&hop.auth),
+            agent_forwarding: hop.agent_forwarding,
+            identity_agent: hop.identity_agent.clone(),
+            agent_forwarding_socket: hop.agent_forwarding_socket.clone(),
+            legacy_ssh_compatibility: hop.legacy_ssh_compatibility,
+            ssh_algorithms: hop.ssh_algorithms.clone(),
+        })
+        .collect()
+}
+
 fn auth_metadata(auth: &AuthMethod) -> SavedAuth {
     match auth {
-        AuthMethod::Password { .. } => SavedAuth::Password {
+        // Restoring an unsaved workspace draft must not grant access to a catalog credential.
+        AuthMethod::Shared(_) | AuthMethod::Password { .. } => SavedAuth::Password {
             empty_password: false,
 
             keychain_id: None,
@@ -427,6 +556,15 @@ impl StandaloneConnectionRecord {
             StandaloneConnectionLaunch::RestoredMosh { profile } => {
                 let mut form = new_connection::form_from_mosh_profile(profile, String::new());
                 form.mosh_profile_id = None;
+                form.select_login_credential(None);
+                for hop in &mut form.proxy_hops {
+                    hop.select_login_credential(None);
+                }
+                form
+            }
+            StandaloneConnectionLaunch::RestoredEt { profile } => {
+                let mut form = new_connection::form_from_et_profile(profile, String::new());
+                form.et_profile_id = None;
                 form
             }
             StandaloneConnectionLaunch::RestoredRemoteDesktop { profile } => {

@@ -18,12 +18,15 @@ mod view;
 pub use annotations::{
     CommandMarkAnnotation, ImagePlayback, TerminalRenderedImage, TransientCommandHighlight,
 };
-pub use element::{TerminalElement, TerminalElementLayout, TerminalLayoutCache};
+pub use element::{
+    TerminalCursorTrail, TerminalElement, TerminalElementLayout, TerminalLayoutCache,
+    terminal_visual_cursor_cell,
+};
 pub use host::{TerminalCanvasHost, TerminalElementInput};
 pub use metrics::TerminalMetrics;
 pub use theme::TerminalUiTheme;
 pub use timestamps::TerminalRowTimestampStore;
-pub use view::{TerminalView, TerminalViewEvent};
+pub use view::{TerminalView, TerminalViewEvent, TerminalViewPreferences};
 
 #[cfg(test)]
 mod tests;

@@ -111,29 +111,242 @@ impl SftpSession {
         progress_tx: Option<tokio::sync::mpsc::Sender<TransferProgress>>,
         transfer_manager: Option<Arc<SftpTransferManager>>,
     ) -> Result<u64, SftpError> {
-        let audit = self.audit_operation("file_transfer", &format!("download: {remote_path} → {local_path}"));
-        let result = async {
+        let audit = self.audit_operation(
+            "file_transfer",
+            &format!("download: {remote_path} → {local_path}"),
+        );
         let _control = transfer_manager
             .as_ref()
             .map(|manager| manager.register(transfer_id));
         let _guard = SftpTransferGuard::new(transfer_manager.as_ref(), transfer_id);
-        let canonical_remote = self.resolve_path(remote_path).await?;
-        let remote_info = self.stat(&canonical_remote).await?;
+        let span = tracing::info_span!(
+            "sftp_transfer",
+            session_id = %self.session_id,
+            direction = "download",
+            transfer_id
+        );
+        let result = {
+            use tracing::Instrument as _;
+            Box::pin(
+                async {
+                    tracing::debug!(remote_path, "starting SFTP file download");
+                    let info = self.stat(remote_path).await?;
+                    self.download_file_inner(
+                        info,
+                        local_path,
+                        transfer_id,
+                        &progress_tx,
+                        &transfer_manager,
+                    )
+                    .await
+                }
+                .instrument(span.clone()),
+            )
+            .await
+        };
+        {
+            let _entered = span.enter();
+            match &result {
+                Ok(bytes) => tracing::info!(bytes, "completed SFTP file download"),
+                Err(error) => tracing::warn!(error = %error, "SFTP file download failed"),
+            }
+        }
+        finish_sftp_file_transfer_audit(audit, &result);
+        result
+    }
+
+    /// The caller owns cancellation and audits the final installation of the staged file.
+    pub async fn download_into_staging(
+        &self,
+        remote_path: &str,
+        local_path: &str,
+        transfer_id: &str,
+        progress_tx: Option<tokio::sync::mpsc::Sender<TransferProgress>>,
+        transfer_manager: Option<Arc<SftpTransferManager>>,
+    ) -> Result<u64, SftpError> {
+        let info = self.stat(remote_path).await?;
+        if info.file_type != FileType::File {
+            return Err(SftpError::InvalidPath(info.path));
+        }
         self.download_file_inner(
-            &DownloadFileJob {
-                remote_path: canonical_remote,
-                local_path: local_path.to_string(),
-                total_bytes: remote_info.size,
-            },
+            info,
+            local_path,
             transfer_id,
             &progress_tx,
             &transfer_manager,
         )
-        .await?;
-        Ok(remote_info.size)
-        }.await;
-        finish_sftp_file_transfer_audit(audit, &result);
+        .await
+    }
+
+    /// Keep the destination intact until the pipeline and its cancellation check finish.
+    pub async fn upload_staged_file(
+        &self,
+        local: &str,
+        remote: &str,
+        id: &str,
+        overwrite: bool,
+        progress: tokio::sync::mpsc::Sender<TransferProgress>,
+        manager: Arc<SftpTransferManager>,
+    ) -> Result<u64, SftpError> {
+        let metadata = tokio::fs::metadata(local).await?;
+        if !metadata.is_file() {
+            return Err(SftpError::InvalidPath(local.to_owned()));
+        }
+        let local_file = tokio::fs::File::open(local).await?;
+        let target = self.resolve_new_file_path(remote).await?;
+        let (parent, _) = target
+            .rsplit_once('/')
+            .ok_or_else(|| SftpError::InvalidPath(target.clone()))?;
+        let suffix = uuid::Uuid::new_v4().simple().to_string();
+        let stage = format!("{parent}/.oxideterm-{suffix}.tmp");
+        let file = self
+            .sftp
+            .open_with_flags_and_attributes(
+                &*stage,
+                OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE,
+                FileAttributes {
+                    permissions: Some(0o600),
+                    ..FileAttributes::empty()
+                },
+            )
+            .await
+            .map_err(|error| self.map_sftp_error(error, &stage))?;
+        let result = async {
+            let manager = Some(manager);
+            let count = self
+                .upload_open_files(
+                    local_file,
+                    file,
+                    &UploadFileJob {
+                        local_path: local.to_owned(),
+                        remote_path: target.clone(),
+                        total_bytes: metadata.len(),
+                    },
+                    id,
+                    &Some(progress),
+                    &manager,
+                    None,
+                )
+                .await?;
+            let staged = self
+                .sftp
+                .symlink_metadata(&stage)
+                .await
+                .map_err(|error| self.map_sftp_error(error, &stage))?;
+            if !staged.is_regular() || staged.size != Some(count) || count != metadata.len() {
+                return Err(SftpError::WriteError("Incomplete upload".into()));
+            }
+            let existing = match self.sftp.symlink_metadata(&target).await {
+                Ok(attrs) if overwrite && attrs.is_regular() => Some(attrs),
+                Ok(_) => return Err(SftpError::Conflict(target.clone())),
+                Err(SftpErrorInner::Status(status))
+                    if !overwrite
+                        && status.status_code == russh_sftp::protocol::StatusCode::NoSuchFile =>
+                {
+                    None
+                }
+                Err(error) => return Err(self.map_sftp_error(error, &target)),
+            };
+            if let Some(attrs) = existing {
+                let change_owner = attrs.uid.zip(attrs.gid).is_some()
+                    && (attrs.uid, attrs.gid) != (staged.uid, staged.gid);
+                if change_owner {
+                    self.sftp
+                        .set_metadata(
+                            &*stage,
+                            FileAttributes {
+                                uid: attrs.uid,
+                                gid: attrs.gid,
+                                ..FileAttributes::empty()
+                            },
+                        )
+                        .await
+                        .map_err(|error| self.map_sftp_error(error, &stage))?;
+                }
+                // A successful chown can clear setuid/setgid on the staged file.
+                if attrs.permissions.is_some()
+                    && (change_owner || attrs.permissions != staged.permissions)
+                {
+                    self.sftp
+                        .set_metadata(
+                            &*stage,
+                            FileAttributes {
+                                permissions: attrs.permissions,
+                                ..FileAttributes::empty()
+                            },
+                        )
+                        .await
+                        .map_err(|error| self.map_sftp_error(error, &stage))?;
+                }
+                check_transfer_control(&manager, id).await?;
+                if self
+                    .sftp
+                    .posix_rename(&stage, &target)
+                    .await
+                    .map_err(|error| self.map_sftp_error(error, &target))?
+                {
+                    return Ok(count);
+                }
+                let backup = format!("{parent}/.oxideterm-{suffix}.bak");
+                self.replace_file_with_backup(&stage, &target, &backup)
+                    .await?;
+            } else {
+                check_transfer_control(&manager, id).await?;
+                self.sftp
+                    .rename(&stage, &target)
+                    .await
+                    .map_err(|error| self.map_sftp_error(error, &target))?;
+            }
+            Ok(count)
+        }
+        .await;
+        if result.is_err()
+            && let Err(error) = self.sftp.remove_file(&stage).await
+        {
+            warn!("Failed to remove staged SFTP file: {error}");
+        }
         result
+    }
+
+    async fn replace_file_with_backup(
+        &self,
+        stage: &str,
+        target: &str,
+        backup: &str,
+    ) -> Result<(), SftpError> {
+        self.sftp
+            .rename(target, backup)
+            .await
+            .map_err(|error| self.map_sftp_error(error, target))?;
+        // Check the entry actually moved: another client can replace the destination
+        // with a directory between the initial check and the v3 rename.
+        let install = async {
+            let original = self
+                .sftp
+                .symlink_metadata(backup)
+                .await
+                .map_err(|error| self.map_sftp_error(error, backup))?;
+            if !original.is_regular() {
+                return Err(SftpError::Conflict(target.to_owned()));
+            }
+            self.sftp
+                .rename(stage, target)
+                .await
+                .map_err(|error| self.map_sftp_error(error, target))
+        }
+        .await;
+        if let Err(error) = install {
+            if let Err(rollback) = self.sftp.rename(backup, target).await {
+                return Err(SftpError::WriteError(format!(
+                    "{error}; restore failed: {rollback}. Original remains at {backup}"
+                )));
+            }
+            return Err(error);
+        }
+        if let Err(error) = self.sftp.remove_file(backup).await {
+            warn!("Failed to remove SFTP backup after installing the upload: {error}");
+        }
+        Ok(())
     }
 
     pub async fn upload_file(
@@ -144,29 +357,53 @@ impl SftpSession {
         progress_tx: Option<tokio::sync::mpsc::Sender<TransferProgress>>,
         transfer_manager: Option<Arc<SftpTransferManager>>,
     ) -> Result<u64, SftpError> {
-        let audit = self.audit_operation("file_transfer", &format!("upload: {local_path} → {remote_path}"));
-        let result = async {
-        let _control = transfer_manager
-            .as_ref()
-            .map(|manager| manager.register(transfer_id));
-        let _guard = SftpTransferGuard::new(transfer_manager.as_ref(), transfer_id);
-        let metadata = tokio::fs::metadata(local_path)
+        let audit = self.audit_operation(
+            "file_transfer",
+            &format!("upload: {local_path} → {remote_path}"),
+        );
+        let span = tracing::info_span!(
+            "sftp_transfer",
+            session_id = %self.session_id,
+            direction = "upload",
+            transfer_id
+        );
+        let result = {
+            use tracing::Instrument as _;
+            Box::pin(
+                async {
+                    tracing::debug!(remote_path, "starting SFTP file upload");
+                    let _control = transfer_manager
+                        .as_ref()
+                        .map(|manager| manager.register(transfer_id));
+                    let _guard = SftpTransferGuard::new(transfer_manager.as_ref(), transfer_id);
+                    let metadata = tokio::fs::metadata(local_path)
+                        .await
+                        .map_err(SftpError::IoError)?;
+                    let canonical_remote = self.resolve_new_file_path(remote_path).await?;
+                    self.upload_file_inner(
+                        &UploadFileJob {
+                            local_path: local_path.to_string(),
+                            remote_path: canonical_remote,
+                            total_bytes: metadata.len(),
+                        },
+                        transfer_id,
+                        &progress_tx,
+                        &transfer_manager,
+                    )
+                    .await?;
+                    Ok(metadata.len())
+                }
+                .instrument(span.clone()),
+            )
             .await
-            .map_err(SftpError::IoError)?;
-        let canonical_remote = self.resolve_new_file_path(remote_path).await?;
-        self.upload_file_inner(
-            &UploadFileJob {
-                local_path: local_path.to_string(),
-                remote_path: canonical_remote,
-                total_bytes: metadata.len(),
-            },
-            transfer_id,
-            &progress_tx,
-            &transfer_manager,
-        )
-        .await?;
-        Ok(metadata.len())
-        }.await;
+        };
+        {
+            let _entered = span.enter();
+            match &result {
+                Ok(bytes) => tracing::info!(bytes, "completed SFTP file upload"),
+                Err(error) => tracing::warn!(error = %error, "SFTP file upload failed"),
+            }
+        }
         finish_sftp_file_transfer_audit(audit, &result);
         result
     }
@@ -181,102 +418,112 @@ impl SftpSession {
         transfer_manager: Option<Arc<SftpTransferManager>>,
         transfer_id: Option<String>,
     ) -> Result<u64, SftpError> {
-        let audit = self.audit_operation("file_transfer", &format!("download: {remote_path} → {local_path}"));
+        let audit = self.audit_operation(
+            "file_transfer",
+            &format!("download: {remote_path} → {local_path}"),
+        );
         let result = async {
-        let transfer_id = transfer_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        let _control = transfer_manager
-            .as_ref()
-            .map(|manager| manager.register(&transfer_id));
-        let _guard = SftpTransferGuard::new(transfer_manager.as_ref(), transfer_id.clone());
-        let canonical_remote = self.resolve_path(remote_path).await?;
-        let remote_info = self.stat(&canonical_remote).await?;
-        let total_bytes = remote_info.size;
-        let stored = progress_store.load(&transfer_id).await?;
-        let offset = if disposition == LocalDownloadDisposition::ResumeVerified {
-            let progress = stored.as_ref().ok_or_else(|| {
-                SftpError::TransferError(
-                    "Download resume requires a matching persisted transfer".to_string(),
-                )
-            })?;
-            validate_download_resume_progress(
-                progress,
-                &transfer_id,
-                &canonical_remote,
-                local_path,
-                total_bytes,
-            )?;
-            let metadata = tokio::fs::symlink_metadata(local_path)
-                .await
-                .map_err(SftpError::IoError)?;
-            if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
-                return Err(SftpError::InvalidPath(
-                    "Download resume target is not a regular file".to_string(),
-                ));
-            }
-            if metadata.len() > total_bytes {
-                return Err(SftpError::TransferError(
-                    "Download resume target exceeds the remote file size".to_string(),
-                ));
-            }
-            metadata.len()
-        } else {
-            if stored.is_some() {
-                return Err(SftpError::TransferError(
-                    "Fresh download unexpectedly reused an existing transfer identifier"
-                        .to_string(),
-                ));
-            }
-            0
-        };
-
-        let mut stored_progress = stored.unwrap_or_else(|| {
-            StoredTransferProgress::new(
-                transfer_id.clone(),
-                TransferType::Download,
-                PathBuf::from(&canonical_remote),
-                PathBuf::from(local_path),
-                total_bytes,
-                self.session_id.clone(),
-            )
-        });
-        stored_progress.mark_active();
-        stored_progress.transferred_bytes = offset;
-
-        let result = self
-            .download_file_resume_inner(
-                &DownloadFileJob {
-                    remote_path: canonical_remote.clone(),
-                    local_path: local_path.to_string(),
+            let transfer_id = transfer_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            let _control = transfer_manager
+                .as_ref()
+                .map(|manager| manager.register(&transfer_id));
+            let _guard = SftpTransferGuard::new(transfer_manager.as_ref(), transfer_id.clone());
+            let canonical_remote = self.resolve_path(remote_path).await?;
+            let remote_info = self.stat(&canonical_remote).await?;
+            let total_bytes = remote_info.size;
+            let stored = progress_store.load(&transfer_id).await?;
+            let offset = if disposition == LocalDownloadDisposition::ResumeVerified {
+                let progress = stored.as_ref().ok_or_else(|| {
+                    SftpError::TransferError(
+                        "Download resume requires a matching persisted transfer".to_string(),
+                    )
+                })?;
+                validate_download_resume_progress(
+                    progress,
+                    &transfer_id,
+                    &canonical_remote,
+                    local_path,
                     total_bytes,
-                },
-                &transfer_id,
-                offset,
-                disposition,
-                &progress_tx,
-                &transfer_manager,
-                progress_store.clone(),
-                stored_progress,
-            )
-            .await;
-
-        match result {
-            Ok(transferred) => {
-                progress_store.delete(&transfer_id).await?;
-                Ok(transferred)
-            }
-            Err(SftpError::TransferCancelled) => {
-                progress_store.delete(&transfer_id).await?;
-                Err(SftpError::TransferCancelled)
-            }
-            Err(error) => {
-                if let Ok(Some(mut progress)) = progress_store.load(&transfer_id).await {
-                    progress.mark_failed(error.to_string());
-                    let _ = progress_store.save(&progress).await;
+                )?;
+                let metadata = tokio::fs::symlink_metadata(local_path)
+                    .await
+                    .map_err(SftpError::IoError)?;
+                if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
+                    return Err(SftpError::InvalidPath(
+                        "Download resume target is not a regular file".to_string(),
+                    ));
                 }
-                Err(error)
+                if metadata.len() > total_bytes {
+                    return Err(SftpError::TransferError(
+                        "Download resume target exceeds the remote file size".to_string(),
+                    ));
+                }
+                metadata.len()
+            } else {
+                if stored.is_some() {
+                    return Err(SftpError::TransferError(
+                        "Fresh download unexpectedly reused an existing transfer identifier"
+                            .to_string(),
+                    ));
+                }
+                0
+            };
+
+            let mut stored_progress = stored.unwrap_or_else(|| {
+                StoredTransferProgress::new(
+                    transfer_id.clone(),
+                    TransferType::Download,
+                    PathBuf::from(&canonical_remote),
+                    PathBuf::from(local_path),
+                    total_bytes,
+                    self.session_id.clone(),
+                )
+            });
+            stored_progress.mark_active();
+            stored_progress.transferred_bytes = offset;
+
+            let result = self
+                .download_file_resume_inner(
+                    &DownloadFileJob {
+                        remote_path: canonical_remote.clone(),
+                        local_path: local_path.to_string(),
+                        total_bytes,
+                    },
+                    &transfer_id,
+                    offset,
+                    disposition,
+                    &progress_tx,
+                    &transfer_manager,
+                    progress_store.clone(),
+                    stored_progress,
+                )
+                .await;
+
+            match result {
+                Ok(transferred) => {
+                    progress_store.delete(&transfer_id).await?;
+                    Ok(transferred)
+                }
+                Err(SftpError::TransferCancelled) => {
+                    progress_store.delete(&transfer_id).await?;
+                    Err(SftpError::TransferCancelled)
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        session_id = %self.session_id,
+                        transfer_id = %transfer_id,
+                        error = %error,
+                        "SFTP resumable download failed"
+                    );
+                    if let Ok(Some(mut progress)) = progress_store.load(&transfer_id).await {
+                        progress.mark_failed(error.to_string());
+                        let _ = progress_store.save(&progress).await;
+                    }
+                    Err(error)
+                }
             }
         }
-        }.await;
+        .await;
         finish_sftp_file_transfer_audit(audit, &result);
         result
     }
@@ -290,115 +537,127 @@ impl SftpSession {
         transfer_manager: Option<Arc<SftpTransferManager>>,
         transfer_id: Option<String>,
     ) -> Result<u64, SftpError> {
-        let audit = self.audit_operation("file_transfer", &format!("upload: {local_path} → {remote_path}"));
-        let result = async {
-        let transfer_id = transfer_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        let _control = transfer_manager
-            .as_ref()
-            .map(|manager| manager.register(&transfer_id));
-        let _guard = SftpTransferGuard::new(transfer_manager.as_ref(), transfer_id.clone());
-        let canonical_remote = self.resolve_new_file_path(remote_path).await?;
-        let temp_remote = format!("{canonical_remote}.oxide-part");
-        let metadata = tokio::fs::metadata(local_path)
-            .await
-            .map_err(SftpError::IoError)?;
-        let total_bytes = metadata.len();
-
-        let stored = progress_store
-            .list_incomplete(&self.session_id)
-            .await?
-            .into_iter()
-            .find(|progress| {
-                progress.transfer_type == TransferType::Upload
-                    && progress.source_path == std::path::Path::new(local_path)
-                    && progress.destination_path == canonical_remote
-            });
-        if let Some(progress) = stored.as_ref()
-            && progress.total_bytes != total_bytes
-        {
-            progress_store.delete(&progress.transfer_id).await?;
-            let _ = self.delete(&temp_remote).await;
-        }
-
-        let offset = match self.stat(&temp_remote).await {
-            Ok(info) if info.size >= total_bytes => {
-                self.replace_remote_file(&temp_remote, &canonical_remote)
-                    .await?;
-                progress_store.delete(&transfer_id).await?;
-                return Ok(total_bytes);
-            }
-            Ok(info) => info.size,
-            Err(_) => 0,
-        };
-
-        let mut stored_progress = StoredTransferProgress::new(
-            transfer_id.clone(),
-            TransferType::Upload,
-            PathBuf::from(local_path),
-            PathBuf::from(&canonical_remote),
-            total_bytes,
-            self.session_id.clone(),
+        let audit = self.audit_operation(
+            "file_transfer",
+            &format!("upload: {local_path} → {remote_path}"),
         );
-        stored_progress.transferred_bytes = offset;
-        progress_store.save(&stored_progress).await?;
+        let result = async {
+            let transfer_id = transfer_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            let _control = transfer_manager
+                .as_ref()
+                .map(|manager| manager.register(&transfer_id));
+            let _guard = SftpTransferGuard::new(transfer_manager.as_ref(), transfer_id.clone());
+            let canonical_remote = self.resolve_new_file_path(remote_path).await?;
+            let temp_remote = format!("{canonical_remote}.oxide-part");
+            let metadata = tokio::fs::metadata(local_path)
+                .await
+                .map_err(SftpError::IoError)?;
+            let total_bytes = metadata.len();
 
-        let result = self
-            .upload_file_resume_inner(
-                &UploadFileJob {
-                    local_path: local_path.to_string(),
-                    remote_path: temp_remote.clone(),
-                    total_bytes,
-                },
-                &transfer_id,
-                offset,
-                &progress_tx,
-                &transfer_manager,
-                progress_store.clone(),
-                stored_progress,
-            )
-            .await;
-
-        match result {
-            Ok(transferred) => {
-                self.replace_remote_file(&temp_remote, &canonical_remote)
-                    .await?;
-                progress_store.delete(&transfer_id).await?;
-                Ok(transferred)
-            }
-            Err(error) if should_retry_upload_without_temporary_file(&error, &temp_remote, offset) => {
+            let stored = progress_store
+                .list_incomplete(&self.session_id)
+                .await?
+                .into_iter()
+                .find(|progress| {
+                    progress.transfer_type == TransferType::Upload
+                        && progress.source_path == std::path::Path::new(local_path)
+                        && progress.destination_path == canonical_remote
+                });
+            if let Some(progress) = stored.as_ref()
+                && progress.total_bytes != total_bytes
+            {
+                progress_store.delete(&progress.transfer_id).await?;
                 let _ = self.delete(&temp_remote).await;
-                progress_store.delete(&transfer_id).await?;
+            }
 
-                // Some virtual SFTP gateways allow the requested destination
-                // but reject resumable sibling files. Limit the compatibility
-                // fallback to transfers that have not written any bytes.
-                self.upload_file_inner(
+            let offset = match self.stat(&temp_remote).await {
+                Ok(info) if info.size >= total_bytes => {
+                    self.replace_remote_file(&temp_remote, &canonical_remote)
+                        .await?;
+                    progress_store.delete(&transfer_id).await?;
+                    return Ok(total_bytes);
+                }
+                Ok(info) => info.size,
+                Err(_) => 0,
+            };
+
+            let mut stored_progress = StoredTransferProgress::new(
+                transfer_id.clone(),
+                TransferType::Upload,
+                PathBuf::from(local_path),
+                PathBuf::from(&canonical_remote),
+                total_bytes,
+                self.session_id.clone(),
+            );
+            stored_progress.transferred_bytes = offset;
+            progress_store.save(&stored_progress).await?;
+
+            let result = self
+                .upload_file_resume_inner(
                     &UploadFileJob {
                         local_path: local_path.to_string(),
-                        remote_path: canonical_remote,
+                        remote_path: temp_remote.clone(),
                         total_bytes,
                     },
                     &transfer_id,
+                    offset,
                     &progress_tx,
                     &transfer_manager,
+                    progress_store.clone(),
+                    stored_progress,
                 )
-                .await?;
-                Ok(total_bytes)
-            }
-            Err(SftpError::TransferCancelled) => {
-                let _ = self.delete(&temp_remote).await;
-                progress_store.delete(&transfer_id).await?;
-                Err(SftpError::TransferCancelled)
-            }
-            Err(error) => {
-                if let Ok(Some(mut progress)) = progress_store.load(&transfer_id).await {
-                    progress.mark_failed(error.to_string());
-                    let _ = progress_store.save(&progress).await;
+                .await;
+
+            match result {
+                Ok(transferred) => {
+                    self.replace_remote_file(&temp_remote, &canonical_remote)
+                        .await?;
+                    progress_store.delete(&transfer_id).await?;
+                    Ok(transferred)
                 }
                 Err(error)
+                    if should_retry_upload_without_temporary_file(&error, &temp_remote, offset) =>
+                {
+                    let _ = self.delete(&temp_remote).await;
+                    progress_store.delete(&transfer_id).await?;
+
+                    // Some virtual SFTP gateways allow the requested destination
+                    // but reject resumable sibling files. Limit the compatibility
+                    // fallback to transfers that have not written any bytes.
+                    self.upload_file_inner(
+                        &UploadFileJob {
+                            local_path: local_path.to_string(),
+                            remote_path: canonical_remote,
+                            total_bytes,
+                        },
+                        &transfer_id,
+                        &progress_tx,
+                        &transfer_manager,
+                    )
+                    .await?;
+                    Ok(total_bytes)
+                }
+                Err(SftpError::TransferCancelled) => {
+                    let _ = self.delete(&temp_remote).await;
+                    progress_store.delete(&transfer_id).await?;
+                    Err(SftpError::TransferCancelled)
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        session_id = %self.session_id,
+                        transfer_id = %transfer_id,
+                        error = %error,
+                        "SFTP resumable upload failed"
+                    );
+                    if let Ok(Some(mut progress)) = progress_store.load(&transfer_id).await {
+                        progress.mark_failed(error.to_string());
+                        let _ = progress_store.save(&progress).await;
+                    }
+                    Err(error)
+                }
             }
         }
-        }.await;
+        .await;
         finish_sftp_file_transfer_audit(audit, &result);
         result
     }
@@ -572,12 +831,8 @@ impl SftpSession {
         job_tx: tokio::sync::mpsc::Sender<DownloadFileJob>,
     ) -> Result<(), SftpError> {
         const MAX_DEPTH: u32 = 64;
-        let mut pending = VecDeque::from([(
-            remote_path.to_string(),
-            local_path.to_string(),
-            0,
-            false,
-        )]);
+        let mut pending =
+            VecDeque::from([(remote_path.to_string(), local_path.to_string(), 0, false)]);
         let mut scans = stream::FuturesUnordered::new();
 
         loop {
@@ -609,15 +864,11 @@ impl SftpSession {
             };
             let (local_dir, current_depth, entries) = scan?;
             for entry in entries {
-                let local_entry = join_local_path(&local_dir, &crate::local_download_name(&entry.name));
+                let local_entry =
+                    join_local_path(&local_dir, &crate::local_download_name(&entry.name));
                 match entry.file_type {
                     FileType::Directory if !entry.is_symlink => {
-                        pending.push_back((
-                            entry.path,
-                            local_entry,
-                            current_depth + 1,
-                            true,
-                        ));
+                        pending.push_back((entry.path, local_entry, current_depth + 1, true));
                     }
                     FileType::File => {
                         // A bounded send lets workers start immediately while keeping
@@ -652,8 +903,7 @@ impl SftpSession {
         job_tx: tokio::sync::mpsc::Sender<UploadFileJob>,
     ) -> Result<(), SftpError> {
         const MAX_DEPTH: u32 = 64;
-        let mut pending =
-            VecDeque::from([(PathBuf::from(local_path), remote_path.to_string(), 0)]);
+        let mut pending = VecDeque::from([(PathBuf::from(local_path), remote_path.to_string(), 0)]);
         let mut scans = stream::FuturesUnordered::new();
 
         loop {
@@ -751,36 +1001,41 @@ impl SftpSession {
         transfer_manager: &Option<Arc<SftpTransferManager>>,
     ) -> Result<u64, SftpError> {
         let bulk_lane = Arc::new(tokio::sync::Semaphore::new(plan.bulk_lane_workers));
-        let audit_context = transfer_manager.as_ref()
+        let audit_context = transfer_manager
+            .as_ref()
             .and_then(|manager| manager.audit_context_for_transfer(transfer_id))
             .or_else(|| self.audit.clone());
         stream::unfold(job_rx, |mut receiver| async move {
             receiver.recv().await.map(|job| (job, receiver))
         })
-            .enumerate()
-            .map(|(worker_index, job)| {
-                let pool = pool.clone();
-                let bulk_lane = bulk_lane.clone();
-                let rate_limiter = rate_limiter.clone();
-                let audit_context = audit_context.clone();
-                async move {
-                    let audit = oxideterm_audit::AuditOperation::in_context(
-                        audit_context.as_ref(),
-                        oxideterm_audit::AuditCategory::File,
-                        "file_transfer",
-                        Some(&format!("download: {} → {}", job.remote_path, job.local_path)),
-                    );
-                    let _bulk_permit = match plan.classify_size(job.total_bytes) {
-                        DirectoryJobClass::Compact => None,
-                        DirectoryJobClass::Bulk => Some(
-                            bulk_lane
-                                .acquire()
-                                .await
-                                .map_err(|error| SftpError::TransferError(error.to_string()))?,
-                        ),
-                    };
-                    let sftp = pool.session_for_worker(worker_index);
-                    let result = self.download_file_inner_with_sftp(
+        .enumerate()
+        .map(|(worker_index, job)| {
+            let pool = pool.clone();
+            let bulk_lane = bulk_lane.clone();
+            let rate_limiter = rate_limiter.clone();
+            let audit_context = audit_context.clone();
+            async move {
+                let audit = oxideterm_audit::AuditOperation::in_context(
+                    audit_context.as_ref(),
+                    oxideterm_audit::AuditCategory::File,
+                    "file_transfer",
+                    Some(&format!(
+                        "download: {} → {}",
+                        job.remote_path, job.local_path
+                    )),
+                );
+                let _bulk_permit = match plan.classify_size(job.total_bytes) {
+                    DirectoryJobClass::Compact => None,
+                    DirectoryJobClass::Bulk => Some(
+                        bulk_lane
+                            .acquire()
+                            .await
+                            .map_err(|error| SftpError::TransferError(error.to_string()))?,
+                    ),
+                };
+                let sftp = pool.session_for_worker(worker_index);
+                let result = self
+                    .download_file_inner_with_sftp(
                         sftp,
                         &job,
                         transfer_id,
@@ -788,15 +1043,16 @@ impl SftpSession {
                         transfer_manager,
                         Some(rate_limiter.as_ref()),
                     )
-                    .await.map(|_| job.total_bytes);
-                    finish_sftp_file_transfer_audit(audit, &result);
-                    result?;
-                    Ok::<u64, SftpError>(1)
-                }
-            })
-            .buffer_unordered(plan.worker_count)
-            .try_fold(0, |sum, count| async move { Ok(sum + count) })
-            .await
+                    .await
+                    .map(|_| job.total_bytes);
+                finish_sftp_file_transfer_audit(audit, &result);
+                result?;
+                Ok::<u64, SftpError>(1)
+            }
+        })
+        .buffer_unordered(plan.worker_count)
+        .try_fold(0, |sum, count| async move { Ok(sum + count) })
+        .await
     }
 
     async fn run_upload_jobs(
@@ -810,36 +1066,38 @@ impl SftpSession {
         transfer_manager: &Option<Arc<SftpTransferManager>>,
     ) -> Result<u64, SftpError> {
         let bulk_lane = Arc::new(tokio::sync::Semaphore::new(plan.bulk_lane_workers));
-        let audit_context = transfer_manager.as_ref()
+        let audit_context = transfer_manager
+            .as_ref()
             .and_then(|manager| manager.audit_context_for_transfer(transfer_id))
             .or_else(|| self.audit.clone());
         stream::unfold(job_rx, |mut receiver| async move {
             receiver.recv().await.map(|job| (job, receiver))
         })
-            .enumerate()
-            .map(|(worker_index, job)| {
-                let pool = pool.clone();
-                let bulk_lane = bulk_lane.clone();
-                let rate_limiter = rate_limiter.clone();
-                let audit_context = audit_context.clone();
-                async move {
-                    let audit = oxideterm_audit::AuditOperation::in_context(
-                        audit_context.as_ref(),
-                        oxideterm_audit::AuditCategory::File,
-                        "file_transfer",
-                        Some(&format!("upload: {} → {}", job.local_path, job.remote_path)),
-                    );
-                    let _bulk_permit = match plan.classify_size(job.total_bytes) {
-                        DirectoryJobClass::Compact => None,
-                        DirectoryJobClass::Bulk => Some(
-                            bulk_lane
-                                .acquire()
-                                .await
-                                .map_err(|error| SftpError::TransferError(error.to_string()))?,
-                        ),
-                    };
-                    let sftp = pool.session_for_worker(worker_index);
-                    let result = self.upload_file_inner_with_sftp(
+        .enumerate()
+        .map(|(worker_index, job)| {
+            let pool = pool.clone();
+            let bulk_lane = bulk_lane.clone();
+            let rate_limiter = rate_limiter.clone();
+            let audit_context = audit_context.clone();
+            async move {
+                let audit = oxideterm_audit::AuditOperation::in_context(
+                    audit_context.as_ref(),
+                    oxideterm_audit::AuditCategory::File,
+                    "file_transfer",
+                    Some(&format!("upload: {} → {}", job.local_path, job.remote_path)),
+                );
+                let _bulk_permit = match plan.classify_size(job.total_bytes) {
+                    DirectoryJobClass::Compact => None,
+                    DirectoryJobClass::Bulk => Some(
+                        bulk_lane
+                            .acquire()
+                            .await
+                            .map_err(|error| SftpError::TransferError(error.to_string()))?,
+                    ),
+                };
+                let sftp = pool.session_for_worker(worker_index);
+                let result = self
+                    .upload_file_inner_with_sftp(
                         sftp,
                         &job,
                         transfer_id,
@@ -847,15 +1105,16 @@ impl SftpSession {
                         transfer_manager,
                         Some(rate_limiter.as_ref()),
                     )
-                    .await.map(|_| job.total_bytes);
-                    finish_sftp_file_transfer_audit(audit, &result);
-                    result?;
-                    Ok::<u64, SftpError>(1)
-                }
-            })
-            .buffer_unordered(plan.worker_count)
-            .try_fold(0, |sum, count| async move { Ok(sum + count) })
-            .await
+                    .await
+                    .map(|_| job.total_bytes);
+                finish_sftp_file_transfer_audit(audit, &result);
+                result?;
+                Ok::<u64, SftpError>(1)
+            }
+        })
+        .buffer_unordered(plan.worker_count)
+        .try_fold(0, |sum, count| async move { Ok(sum + count) })
+        .await
     }
 
     async fn open_directory_pool(&self, channel_count: usize) -> DirectorySftpPool {
@@ -871,9 +1130,7 @@ impl SftpSession {
             match result {
                 Ok(session) => pool.push_auxiliary(session),
                 Err(error) => {
-                    warn!(
-                        "Failed to open auxiliary SFTP channel for directory transfer: {error}"
-                    );
+                    warn!("Failed to open auxiliary SFTP channel for directory transfer: {error}");
                 }
             }
         }
@@ -882,20 +1139,26 @@ impl SftpSession {
 
     async fn download_file_inner(
         &self,
-        job: &DownloadFileJob,
+        info: FileInfo,
+        local_path: &str,
         transfer_id: &str,
         progress_tx: &Option<tokio::sync::mpsc::Sender<TransferProgress>>,
         transfer_manager: &Option<Arc<SftpTransferManager>>,
-    ) -> Result<(), SftpError> {
+    ) -> Result<u64, SftpError> {
         self.download_file_inner_with_sftp(
             self.sftp.clone(),
-            job,
+            &DownloadFileJob {
+                remote_path: info.path,
+                local_path: local_path.to_string(),
+                total_bytes: info.size,
+            },
             transfer_id,
             progress_tx,
             transfer_manager,
             None,
         )
-        .await
+        .await?;
+        Ok(info.size)
     }
 
     async fn download_file_inner_with_sftp(
@@ -1053,7 +1316,7 @@ impl SftpSession {
         transfer_manager: &Option<Arc<SftpTransferManager>>,
         directory_rate_limiter: Option<&DirectoryRateLimiter>,
     ) -> Result<(), SftpError> {
-        let mut local_file = tokio::fs::File::open(&job.local_path)
+        let local_file = tokio::fs::File::open(&job.local_path)
             .await
             .map_err(SftpError::IoError)?;
         let remote_file = sftp
@@ -1063,6 +1326,29 @@ impl SftpSession {
             )
             .await
             .map_err(|error| self.map_sftp_error(error, &job.remote_path))?;
+        self.upload_open_files(
+            local_file,
+            remote_file,
+            job,
+            transfer_id,
+            progress_tx,
+            transfer_manager,
+            directory_rate_limiter,
+        )
+        .await
+        .map(|_| ())
+    }
+
+    async fn upload_open_files(
+        &self,
+        mut local_file: tokio::fs::File,
+        remote_file: russh_sftp::client::fs::File,
+        job: &UploadFileJob,
+        transfer_id: &str,
+        progress_tx: &Option<tokio::sync::mpsc::Sender<TransferProgress>>,
+        transfer_manager: &Option<Arc<SftpTransferManager>>,
+        directory_rate_limiter: Option<&DirectoryRateLimiter>,
+    ) -> Result<u64, SftpError> {
         let mut remote_writer = remote_file.into_pipelined_uploader(
             0,
             AdaptiveChunkSizer::MAX_CHUNK,
@@ -1146,7 +1432,7 @@ impl SftpSession {
             None,
         )
         .await;
-        Ok(())
+        Ok(transferred)
     }
 
     async fn download_file_resume_inner(

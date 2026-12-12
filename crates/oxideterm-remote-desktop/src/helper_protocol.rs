@@ -11,7 +11,19 @@ use crate::{
     RemoteDesktopFrameUpdate, RemoteDesktopFrameUpdateBatch, RemoteDesktopMonitorLayout,
     RemoteDesktopProtocol, RemoteDesktopRemoteFileEntry, RemoteDesktopSecret,
     RemoteDesktopSessionOptions, RemoteDesktopSessionStatus, RemoteDesktopSize,
+    RemoteDesktopSpiceCompression, RemoteDesktopSpiceVideoCodec,
 };
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteDesktopSpiceUsbDevice {
+    pub id: String,
+    pub vendor_id: u16,
+    pub product_id: u16,
+    pub label: String,
+    #[serde(default)]
+    pub redirected: bool,
+}
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,8 +47,16 @@ pub struct RemoteDesktopServerCertificate {
 pub enum RemoteDesktopServerIdentityKind {
     #[default]
     X509Certificate,
+    RsaPublicKey,
+    RsaAuthenticationOnly,
     AnonymousTls,
     InsecureLegacy,
+}
+
+impl RemoteDesktopServerIdentityKind {
+    pub fn can_pin(self) -> bool {
+        matches!(self, Self::X509Certificate | Self::RsaPublicKey)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
@@ -61,6 +81,15 @@ pub enum RemoteDesktopMouseButtonState {
 pub enum RemoteDesktopKeyState {
     Pressed,
     Released,
+}
+
+/// Who owns the pointer position. `Relative` servers keep the cursor where it
+/// was and only consume deltas, so the client must capture the local pointer.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RemoteDesktopPointerMode {
+    Absolute,
+    Relative,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -152,6 +181,10 @@ pub enum RemoteDesktopHelperRequest {
         transport_endpoint: Option<RemoteDesktopEndpoint>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         socks_proxy: Option<crate::RemoteDesktopSocksProxy>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shared_folder: Option<PathBuf>,
+        #[serde(default)]
+        shared_folder_writable: bool,
         /// Indicates whether the UI can answer a later password challenge
         /// without sending any credential material during preflight.
         #[serde(default)]
@@ -168,6 +201,10 @@ pub enum RemoteDesktopHelperRequest {
         session_options: RemoteDesktopSessionOptions,
         #[serde(default)]
         monitor_layout: RemoteDesktopMonitorLayout,
+        /// Opt-in flag telling the helper that the GUI host process owns
+        /// platform audio routing arbitration (macOS `AVAudioRoutingArbiter`).
+        #[serde(default)]
+        host_audio_routing: bool,
     },
     Connect {
         protocol: RemoteDesktopProtocol,
@@ -195,6 +232,13 @@ pub enum RemoteDesktopHelperRequest {
     MouseMove {
         x: u32,
         y: u32,
+    },
+    /// Pointer motion for a locked pointer, in logical pixels since the
+    /// previous event. Servers that own the pointer position send deltas
+    /// instead of absolute coordinates.
+    RelativeMouseMove {
+        dx: f32,
+        dy: f32,
     },
     MouseButton {
         button: RemoteDesktopMouseButton,
@@ -227,6 +271,11 @@ pub enum RemoteDesktopHelperRequest {
         request_id: String,
         path: String,
     },
+    VncUploadLocalFiles {
+        transfer_id: String,
+        local_paths: Vec<PathBuf>,
+        remote_directory: String,
+    },
     VncDownloadRemoteFiles {
         transfer_id: String,
         remote_paths: Vec<String>,
@@ -239,11 +288,35 @@ pub enum RemoteDesktopHelperRequest {
     CancelClipboardTransfer {
         transfer_id: String,
     },
+    SpiceMountIso {
+        path: PathBuf,
+    },
+    SpiceEjectIso,
+    SpiceSetUsbDeviceRedirected {
+        device_id: String,
+        redirected: bool,
+    },
+    SpiceUploadLocalFiles {
+        transfer_id: String,
+        local_paths: Vec<PathBuf>,
+    },
+    SpiceCancelFileTransfer {
+        transfer_id: String,
+    },
+    SpiceSetDisplayTuning {
+        image_compression: RemoteDesktopSpiceCompression,
+        video_codec: RemoteDesktopSpiceVideoCodec,
+    },
     UpdateDisplayLayout {
         layout: RemoteDesktopMonitorLayout,
     },
     SynchronizeLockKeys {
         keys: RemoteDesktopLockKeys,
+    },
+    /// Acknowledges that the GUI host finished audio routing arbitration for
+    /// `generation`, allowing the helper to open its output stream on the active device.
+    AudioRoutingReady {
+        generation: u64,
     },
     RequestFrame,
     ReleaseAllInputs,
@@ -259,6 +332,8 @@ impl fmt::Debug for RemoteDesktopHelperRequest {
                 endpoint,
                 transport_endpoint,
                 socks_proxy,
+                shared_folder,
+                shared_folder_writable,
                 password_available,
                 username_available,
                 size,
@@ -266,12 +341,15 @@ impl fmt::Debug for RemoteDesktopHelperRequest {
                 read_only,
                 session_options,
                 monitor_layout,
+                host_audio_routing,
             } => formatter
                 .debug_struct("StartConnect")
                 .field("protocol", protocol)
                 .field("endpoint", endpoint)
                 .field("transport_endpoint", transport_endpoint)
                 .field("socks_proxy", socks_proxy)
+                .field("shares_folder", &shared_folder.is_some())
+                .field("shared_folder_writable", shared_folder_writable)
                 .field("password_available", password_available)
                 .field("username_available", username_available)
                 .field("size", size)
@@ -279,6 +357,7 @@ impl fmt::Debug for RemoteDesktopHelperRequest {
                 .field("read_only", read_only)
                 .field("session_options", session_options)
                 .field("monitor_count", &monitor_layout.monitors.len())
+                .field("host_audio_routing", host_audio_routing)
                 .finish(),
             Self::Connect {
                 protocol,
@@ -328,6 +407,11 @@ impl fmt::Debug for RemoteDesktopHelperRequest {
                 .debug_struct("MouseMove")
                 .field("x", x)
                 .field("y", y)
+                .finish(),
+            Self::RelativeMouseMove { dx, dy } => formatter
+                .debug_struct("RelativeMouseMove")
+                .field("dx", dx)
+                .field("dy", dy)
                 .finish(),
             Self::MouseButton { button, state } => formatter
                 .debug_struct("MouseButton")
@@ -384,6 +468,15 @@ impl fmt::Debug for RemoteDesktopHelperRequest {
                 .field("request_id", request_id)
                 .field("path", &format_args!("<redacted:{}>", path.chars().count()))
                 .finish(),
+            Self::VncUploadLocalFiles {
+                transfer_id,
+                local_paths,
+                ..
+            } => formatter
+                .debug_struct("VncUploadLocalFiles")
+                .field("transfer_id", transfer_id)
+                .field("file_count", &local_paths.len())
+                .finish_non_exhaustive(),
             Self::VncDownloadRemoteFiles {
                 transfer_id,
                 remote_paths,
@@ -404,6 +497,39 @@ impl fmt::Debug for RemoteDesktopHelperRequest {
                 .debug_struct("CancelClipboardTransfer")
                 .field("transfer_id", transfer_id)
                 .finish(),
+            Self::SpiceMountIso { path: _ } => formatter
+                .debug_struct("SpiceMountIso")
+                .field("path", &"<redacted path>")
+                .finish(),
+            Self::SpiceEjectIso => formatter.write_str("SpiceEjectIso"),
+            Self::SpiceSetUsbDeviceRedirected {
+                device_id,
+                redirected,
+            } => formatter
+                .debug_struct("SpiceSetUsbDeviceRedirected")
+                .field("device_id", device_id)
+                .field("redirected", redirected)
+                .finish(),
+            Self::SpiceUploadLocalFiles {
+                transfer_id,
+                local_paths,
+            } => formatter
+                .debug_struct("SpiceUploadLocalFiles")
+                .field("transfer_id", transfer_id)
+                .field("file_count", &local_paths.len())
+                .finish(),
+            Self::SpiceCancelFileTransfer { transfer_id } => formatter
+                .debug_struct("SpiceCancelFileTransfer")
+                .field("transfer_id", transfer_id)
+                .finish(),
+            Self::SpiceSetDisplayTuning {
+                image_compression,
+                video_codec,
+            } => formatter
+                .debug_struct("SpiceSetDisplayTuning")
+                .field("image_compression", image_compression)
+                .field("video_codec", video_codec)
+                .finish(),
             Self::UpdateDisplayLayout { layout } => formatter
                 .debug_struct("UpdateDisplayLayout")
                 .field("monitor_count", &layout.monitors.len())
@@ -411,6 +537,10 @@ impl fmt::Debug for RemoteDesktopHelperRequest {
             Self::SynchronizeLockKeys { keys } => formatter
                 .debug_struct("SynchronizeLockKeys")
                 .field("keys", keys)
+                .finish(),
+            Self::AudioRoutingReady { generation } => formatter
+                .debug_struct("AudioRoutingReady")
+                .field("generation", generation)
                 .finish(),
             Self::RequestFrame => formatter.write_str("RequestFrame"),
             Self::ReleaseAllInputs => formatter.write_str("ReleaseAllInputs"),
@@ -440,6 +570,12 @@ pub enum RemoteDesktopHelperEvent {
     ServerCertificate {
         certificate: RemoteDesktopServerCertificate,
     },
+    /// Requests session credentials (such as a SPICE ticket) without impersonating
+    /// an interactive server-identity challenge; transport TLS verification remains
+    /// owned by the helper's configured CA / subject policy.
+    CredentialsRequired {
+        challenge_id: String,
+    },
     Frame {
         frame: RemoteDesktopFrame,
     },
@@ -463,6 +599,17 @@ pub enum RemoteDesktopHelperEvent {
     },
     CursorDefault,
     CursorHidden,
+    PointerMode {
+        mode: RemoteDesktopPointerMode,
+    },
+    /// Playback channel status reported by the engine; PCM itself is consumed by the audio sink.
+    AudioStatus {
+        channel_id: u8,
+        playing: bool,
+        muted: bool,
+        /// Per-channel gains in the engine scale (0..=65535); empty when unknown.
+        volumes: Vec<u16>,
+    },
     ClipboardText {
         text: String,
     },
@@ -501,6 +648,35 @@ pub enum RemoteDesktopHelperEvent {
     VncFileTransferFailed {
         transfer_id: String,
         kind: RemoteDesktopFileTransferFailureKind,
+    },
+    SpiceIsoStateChanged {
+        mounted_name: Option<String>,
+    },
+    SpiceUsbDevicesUpdated {
+        devices: Vec<RemoteDesktopSpiceUsbDevice>,
+    },
+    SpiceFileTransferProgress {
+        transfer_id: String,
+        file_name: String,
+        transferred_bytes: u64,
+        total_bytes: u64,
+        completed_files: u32,
+        total_files: u32,
+    },
+    SpiceFileTransferCompleted {
+        transfer_id: String,
+        file_count: u32,
+    },
+    SpiceFileTransferFailed {
+        transfer_id: String,
+        kind: RemoteDesktopFileTransferFailureKind,
+    },
+    /// Reports whether the helper is actively playing audio when `host_audio_routing`
+    /// was enabled in `StartConnect`.
+    AudioPlaybackState {
+        active: bool,
+        #[serde(default)]
+        generation: u64,
     },
     ConnectionFailure {
         message: String,
@@ -543,6 +719,10 @@ impl fmt::Debug for RemoteDesktopHelperEvent {
                 .field("issuer", &certificate.issuer)
                 .field("valid_from", &certificate.valid_from)
                 .field("valid_to", &certificate.valid_to)
+                .finish(),
+            Self::CredentialsRequired { challenge_id } => formatter
+                .debug_struct("CredentialsRequired")
+                .field("challenge_id", challenge_id)
                 .finish(),
             Self::Frame { frame } => formatter
                 .debug_struct("Frame")
@@ -593,6 +773,22 @@ impl fmt::Debug for RemoteDesktopHelperEvent {
                 .finish(),
             Self::CursorDefault => formatter.write_str("CursorDefault"),
             Self::CursorHidden => formatter.write_str("CursorHidden"),
+            Self::PointerMode { mode } => formatter
+                .debug_struct("PointerMode")
+                .field("mode", mode)
+                .finish(),
+            Self::AudioStatus {
+                channel_id,
+                playing,
+                muted,
+                volumes,
+            } => formatter
+                .debug_struct("AudioStatus")
+                .field("channel_id", channel_id)
+                .field("playing", playing)
+                .field("muted", muted)
+                .field("volumes", &format_args!("<{} entries>", volumes.len()))
+                .finish(),
             Self::ClipboardText { text } => formatter
                 .debug_struct("ClipboardText")
                 .field("text", &format_args!("<redacted:{}>", text.chars().count()))
@@ -662,6 +858,51 @@ impl fmt::Debug for RemoteDesktopHelperEvent {
                 .debug_struct("VncFileTransferFailed")
                 .field("transfer_id", transfer_id)
                 .field("kind", kind)
+                .finish(),
+            Self::SpiceIsoStateChanged { mounted_name } => formatter
+                .debug_struct("SpiceIsoStateChanged")
+                .field("mounted", &mounted_name.is_some())
+                .finish(),
+            Self::SpiceUsbDevicesUpdated { devices } => formatter
+                .debug_struct("SpiceUsbDevicesUpdated")
+                .field("device_count", &devices.len())
+                .finish(),
+            Self::SpiceFileTransferProgress {
+                transfer_id,
+                file_name,
+                transferred_bytes,
+                total_bytes,
+                completed_files,
+                total_files,
+            } => formatter
+                .debug_struct("SpiceFileTransferProgress")
+                .field("transfer_id", transfer_id)
+                .field(
+                    "file_name",
+                    &format_args!("<redacted:{}>", file_name.chars().count()),
+                )
+                .field("transferred_bytes", transferred_bytes)
+                .field("total_bytes", total_bytes)
+                .field("completed_files", completed_files)
+                .field("total_files", total_files)
+                .finish(),
+            Self::SpiceFileTransferCompleted {
+                transfer_id,
+                file_count,
+            } => formatter
+                .debug_struct("SpiceFileTransferCompleted")
+                .field("transfer_id", transfer_id)
+                .field("file_count", file_count)
+                .finish(),
+            Self::SpiceFileTransferFailed { transfer_id, kind } => formatter
+                .debug_struct("SpiceFileTransferFailed")
+                .field("transfer_id", transfer_id)
+                .field("kind", kind)
+                .finish(),
+            Self::AudioPlaybackState { active, generation } => formatter
+                .debug_struct("AudioPlaybackState")
+                .field("active", active)
+                .field("generation", generation)
                 .finish(),
             Self::ConnectionFailure { message, category } => formatter
                 .debug_struct("ConnectionFailure")
@@ -738,6 +979,8 @@ mod tests {
             protocol: RemoteDesktopProtocol::Rdp,
             endpoint: RemoteDesktopEndpoint::new("desktop.test", 3389),
             transport_endpoint: None,
+            shared_folder: None,
+            shared_folder_writable: false,
             socks_proxy: Some(crate::RemoteDesktopSocksProxy {
                 host: "proxy.test".into(),
                 port: 1080,
@@ -758,6 +1001,7 @@ mod tests {
             read_only: false,
             session_options: RemoteDesktopSessionOptions::default(),
             monitor_layout: RemoteDesktopMonitorLayout::default(),
+            host_audio_routing: false,
         };
         assert!(!format!("{request:?}").contains("proxy-secret"));
         let encoded = zeroize::Zeroizing::new(serde_json::to_string(&request).unwrap());
@@ -805,6 +1049,10 @@ mod tests {
                 },
             ),
             (
+                serde_json::json!({"type":"audioRoutingReady","generation":7}),
+                RemoteDesktopHelperRequest::AudioRoutingReady { generation: 7 },
+            ),
+            (
                 serde_json::json!({"type":"releaseAllInputs"}),
                 RemoteDesktopHelperRequest::ReleaseAllInputs,
             ),
@@ -838,6 +1086,40 @@ mod tests {
                 message: "old helper failure".to_string(),
                 category: None,
             }
+        );
+    }
+
+    #[test]
+    fn start_connect_defaults_host_audio_routing_to_false_for_older_hosts() {
+        let legacy_wire = serde_json::json!({
+            "type": "startConnect",
+            "protocol": "rdp",
+            "endpoint": { "host": "desktop.test", "port": 3389 },
+            "size": { "width": 1280, "height": 720 },
+            "readOnly": false
+        });
+        let decoded: RemoteDesktopHelperRequest = serde_json::from_value(legacy_wire).unwrap();
+        assert!(matches!(
+            decoded,
+            RemoteDesktopHelperRequest::StartConnect {
+                host_audio_routing: false,
+                ..
+            }
+        ));
+
+        let event_wire = serde_json::json!({
+            "type": "audioPlaybackState",
+            "active": true,
+            "generation": 4
+        });
+        let event = RemoteDesktopHelperEvent::AudioPlaybackState {
+            active: true,
+            generation: 4,
+        };
+        assert_eq!(serde_json::to_value(&event).unwrap(), event_wire);
+        assert_eq!(
+            serde_json::from_value::<RemoteDesktopHelperEvent>(event_wire).unwrap(),
+            event
         );
     }
 }

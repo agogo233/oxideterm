@@ -13,6 +13,7 @@ use crate::{
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct HistoryEntry {
     edits: Vec<TextEdit>,
+    selections: Option<Box<(Vec<Selection>, Vec<Selection>)>>,
     before_revision: u64,
     after_revision: u64,
 }
@@ -448,6 +449,15 @@ impl TextBuffer {
     }
 
     pub fn apply_transaction(&mut self, transaction: EditTransaction) -> Result<(), EditorError> {
+        self.apply_transaction_with_selections(transaction, None)
+    }
+
+    /// The first selection is the primary caret in each snapshot.
+    pub fn apply_transaction_with_selections(
+        &mut self,
+        transaction: EditTransaction,
+        selections: Option<(Vec<Selection>, Vec<Selection>)>,
+    ) -> Result<(), EditorError> {
         if transaction.is_empty() {
             return Ok(());
         }
@@ -459,6 +469,7 @@ impl TextBuffer {
         self.content_revision = after_revision;
         self.undo_stack.push(HistoryEntry {
             edits: inverse,
+            selections: selections.map(Box::new),
             before_revision,
             after_revision,
         });
@@ -478,6 +489,14 @@ impl TextBuffer {
         Ok(Selection::caret(caret))
     }
 
+    pub fn selections_after_undo(&self) -> Option<&[Selection]> {
+        Some(&self.redo_stack.last()?.selections.as_ref()?.0)
+    }
+
+    pub fn selections_after_redo(&self) -> Option<&[Selection]> {
+        Some(&self.undo_stack.last()?.selections.as_ref()?.1)
+    }
+
     pub fn undo(&mut self) -> Result<bool, EditorError> {
         let Some(entry) = self.undo_stack.pop() else {
             return Ok(false);
@@ -488,6 +507,7 @@ impl TextBuffer {
         self.content_revision = entry.before_revision;
         self.redo_stack.push(HistoryEntry {
             edits: redo,
+            selections: entry.selections,
             before_revision: entry.before_revision,
             after_revision: entry.after_revision,
         });
@@ -504,6 +524,7 @@ impl TextBuffer {
         self.content_revision = entry.after_revision;
         self.undo_stack.push(HistoryEntry {
             edits: undo,
+            selections: entry.selections,
             before_revision: entry.before_revision,
             after_revision: entry.after_revision,
         });
@@ -700,56 +721,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "manual repeated-paste storage retention benchmark"]
-    fn repeated_paste_memory() {
-        let mut buffer = TextBuffer::new("original");
-        let pasted = "x".repeat(256 * 1024);
-        for _ in 0..64 {
-            buffer
-                .replace_selection(Selection::caret(BufferOffset(8)), pasted.clone())
-                .unwrap();
-            buffer.undo().unwrap();
-        }
-        assert_eq!(buffer.text(), "original");
-        eprintln!(
-            "EDITOR_RETENTION text_bytes={} added_bytes={} undo_entries={} redo_entries={}",
-            buffer.len(),
-            buffer
-                .storage
-                .add
-                .iter()
-                .map(|chunk| chunk.text().len())
-                .sum::<usize>(),
-            buffer.undo_stack.len(),
-            buffer.redo_stack.len()
-        );
-        buffer.redo().unwrap();
-        assert_eq!(buffer.text(), format!("original{pasted}"));
-    }
-
-    #[test]
-    #[ignore = "manual original storage retention benchmark"]
-    fn deleted_original_memory() {
-        let source = format!("left{}right", "中".repeat(4 * 1024 * 1024));
-        let mut buffer = TextBuffer::new(source);
-        let before = buffer.storage.original.len();
-        buffer
-            .replace_selection(
-                Selection::new(BufferOffset(4), BufferOffset(before - 5)),
-                "",
-            )
-            .unwrap();
-        assert_eq!(buffer.text(), "leftright");
-        let retained = buffer.storage.original.len();
-        buffer.undo().unwrap();
-        assert_eq!(buffer.len(), before);
-        assert!(buffer.with_text(|text| text[4..before - 5].chars().all(|ch| ch == '中')));
-        buffer.redo().unwrap();
-        assert_eq!(buffer.text(), "leftright");
-        eprintln!("ORIGINAL_MEMORY before={before} retained={retained}");
-    }
-
-    #[test]
     fn deleted_original_ranges_release_storage_without_losing_undo_or_snapshots() {
         let source: Arc<str> = format!("left{}right", "中".repeat(1024)).into();
         let mut buffer = TextBuffer::new(source.clone());
@@ -783,39 +754,6 @@ mod tests {
         assert_eq!(buffer.storage.original.len(), 0);
         buffer.undo().unwrap();
         assert_eq!(buffer.text(), "left!right");
-    }
-
-    #[test]
-    #[ignore = "manual million-line editing benchmark"]
-    fn million_line_edit_performance() {
-        for (name, offset, end, replacement) in [
-            ("prefix", 0, 0, "z"),
-            ("tail", 3999996, 3999996, "z"),
-            ("same_width", 2000000, 2000001, "z"),
-        ] {
-            for run in 0..6 {
-                let mut buffer = TextBuffer::new("row\n".repeat(1_000_000));
-                let started = std::time::Instant::now();
-                buffer
-                    .replace_selection(
-                        Selection::new(BufferOffset(offset), BufferOffset(end)),
-                        replacement,
-                    )
-                    .unwrap();
-                let edit_ms = started.elapsed().as_secs_f64() * 1000.0;
-                assert_eq!(buffer.line_count(), 1_000_001);
-                assert_eq!(
-                    buffer
-                        .slice(TextRange::new(
-                            BufferOffset(offset),
-                            BufferOffset(offset + 1)
-                        ))
-                        .unwrap(),
-                    "z"
-                );
-                eprintln!("LINE_EDIT workload={name} run={run} edit_ms={edit_ms:.3}");
-            }
-        }
     }
 
     #[test]

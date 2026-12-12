@@ -1,5 +1,6 @@
 {
   "terminal": {
+    "demo_shell_welcome": "Terminal de demostración en el navegador. Escribe help para ver los comandos.",
     "ssh_latency": {
       "measured": "Tiempo de ida y vuelta SSH: {{millis}} ms, incluida la red y la respuesta del servidor. Actualizado hace {{seconds}} s.",
       "pending": "Midiendo latencia SSH…",
@@ -101,6 +102,10 @@
     },
     "paste": {
       "edit_title": "Editar antes de pegar",
+      "clipboard_read_failed": "No se pudo leer el portapapeles. Usa el atajo de teclado para pegar.",
+      "send_by_line": "Enviar línea por línea",
+      "stop_sending": "Detener el envío",
+      "interrupted": "Se enviaron {{sent}} líneas completas. El envío se detuvo en la línea {{line}}.",
       "strip_fence": "Quitar marcadores de bloque de código",
       "undo": "Deshacer",
       "redo": "Rehacer",
@@ -206,6 +211,10 @@
       "player_empty": "No playback output yet"
     },
     "session_log": {
+      "select_directory": "Seleccionar carpeta del registro de sesión",
+      "directory_prompt_title": "Confirmar la ubicación del registro",
+      "remember_directory": "Recordar esta ubicación y no volver a preguntar",
+      "remember_failed": "No se pudo recordar la ubicación del registro",
       "title": "Registro de sesión",
       "started": "Registro de sesión iniciado",
       "start_failed": "No se pudo iniciar el registro de sesión",
@@ -361,6 +370,7 @@
       "protocol_local": "Local",
       "protocol_ssh": "SSH",
       "protocol_mosh": "Mosh",
+      "protocol_et": "Eternal Terminal",
       "protocol_telnet": "Telnet",
       "protocol_serial": "Serie",
       "protocol_tmux": "tmux",
@@ -377,6 +387,10 @@
       "parameter_optional": "Opcional",
       "confirmation_always": "Confirmar siempre antes de ejecutar",
       "confirmation_inherit": "Usar la política de confirmación global",
+      "send_enter_on": "Enviar Intro (ejecutar de inmediato)",
+      "send_enter_off": "Enviar solo el texto del comando (sin Intro)",
+      "text_only_badge": "Solo texto",
+      "send_text": "Enviar texto",
       "execution_title": "Ejecutar {{name}}",
       "preview": "Vista previa por destino",
       "preview_contains_secrets": "La vista previa del comando está oculta porque contiene un valor secreto",
@@ -640,7 +654,7 @@
       "sftp": "SFTP",
       "convert": "Convertir en IDE",
       "return": "Volver al terminal",
-      "confirm": "Confirma que el terminal esté en el prompt sin entradas pendientes. Los comandos o el agente usan el usuario, contenedor y directorio actuales. La entrada se pausa hasta volver del IDE.",
+      "confirm": "Solo se admiten shells de Linux. Continúa con la línea de comandos vacía.",
       "failed": "No se pudo iniciar el acceso a archivos. Comprueba la shell y los requisitos del entorno. Reconecta el terminal si no se restauró.",
       "preparing": "Iniciando el servicio de archivos del IDE; la entrada del terminal está pausada…",
       "ssh": "SSH",
@@ -655,8 +669,49 @@
       "connection_failed": "Error de conexión BLE: {error}",
       "runtime_init_failed": "Error al inicializar el runtime BLE",
       "adapter_index_out_of_range": "El índice del adaptador Bluetooth {n} está fuera de rango",
+      "write_failed": "No se pudo escribir por Bluetooth. Vuelve a conectar el dispositivo para enviar más datos.",
       "service_not_found": "Servicio {uuid} no encontrado",
       "no_notify_write_pair": "El servicio seleccionado no tiene un par de características notify+write"
+    },
+    "performance_overlay": {
+      "tier_boost": "Boost",
+      "tier_normal": "Normal",
+      "tier_idle": "Inactivo",
+      "backend_local": "Local",
+      "backend_ssh": "SSH",
+      "backend_telnet": "Telnet",
+      "backend_mosh": "Mosh",
+      "backend_et": "ET",
+      "backend_serial": "Serie",
+      "backend_ble": "BLE",
+      "backend_container": "Contenedor",
+      "expand": "Expandir diagnóstico",
+      "collapse": "Contraer diagnóstico",
+      "copy": "Copiar instantánea",
+      "copied": "Instantánea de diagnóstico copiada",
+      "section_render": "Renderizado",
+      "section_input": "Latencia de entrada",
+      "section_io": "E/S y vaciado",
+      "section_activity": "Actividad",
+      "frame": "Fotograma",
+      "snapshot": "Instantánea",
+      "layout": "Diseño",
+      "paint": "Pintado",
+      "cache_hit": "Caché",
+      "scrollback": "Historial",
+      "memory": "Mem. terminal",
+      "writes_per_sec": "Escr./s",
+      "pending": "En cola",
+      "drained": "Vaciado",
+      "max_chunk": "Bloque máx.",
+      "drain": "Vaciado",
+      "drain_p95": "Vaciado P95",
+      "processing": "Proceso",
+      "lock_wait": "Espera bloq.",
+      "scroll_snapshot": "Desplaz.",
+      "search": "Búsqueda",
+      "image_prepare": "Imagen",
+      "lines_unit": "líneas"
     }
   },
   "search": {
@@ -672,5 +727,18 @@
   },
   "workspace": {
     "new_local_terminal": "Nuevo terminal local"
+  },
+  "local_shell": {
+    "background": {
+      "kill": "Terminar",
+      "lines": "líneas",
+      "resume": "Reanudar",
+      "title": "Sesiones en segundo plano"
+    },
+    "toast": {
+      "attached": "Sesión reanudada",
+      "detached": "Sesión enviada al fondo",
+      "detached_desc": "{{shell}} se está ejecutando en el fondo"
+    }
   }
 }

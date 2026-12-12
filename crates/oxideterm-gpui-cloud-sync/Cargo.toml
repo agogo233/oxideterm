@@ -5,8 +5,7 @@ workspace = true
 name = "oxideterm-gpui-cloud-sync"
 edition.workspace = true
 license.workspace = true
-version.workspace = true
-
+version = "0.1.0"
 [dependencies]
 oxideterm-audit = { path = "../oxideterm-audit" }
 oxideterm-atomic-file = { path = "../oxideterm-atomic-file" }
@@ -19,6 +18,7 @@ chrono.workspace = true
 gpui.workspace = true
 oxideterm-cloud-sync = { path = "../oxideterm-cloud-sync" }
 oxideterm-connections = { path = "../oxideterm-connections" }
+oxideterm-docker = { path = "../oxideterm-docker" }
 oxideterm-forwarding = { path = "../oxideterm-forwarding" }
 oxideterm-quick-commands = { path = "../oxideterm-quick-commands" }
 oxideterm-gpui-ui = { path = "../oxideterm-gpui-ui" }

@@ -599,12 +599,10 @@ fn parse_timestamp_seconds(raw: &str) -> Option<i64> {
     let (year, month, day) = parse_date(date)?;
     let (hour, minute, second) = parse_clock(rest)?;
     let offset = parse_offset(rest)?;
-    Some(
-        days_from_civil(year, month, day)?
-            .checked_mul(86_400)?
-            .checked_add(hour * 3600 + minute * 60 + second)?
-            .checked_sub(offset)?,
-    )
+    days_from_civil(year, month, day)?
+        .checked_mul(86_400)?
+        .checked_add(hour * 3600 + minute * 60 + second)?
+        .checked_sub(offset)
 }
 
 fn parse_date(date: &str) -> Option<(i64, i64, i64)> {
@@ -803,6 +801,33 @@ mod tests {
         assert_eq!(snapshot.volumes[0].name, "app-data");
         assert_eq!(snapshot.networks[0].name, "bridge");
         assert!(snapshot.networks[0].subnets.is_empty());
+    }
+
+    #[test]
+    fn nerdctl_rows_derive_state_and_ports_without_a_state_field() {
+        // `nerdctl ps` projects no `State`/`RunningFor`; the row carries the
+        // status line only, so the state that gates every action must be
+        // derived from it instead of falling back to an empty value.
+        let output = concat!(
+            "===CONTAINER===\n",
+            "CTR\t{\"Command\":\"/docker-entrypoint.sh nginx\",",
+            "\"CreatedAt\":\"2026-01-02T03:04:05.123456789Z\",\"ID\":\"a1b2c3d4e5f6\",",
+            "\"Image\":\"docker.io/library/nginx:alpine\",\"Names\":\"web\",",
+            "\"Ports\":\"0.0.0.0:8080->80/tcp\",\"Status\":\"Up\"}\n",
+            "CTR\t{\"Command\":\"sleep 300\",\"CreatedAt\":\"2026-01-02T03:04:05Z\",",
+            "\"ID\":\"0f0e0d0c0b0a\",\"Image\":\"docker.io/library/alpine:latest\",",
+            "\"Names\":\"frozen\",\"Ports\":\"\",\"Status\":\"Paused\"}\n",
+            "===CONTAINER_END===",
+        );
+        let snapshot = parse_snapshot(output);
+        assert_eq!(snapshot.containers.len(), 2);
+        assert_eq!(snapshot.containers[0].name, "web");
+        assert_eq!(snapshot.containers[0].state, "running");
+        assert_eq!(
+            snapshot.containers[0].ports.as_deref(),
+            Some("0.0.0.0:8080->80/tcp")
+        );
+        assert_eq!(snapshot.containers[1].state, "paused");
     }
 
     #[test]

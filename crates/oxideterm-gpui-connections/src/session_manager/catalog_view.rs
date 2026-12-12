@@ -38,8 +38,7 @@ use oxideterm_theme::ThemeTokens;
 use super::catalog::{
     session_manager_display_item_signature, session_manager_grid_row_signature,
     session_manager_grid_rows, session_manager_grid_visible_targets,
-    session_manager_tree_row_signature, session_manager_tree_rows,
-    session_manager_tree_visible_targets,
+    session_manager_tree_row_signature, session_manager_tree_visible_targets,
 };
 use super::*;
 use crate::views::{ConnectionImeFrame, ConnectionsEnvironmentSource};
@@ -59,7 +58,12 @@ pub struct CatalogFrame<Row, Status> {
     pub items: Vec<Row>,
     pub groups: (Vec<String>, HashMap<String, Vec<String>>),
     pub group_counts: HashMap<String, usize>,
+    /// Group paths with at least one openable (non-tunnel) member, including
+    /// ancestors. Connect Group menus read this instead of `items`, which the
+    /// content render takes before menus draw.
+    pub connectable_groups: HashSet<String>,
     pub tunnel_status: HashMap<String, Status>,
+    pub disabled_tunnels: HashSet<String>,
     pub horizontal_chrome_width: f32,
     pub chrome_divider: Rgba,
     pub has_background: bool,
@@ -75,7 +79,9 @@ impl<R, S> Default for CatalogFrame<R, S> {
             items: Default::default(),
             groups: Default::default(),
             group_counts: Default::default(),
+            connectable_groups: Default::default(),
             tunnel_status: Default::default(),
+            disabled_tunnels: Default::default(),
             horizontal_chrome_width: 0.,
             chrome_divider: Default::default(),
             has_background: false,
@@ -122,11 +128,15 @@ pub enum CatalogAction {
     Test(String),
     ImportSshConfig(String),
     OpenSshConfigImporter,
+    LoadDiscovery(String),
+    RefreshDiscovery(String),
+    EditDiscoverySource(String),
     OpenImporters,
     NewConnectionInGroup(String),
     NewGroup,
     NewSubgroup(String),
     RenameGroup(String),
+    ConnectGroup(String),
     Move {
         targets: Vec<SessionManagerSelectionTarget>,
         group: Option<String>,
@@ -156,6 +166,7 @@ pub(crate) enum CatalogMount {
 }
 
 pub(crate) struct CatalogView {
+    pub(super) host_tools: bool,
     mount: CatalogMount,
     session_manager: Entity<SessionManagerState>,
     _observation: Subscription,
@@ -183,6 +194,7 @@ impl CatalogView {
     ) -> Self {
         let observation = cx.observe(&manager, |_, _, cx| cx.notify());
         Self {
+            host_tools: true,
             mount,
             session_manager: manager,
             _observation: observation,
@@ -201,6 +213,14 @@ impl CatalogView {
 
     fn action(&self, action: CatalogAction, window: Option<&mut Window>, cx: &mut App) {
         use CatalogAction as Action;
+        if !self.host_tools
+            && matches!(
+                action,
+                Action::Test(_) | Action::ShowBatchAdd | Action::OpenImporters
+            )
+        {
+            return;
+        }
         let reset_composition = match action {
             Action::NewGroup | Action::NewSubgroup(_) => {
                 let parent_path = match action {
@@ -339,6 +359,10 @@ impl CatalogView {
             .get(id)
             .cloned()
             .unwrap_or_default()
+    }
+
+    fn is_tunnel_policy_disabled(&self, id: &str) -> bool {
+        self.environment.disabled_tunnels.contains(id)
     }
 
     fn workspace_chrome_divider(&self) -> Rgba {
@@ -631,7 +655,7 @@ impl CatalogView {
                 .border_color(if focused {
                     rgb(theme.accent)
                 } else if search {
-                    self.workspace_chrome_divider().into()
+                    self.workspace_chrome_divider()
                 } else {
                     theme_border_half(theme.border, self.environment.has_background)
                 })
@@ -720,6 +744,32 @@ impl CatalogView {
         });
     }
 
+    fn toggle_session_multi_select_mode(&self, cx: &mut App) {
+        self.session_manager
+            .update(cx, SessionManagerState::toggle_multi_select_mode);
+    }
+
+    fn exit_session_multi_select_mode(&self, cx: &mut App) {
+        self.session_manager.update(cx, |manager, cx| {
+            manager.exit_multi_select_mode(cx);
+        });
+    }
+
+    fn toggle_select_all_sessions(&self, cx: &mut App) {
+        self.session_manager
+            .update(cx, SessionManagerState::toggle_select_all_sessions);
+    }
+
+    fn toggle_group_session_selection(
+        &self,
+        targets: Vec<SessionManagerSelectionTarget>,
+        cx: &mut App,
+    ) {
+        self.session_manager.update(cx, |manager, cx| {
+            manager.toggle_group_selection(targets, cx)
+        });
+    }
+
     fn toggle_session_group_expanded(&self, group: &str, cx: &mut App) {
         self.session_manager.update(cx, |manager, cx| {
             manager.toggle_session_group_expanded(group, cx)
@@ -733,6 +783,16 @@ impl CatalogView {
     ) {
         self.session_manager.update(cx, |manager, _| {
             manager.set_session_manager_visible_selection_targets(targets)
+        });
+    }
+
+    fn set_session_manager_all_selection_targets(
+        &self,
+        targets: Vec<SessionManagerSelectionTarget>,
+        cx: &mut App,
+    ) {
+        self.session_manager.update(cx, |manager, _| {
+            manager.set_session_manager_all_selection_targets(targets)
         });
     }
 }

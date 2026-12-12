@@ -3,6 +3,10 @@
     "required": "连接前请安装或启用 Mosh 插件。",
     "ready": "Mosh 插件已安装并启用。"
   },
+  "et_plugin": {
+    "required": "请先安装或启用 Eternal Terminal 插件后再连接。",
+    "ready": "Eternal Terminal 插件已安装并启用。"
+  },
   "file_preview": {
     "entry_file_offset": "入口文件偏移",
     "subject": "主体",
@@ -120,6 +124,7 @@
     "placeholder": "搜索或输入 user@host...",
     "no_results": "无匹配结果",
     "section_commands": "命令",
+    "section_quick_commands": "快捷命令",
     "section_connections": "已保存连接",
     "section_sessions": "活跃会话",
     "quick_connect": "快速连接",
@@ -142,9 +147,10 @@
     "placeholder_commands": "搜索命令...",
     "placeholder_sessions": "搜索已打开的标签页...",
     "placeholder_connections": "搜索已保存的连接...",
+    "placeholder_quick_commands": "搜索快捷命令...",
     "section_recent": "最近使用",
     "section_plugins": "插件命令",
-    "mode_hint": "输入 > 命令, @ 标签页, # 连接",
+    "mode_hint": "输入 > 命令, ! 快捷命令, @ 标签页, # 连接",
     "cmd_next_tab": "下一个标签页",
     "cmd_prev_tab": "上一个标签页",
     "cmd_close_other_tabs": "关闭其他标签页",
@@ -172,6 +178,9 @@
     "cmd_open_runtime": "打开仪表盘",
     "cmd_health_check": "运行健康检查",
     "health_result": "{{healthy}}/{{total}} 个连接正常",
+    "cmd_demo_session_status": "查看演示终端状态",
+    "demo_session_status": "运行中的演示终端：{{running}} / {{total}}",
+    "gateway_auth_unavailable": "此网关不支持传递 SSH 密码。",
     "cmd_shell_launcher": "Shell 启动器",
     "cmd_detach_terminal": "分离终端",
     "cmd_cleanup_dead": "清理僵死会话",
@@ -227,6 +236,7 @@
     "status_connecting": "连接中"
   },
   "topology": {
+    "demo_workspace": "当前演示工作台使用的 SSH 主机和文件端点。",
     "button_title": "拓扑视图",
     "title": "连接矩阵",
     "system_status": "SYSTEM_STATUS: ONLINE",
@@ -250,10 +260,28 @@
       "navigate_session": "跳转到活动会话",
       "new_terminal": "新建终端",
       "open_sftp": "打开 SFTP",
-      "close_hint": "点击外部关闭"
+      "close_hint": "点击外部关闭",
+      "open_forwards": "打开端口转发",
+      "open_ide": "打开远程 IDE",
+      "disconnect": "断开连接"
     },
     "controls": {
       "instructions": "滚轮缩放 · 拖拽平移 · 双击节点打开菜单"
+    },
+    "canvas": {
+      "local_machine": "此电脑",
+      "no_forwards_session": "活跃会话 · 无端口转发",
+      "jump_hop_prefix": "跳板 #",
+      "forwards_running": "{{active}} 条转发运行中 · {{nodes}} 个活跃节点",
+      "filter_all": "全部",
+      "filter_forwards": "转发",
+      "filter_attention": "异常",
+      "fit_view": "适应视图",
+      "reset_layout": "重置布局",
+      "zoom_in": "放大",
+      "zoom_out": "缩小",
+      "new_connection": "新建连接",
+      "attention_title": "需要关注的连接"
     }
   },
   "plugin": {
@@ -298,12 +326,14 @@
     "marketplace_all": "全部",
     "marketplace_updates_only": "仅显示可更新",
     "manager_title": "插件管理器",
+    "browser_catalog_description": "可浏览桌面版官方插件目录。浏览器工作台不运行插件。",
     "manager_description": "管理已安装的插件并浏览插件仓库",
     "compatibility_title": "兼容性说明",
     "manager_compatibility_notice": "原生插件可以使用插件清单、WASM 或独立进程。Tauri 版本的旧版 JavaScript 插件仍可查看或卸载，但无法在原生版本中运行。",
     "cloud_sync": {
       "causal": {
         "password_mismatch": "当前密码与此同步空间已使用的密码不一致。请填回原密码并保存，再更改同步密码；若已忘记原密码，请换用新的命名空间，再上传本机配置。",
+        "ssh_login_material_pending": "缺少新版 SSH 登录凭据的密码或密钥口令，已保留本机凭据。请在两台设备上启用敏感凭据同步，先同步来源设备，再在本机重试。",
         "protocol_upgrade_required": "请将同步服务器升级到支持新版云同步协议的版本，然后重新同步。",
         "password_change_pending": "上次密码变更尚未完成，请使用上次的新密码重试。",
         "change_password": "更改同步密码",
@@ -332,7 +362,11 @@
         "configuration": "配置",
         "protected": "受保护的内容",
         "current": "当前设备",
-        "conflict_hint": "请选择冲突字段的版本。未选择的冲突会保留当前设备的值。"
+        "conflict_hint": "请选择冲突字段的版本。未选择的冲突会保留当前设备的值。",
+        "keep_all_current": "全部保留本机",
+        "use_all_remote": "全部采用远端",
+        "field_presence": "存在状态",
+        "unresolved_remaining": "还剩 {{count}} 项冲突待选择"
       },
       "panel_title": "Oxide 云同步",
       "backend": {
@@ -352,7 +386,8 @@
         "checking": "正在检查远端",
         "remote_update": "发现远端更新",
         "conflict": "同步冲突",
-        "error": "同步错误"
+        "error": "同步错误",
+        "unsaved_changes": "有未保存更改"
       },
       "actions": {
         "open_tab": "打开云同步",
@@ -377,7 +412,8 @@
         "microsoft_oauth_login": "Microsoft 登录",
         "google_oauth_login": "Google 登录",
         "import_local": "从本地文件导入",
-        "export_local": "导出到本地文件"
+        "export_local": "导出到本地文件",
+        "open_configure": "前往配置"
       },
       "fields": {
         "backend": "后端类型",
@@ -420,7 +456,9 @@
         "local_backup": "本地备份与恢复",
         "local_backup_description": "无需配置云同步，即可通过加密的 .oxide 文件备份或恢复数据。",
         "version_info": "版本信息",
-        "notes": "注意事项"
+        "notes": "注意事项",
+        "encryption": "端到端加密",
+        "diagnostics": "诊断与覆盖说明"
       },
       "guide": {
         "webdav_title": "推荐的 WebDAV 配置",
@@ -498,6 +536,7 @@
         "sync_ble_profiles": "同步 BLE 配置",
         "sync_telnet_profiles": "同步 Telnet 配置",
         "sync_mosh_profiles": "同步 Mosh 配置",
+        "sync_et_profiles": "同步 Eternal Terminal 配置",
         "sync_remote_desktop_profiles": "同步远程桌面连接",
         "sync_app_settings": "同步应用设置",
         "include_local_terminal_env_vars": "包含本地终端环境变量",
@@ -508,7 +547,8 @@
         "github_oauth_client_id": "GitHub OAuth Client ID",
         "microsoft_oauth_client_id": "Microsoft OAuth Client ID",
         "microsoft_access_token": "Microsoft 访问令牌",
-        "google_oauth_client_id": "Google OAuth Client ID"
+        "google_oauth_client_id": "Google OAuth Client ID",
+        "sync_container_profiles": "同步容器配置"
       },
       "auth": {
         "bearer": "Bearer",
@@ -542,13 +582,15 @@
         "ble_profiles_detail": "BLE 设备配置会参与同步。",
         "telnet_profiles_detail": "Telnet 连接配置会参与同步。",
         "mosh_profiles_detail": "Mosh 连接配置会参与同步，但不包含当前设备的凭据。",
+        "et_profiles_detail": "包含 Eternal Terminal 连接配置，不包含本机凭据。",
         "app_settings_sections_detail": "已选择分组：{{sections}}",
         "app_settings_disabled_detail": "当前同步范围已排除应用设置。",
         "plugin_settings_all_detail": "所有可同步插件设置都会参与同步。",
         "plugin_settings_selected_detail": "已选择插件：{{plugins}}",
         "plugin_settings_disabled_detail": "当前同步范围已排除插件设置。",
         "sensitive_credentials_enabled_detail": "加密后的敏感凭据对象会参与同步。",
-        "sensitive_credentials_disabled_detail": "连接密码、密钥密码、托管私钥、AI 密钥和提权凭据会被排除，直到启用敏感凭据同步。"
+        "sensitive_credentials_disabled_detail": "连接密码、密钥密码、托管私钥、AI 密钥和提权凭据会被排除，直到启用敏感凭据同步。",
+        "container_profiles_detail": "包含容器连接配置。"
       },
       "notes": {
         "upload_only": "自动同步只会自动上传。发现远端更新后，仍然需要用户显式确认。",
@@ -586,6 +628,7 @@
         "missing_s3_access_key_id": "请先配置 S3 Access Key ID，再执行同步。",
         "missing_s3_secret_access_key": "请先配置 S3 Secret Access Key，再执行同步。",
         "missing_sync_password": "请先配置同步密码，再执行上传或导入。",
+        "sync_decryption_failed": "无法解密云端同步数据。请确认「同步密码」与另一台设备上设置的同步密码一致（并非 WebDAV 等存储服务账号密码），或检查云端文件是否已损坏。",
         "remote_changed_before_upload": "远端快照已经变化，请先拉取并预览，再决定是否继续上传。",
         "remote_update_conflict_hint": "远端版本 {{revision}} 与本地记录不一致，而且本地还有未同步改动。",
         "etag_conflict_detected": "上传过程中远端快照已变化。请先检查远端再重试。",
@@ -716,6 +759,7 @@
         "ble_profiles_label": "BLE 配置",
         "telnet_profiles_label": "Telnet 配置",
         "mosh_profiles_label": "Mosh 配置",
+        "et_profiles_label": "Eternal Terminal 配置",
         "will_import": "将导入",
         "will_merge": "将合并",
         "will_replace": "将替换",
@@ -737,6 +781,7 @@
         "toggle_ble_profiles": "导入 BLE 配置（{{count}}）",
         "toggle_telnet_profiles": "导入 Telnet 配置（{{count}}）",
         "toggle_mosh_profiles": "导入 Mosh 配置（{{count}}）",
+        "toggle_et_profiles": "导入 Eternal Terminal 配置（{{count}}）",
         "toggle_remote_desktop_profiles": "导入远程桌面连接（{{count}}）",
         "section_field_count": "{{count}} 个字段",
         "section_general": "常规",
@@ -762,7 +807,9 @@
         "sensitive_summary_title": "敏感凭据",
         "profile_credential_actions": "{{name}}：{{stored}} 项已保存凭据，{{cleared}} 项删除请求。",
         "sensitive_remote_summary": "远端加密凭据包含 {{connections}} 个连接记录和 {{portableSecrets}} 个可移植凭据。具体值始终隐藏。",
-        "sensitive_upload_summary": "将上传 {{passwords}} 个密码、{{keyPassphrases}} 个密钥口令、{{managedKeys}} 个托管密钥、{{managedKeyPassphrases}} 个托管密钥口令和 {{portableSecrets}} 个可移植凭据。"
+        "sensitive_upload_summary": "将上传 {{passwords}} 个密码、{{keyPassphrases}} 个密钥口令、{{managedKeys}} 个托管密钥、{{managedKeyPassphrases}} 个托管密钥口令和 {{portableSecrets}} 个可移植凭据。",
+        "container_profiles_label": "容器配置",
+        "toggle_container_profiles": "导入容器配置（{{count}}）"
       },
       "confirm": {
         "import_title": "确认导入远端快照？",
@@ -808,6 +855,7 @@
         "google_oauth_client_id": "Google 桌面 OAuth Client ID"
       },
       "native_description": "用于 OxideTerm 的加密自托管同步。",
+      "browser_preview": "配置预览。更改只在本页有效，不会连接或同步远端。",
       "native_service_pending": "正在将内置同步服务连接到兼容层。",
       "native_service_ready": "内置同步服务已连接到兼容层。",
       "native_scope_summary": "默认同步的应用设置分区：{{sections}}。",
@@ -908,6 +956,7 @@
         "protocols": "协议",
         "parameters": "参数",
         "confirmation": "确认策略",
+        "send_enter": "发送回车",
         "port_path": "串口路径",
         "baud_rate": "波特率",
         "data_bits": "数据位",
@@ -926,7 +975,10 @@
         "tls_mode": "TLS 模式",
         "tls_verification": "TLS 验证",
         "tls_server_name": "TLS 服务器名称",
-        "setting_field": "设置字段"
+        "setting_field": "设置字段",
+        "container_name": "容器名称",
+        "engine": "引擎",
+        "launch_mode": "启动方式"
       },
       "tabs": {
         "overview": "概览",
@@ -935,7 +987,9 @@
       },
       "overview": {
         "recent_history": "近期活动",
-        "view_all_history": "查看全部历史"
+        "view_all_history": "查看全部历史",
+        "setup_title": "尚未配置云同步",
+        "setup_description": "选择存储后端并设置加密同步密码，即可在多设备间加密同步连接与设置。"
       }
     },
     "native_description": "native 插件宿主尚未启用。",
@@ -948,6 +1002,14 @@
     "native_sidebar_empty_description": "打开插件标签页查看 native 当前状态。",
     "refresh": "刷新",
     "open_plugins_dir": "打开目录",
+    "local_import": "本地导入插件",
+    "local_import_inspecting": "正在校验插件压缩包...",
+    "local_import_confirm": "确认安装",
+    "local_import_replace_confirm": "覆盖安装",
+    "local_import_permissions": "申请权限：",
+    "local_import_error": "导入本地插件包失败：{{error}}",
+    "offline_marketplace_title": "离线模式下插件市场不可用",
+    "offline_marketplace_desc": "已禁用在线插件目录请求，可直接点击下方按钮导入本地 .zip 或 .tar.gz 插件安装包。",
     "wasm_runtime_unavailable": "此 OxideTerm 构建不包含 Wasm 插件支持。",
     "empty_title": "已安装插件",
     "empty_description": "将插件文件夹放入 ~/.oxideterm/plugins/ 即可开始使用。",
@@ -1151,7 +1213,7 @@
     "internal_ownership_title": "节点级所有权",
     "internal_ownership_description": "关闭一个终端不再隐式销毁无关的 SFTP、端口转发、编辑或主机工具任务。",
     "internal_security_title": "纯 Rust SSH 与更安全的凭据",
-    "internal_security_description": "russh 与 ring、严格主机密钥、系统钥匙串和明确的敏感信息边界取代旧链路。",
+    "internal_security_description": "russh 与 aws-lc-rs、严格主机密钥、系统钥匙串和明确的敏感信息边界取代旧链路。",
     "internal_plugins_title": "原生插件架构",
     "internal_plugins_description": "原生清单、Wasm 与进程运行时取代基于 WebView 的旧插件执行链路。",
     "internal_sync_title": "内置云同步",
@@ -1215,6 +1277,9 @@
     "quick_start_desc": "立即上手 — 打开本地终端、连接远程服务器，或导入已有的 SSH 配置。",
     "open_terminal": "打开终端",
     "open_terminal_desc": "启动本地 Shell 会话",
+    "demo_terminal_desc": "打开演示工作区的终端",
+    "browser_save_failed": "未能保存设置。请允许此网站存储数据，然后重试。",
+    "gateway_terminal_desc": "在已连接的网关上打开终端",
     "new_connection": "新建连接",
     "new_connection_desc": "连接到 SSH 服务器",
     "import_apps": "从其他应用导入",
@@ -1404,6 +1469,9 @@
     "confirm_close_all_desc": "关闭全部 {{count}} 个标签页？活动连接将被断开。",
     "confirm_close_other_title": "关闭其他标签页",
     "confirm_close_other_desc": "关闭其他 {{count}} 个标签页？活动连接将被断开。",
+    "web_close_tabs": "关闭这 {{count}} 个标签？其中的终端将停止接收输出。",
+    "close_terminals": "关闭终端",
+    "close_terminals_desc": "关闭这 {{count}} 个终端？其他窗格将保持打开。",
     "confirm_close_tabs_to_right_title": "关闭右侧标签页",
     "confirm_close_tabs_to_right_desc": "关闭右侧的 {{count}} 个标签页？活动 SSH 会话将被断开。",
     "send_to_background": "移至后台",
@@ -1412,6 +1480,7 @@
   "remote_desktop": {
     "rdp_preview_title": "RDP 预览",
     "vnc_preview_title": "VNC 预览",
+    "spice_preview_title": "SPICE 预览",
     "provider_missing": "远程桌面提供器不可用。",
     "plugin_ready": "远程桌面插件已安装并启用。",
     "plugin_required": "连接前请安装或启用远程桌面插件。",
@@ -1422,6 +1491,9 @@
     "resize_unknown": "尚未检测到尺寸调整能力",
     "fit_current_window": "适应当前窗口",
     "follow_window_size": "跟随窗口大小",
+    "stretch_to_fill": "拉伸填充窗口",
+    "local_cursor": "使用本机指针",
+    "pointer_captured_release": "按 Esc 释放鼠标",
     "current_remote_size": "当前远端尺寸",
     "common_resolutions": "常用分辨率",
     "size_unavailable": "尺寸不可用",
@@ -1442,14 +1514,14 @@
     "capability_extended_mouse": "扩展鼠标按键",
     "capability_lock_sync": "锁定键同步",
     "disconnect": "断开连接",
-    "certificate_unknown_title": "验证远程桌面服务器证书",
-    "certificate_unknown_description": "此服务器证书尚未受信任。发送凭据前，请核对 SHA-256 指纹。",
-    "certificate_changed_title": "远程桌面服务器证书已更改",
-    "certificate_changed_description": "该证书与保存的指纹不再匹配。这可能表示服务器已更换，也可能存在拦截风险。",
+    "certificate_unknown_title": "核对远程桌面服务器身份",
+    "certificate_unknown_description": "发送登录凭据前，请与管理员核对 SHA-256 指纹。",
+    "certificate_changed_title": "远程桌面服务器的指纹已改变",
+    "certificate_changed_description": "当前指纹与保存的不一致。请先确认服务器是否更换了证书或密钥。",
     "certificate_endpoint": "端点：{{endpoint}}",
     "certificate_presented_fingerprint": "服务器提供的 SHA-256 指纹",
     "certificate_saved_fingerprint": "已保存的 SHA-256 指纹",
-    "certificate_remember": "在此设备上记住该证书",
+    "certificate_remember": "在此设备上记住该指纹",
     "certificate_trust": "信任并继续",
     "vnc_anonymous_tls_title": "VNC 服务器身份未经验证",
     "vnc_anonymous_tls_description": "连接已加密，但匿名 TLS 无法证明你连接的是哪台服务器。仅在信任此端点和网络时继续。",
@@ -1481,7 +1553,31 @@
     "file_download_failed_remote": "VNC 服务器无法提供所请求的文件",
     "file_download_failed_local": "无法将远程文件保存到本地",
     "file_download_failed_protocol": "VNC 文件传输响应无效",
-    "file_download_canceled": "已取消远程文件下载"
+    "file_download_canceled": "已取消远程文件下载",
+    "view_only_badge": "仅查看",
+    "waiting_first_frame_title": "正在等待首帧远程画面",
+    "waiting_first_frame_desc": "辅助进程已连接，但尚未收到桌面画面帧。",
+    "frame_incomplete_title": "远程画面不完整",
+    "frame_incomplete_desc": "帧缓冲区缓存不可用。",
+    "status_idle": "远程桌面空闲",
+    "status_connecting": "正在打开远程桌面",
+    "status_reconnecting": "正在重新连接远程桌面",
+    "status_disconnected": "远程桌面已断开连接",
+    "status_default": "远程桌面",
+    "error_title": "远程桌面连接失败",
+    "error_default_desc": "辅助进程报告了连接失败。",
+    "spice_mount_iso": "挂载 ISO",
+    "spice_eject_iso": "弹出 ISO",
+    "spice_upload_files": "发送文件",
+    "spice_usb_devices": "USB 设备",
+    "spice_usb_empty": "暂无可透传的 USB 设备",
+    "spice_display_tuning": "画质与编码",
+    "spice_image_compression": "图像压缩",
+    "spice_video_codec": "视频编码",
+    "capability_spice_webdav": "WebDAV 共享目录",
+    "capability_spice_usb_cdrom": "虚拟光驱",
+    "capability_spice_usb_redirection": "USB 重定向",
+    "capability_spice_file_upload": "文件上传"
   },
   "portable_bootstrap": {
     "title": "便携模式",
@@ -1500,6 +1596,20 @@
     "setup_pending": "正在创建便携密钥库...",
     "unlock_submit": "解锁并继续",
     "unlock_pending": "正在解锁便携数据..."
+  },
+  "vault_bootstrap": {
+    "title": "本地凭据库",
+    "setup_description": "系统钥匙串不可用。请设置至少 6 个字符的主密码，保护已保存的凭据。",
+    "unlock_description": "输入主密码以解锁已保存的凭据。",
+    "retry_description": "本地凭据库由系统钥匙串保护。请解锁钥匙串或恢复对它的访问，然后重试。",
+    "password_label": "主密码",
+    "confirm_password_label": "确认主密码",
+    "setup_pending": "正在创建凭据库...",
+    "unlock_pending": "正在解锁凭据库...",
+    "retry_submit": "重试系统钥匙串",
+    "retry_pending": "正在重试系统钥匙串...",
+    "retry_failed": "系统钥匙串仍不可用。",
+    "restart_required": "请重新启动 OxideTerm 以打开工作区。"
   },
   "local_session": {
     "directory": "启动目录",

@@ -12,6 +12,7 @@ use oxideterm_preview::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
+#[cfg(not(target_family = "wasm"))]
 pub(crate) const FILE_PREFIX_BYTES: usize = 8192;
 
 pub(crate) fn check_text_prefix(bytes: &[u8], hint: Option<&str>) -> Result<(), IdeFileError> {
@@ -42,7 +43,7 @@ pub(crate) fn check_size(size: u64) -> Result<(), IdeFileError> {
     Ok(())
 }
 
-pub(crate) fn decode_file(
+pub fn decode_file(
     bytes: &[u8],
     hint: Option<&str>,
     version: SavedFileVersion,
@@ -94,7 +95,7 @@ fn encode_file(text: &str, format: &TextFileFormat) -> Result<Zeroizing<Vec<u8>>
     encode_chunks(std::iter::once(text), format)
 }
 
-pub(crate) fn encode_chunks<'a>(
+pub fn encode_chunks<'a>(
     chunks: impl Iterator<Item = &'a str> + Clone,
     format: &TextFileFormat,
 ) -> Result<Zeroizing<Vec<u8>>, IdeFileError> {
@@ -292,75 +293,6 @@ mod tests {
                 .kind,
             IdeFileErrorKind::UnrepresentableText
         );
-    }
-    #[cfg(target_os = "macos")]
-    #[test]
-    #[ignore = "manual file encoding peak allocation benchmark"]
-    fn file_encoding_memory() {
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-        #[repr(C)]
-        #[derive(Default)]
-        struct Statistics {
-            blocks: u32,
-            live: usize,
-            peak: usize,
-            allocated: usize,
-        }
-        unsafe extern "C" {
-            fn malloc_zone_statistics(zone: *mut std::ffi::c_void, stats: *mut Statistics);
-        }
-        let allocated = || {
-            let mut stats = Statistics::default();
-            unsafe { malloc_zone_statistics(std::ptr::null_mut(), &mut stats) };
-            stats.live
-        };
-        let source = "中文 line\n".repeat(1_400_000);
-        for (encoding, line_ending) in [
-            ("UTF-8", LineEnding::Lf),
-            ("UTF-8", LineEnding::CrLf),
-            ("GBK", LineEnding::CrLf),
-        ] {
-            let format = TextFileFormat {
-                encoding: encoding.into(),
-                line_ending,
-                has_bom: false,
-            };
-            let baseline = allocated();
-            let peak = AtomicUsize::new(baseline);
-            let stop = AtomicBool::new(false);
-            let started = std::time::Instant::now();
-            let bytes = std::thread::scope(|scope| {
-                scope.spawn(|| {
-                    while !stop.load(Ordering::Acquire) {
-                        peak.fetch_max(allocated(), Ordering::Relaxed);
-                        std::thread::sleep(std::time::Duration::from_micros(100));
-                    }
-                });
-                let bytes = encode_file(&source, &format).unwrap();
-                peak.fetch_max(allocated(), Ordering::Relaxed);
-                stop.store(true, Ordering::Release);
-                bytes
-            });
-            let elapsed = started.elapsed().as_secs_f64() * 1000.0;
-            let expected_prefix: &[u8] = if encoding == "GBK" {
-                b"\xd6\xd0\xce\xc4 line\r\n"
-            } else if line_ending == LineEnding::CrLf {
-                "中文 line\r\n".as_bytes()
-            } else {
-                "中文 line\n".as_bytes()
-            };
-            assert_eq!(bytes.len(), expected_prefix.len() * 1_400_000);
-            assert!(
-                bytes
-                    .chunks_exact(expected_prefix.len())
-                    .all(|chunk| chunk == expected_prefix)
-            );
-            eprintln!(
-                "FILE_ENCODING encoding={encoding} ending={line_ending:?} peak_growth={} retained={} elapsed_ms={elapsed:.3}",
-                peak.load(Ordering::Relaxed) - baseline,
-                allocated() as isize - baseline as isize
-            );
-        }
     }
     #[test]
     fn binary_prefix_rejection_preserves_unicode_encoding_choices() {

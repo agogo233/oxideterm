@@ -17,9 +17,9 @@ use oxideterm_settings::{
     MAX_TERMINAL_FONT_WEIGHT, MAX_TERMINAL_PADDING, MIN_AI_TOOL_MAX_CALLS_PER_ROUND,
     MIN_AI_TOOL_MAX_ROUNDS, MIN_TERMINAL_CHARACTER_SPACING, MIN_TERMINAL_FONT_WEIGHT,
     MIN_TERMINAL_LINE_HEIGHT, PersistedSettings, RECOMMENDED_FOCUS_HANDOFF_COMMANDS,
-    SettingsUpstreamProxyAuth, parse_terminal_session_log_content_template,
-    parse_terminal_session_log_directory_template, parse_terminal_session_log_file_name_template,
-    reindex_highlight_rules,
+    SettingsUpstreamProxyAuth, TERMINAL_SCROLLBACK_MAX, TERMINAL_SCROLLBACK_MIN,
+    parse_terminal_session_log_content_template, parse_terminal_session_log_directory_template,
+    parse_terminal_session_log_file_name_template, reindex_highlight_rules,
 };
 use oxideterm_terminal_semantic::SEMANTIC_CLASSES;
 
@@ -58,6 +58,19 @@ pub fn persisted_settings_input_value(
             settings.terminal.padding_horizontal.to_string()
         }
         SettingsInput::TerminalPaddingVertical => settings.terminal.padding_vertical.to_string(),
+        SettingsInput::TerminalCursorTrailColor => settings.terminal.cursor_trail.color.clone(),
+        SettingsInput::TerminalCursorTrailOpacity => {
+            compact_decimal(settings.terminal.cursor_trail.opacity)
+        }
+        SettingsInput::TerminalCursorTrailFastDecayMs => {
+            settings.terminal.cursor_trail.fast_decay_ms.to_string()
+        }
+        SettingsInput::TerminalCursorTrailSlowDecayMs => {
+            settings.terminal.cursor_trail.slow_decay_ms.to_string()
+        }
+        SettingsInput::TerminalCursorTrailStartThreshold => {
+            settings.terminal.cursor_trail.start_threshold.to_string()
+        }
         SettingsInput::IdeCustomFontFamily => settings.ide.custom_font_family.clone(),
         SettingsInput::IdeCjkFontFamily => settings.ide.cjk_font_family.clone().unwrap_or_default(),
         SettingsInput::IdeFontWeight => settings
@@ -119,7 +132,9 @@ pub fn persisted_settings_input_value(
             .unwrap_or_default(),
         SettingsInput::ConnectionDefaultUsername => settings.connection_defaults.username.clone(),
         SettingsInput::ConnectionDefaultPort => settings.connection_defaults.port.to_string(),
-        SettingsInput::ConnectionImportTargetGroup | SettingsInput::KnownHostsSearch => {
+        SettingsInput::ConnectionImportTargetGroup
+        | SettingsInput::ConnectionImportMasterPassword
+        | SettingsInput::KnownHostsSearch => {
             return None;
         }
         SettingsInput::NetworkProxyHost => settings
@@ -448,7 +463,10 @@ pub fn apply_persisted_settings_input_draft(
             })
             .into(),
         SettingsInput::TerminalScrollback => parse_i64(draft)
-            .map(|value| settings.terminal.scrollback = value.clamp(500, 20_000))
+            .map(|value| {
+                settings.terminal.scrollback =
+                    value.clamp(TERMINAL_SCROLLBACK_MIN, TERMINAL_SCROLLBACK_MAX)
+            })
             .into(),
         SettingsInput::CommandHistoryRetention => parse_i64(draft)
             .map(|value| {
@@ -474,6 +492,51 @@ pub fn apply_persisted_settings_input_draft(
             .into(),
         SettingsInput::TerminalPaddingVertical => parse_i64(draft)
             .map(|value| settings.terminal.padding_vertical = value.clamp(0, MAX_TERMINAL_PADDING))
+            .into(),
+        SettingsInput::TerminalCursorTrailColor => {
+            if let Some(normalized) = oxideterm_settings::normalize_cursor_trail_color(draft) {
+                settings.terminal.cursor_trail.color = normalized;
+                SettingsInputDraftApply::Applied
+            } else {
+                SettingsInputDraftApply::Invalid
+            }
+        }
+        SettingsInput::TerminalCursorTrailOpacity => parse_f64(draft)
+            .map(|value| {
+                settings.terminal.cursor_trail.opacity = value.clamp(
+                    oxideterm_settings::MIN_CURSOR_TRAIL_OPACITY,
+                    oxideterm_settings::MAX_CURSOR_TRAIL_OPACITY,
+                );
+            })
+            .into(),
+        SettingsInput::TerminalCursorTrailFastDecayMs => parse_i64(draft)
+            .map(|value| {
+                let fast = value.clamp(
+                    oxideterm_settings::MIN_CURSOR_TRAIL_DECAY_MS,
+                    oxideterm_settings::MAX_CURSOR_TRAIL_DECAY_MS,
+                );
+                settings.terminal.cursor_trail.fast_decay_ms = fast;
+                if settings.terminal.cursor_trail.slow_decay_ms < fast {
+                    settings.terminal.cursor_trail.slow_decay_ms = fast;
+                }
+            })
+            .into(),
+        SettingsInput::TerminalCursorTrailSlowDecayMs => parse_i64(draft)
+            .map(|value| {
+                let min_slow = settings
+                    .terminal
+                    .cursor_trail
+                    .fast_decay_ms
+                    .max(oxideterm_settings::MIN_CURSOR_TRAIL_DECAY_MS);
+                settings.terminal.cursor_trail.slow_decay_ms =
+                    value.clamp(min_slow, oxideterm_settings::MAX_CURSOR_TRAIL_DECAY_MS);
+            })
+            .into(),
+        SettingsInput::TerminalCursorTrailStartThreshold => parse_i64(draft)
+            .map(|value| {
+                settings.terminal.cursor_trail.start_threshold =
+                    value.clamp(0, oxideterm_settings::MAX_CURSOR_TRAIL_START_THRESHOLD);
+            })
             .into(),
         SettingsInput::IdeCustomFontFamily => {
             settings.ide.custom_font_family = draft.trim().to_string();
@@ -535,9 +598,9 @@ pub fn apply_persisted_settings_input_draft(
         SettingsInput::ConnectionDefaultPort => parse_i64(draft)
             .map(|value| settings.connection_defaults.port = value.clamp(1, 65_535))
             .into(),
-        SettingsInput::ConnectionImportTargetGroup | SettingsInput::KnownHostsSearch => {
-            SettingsInputDraftApply::Unhandled
-        }
+        SettingsInput::ConnectionImportTargetGroup
+        | SettingsInput::ConnectionImportMasterPassword
+        | SettingsInput::KnownHostsSearch => SettingsInputDraftApply::Unhandled,
         SettingsInput::NetworkProxyHost => {
             edit_upstream_proxy(settings, |proxy| proxy.host = draft.trim().to_string())
         }
@@ -584,8 +647,12 @@ pub fn apply_persisted_settings_input_draft(
             let directory = draft.trim();
             if directory.is_empty() {
                 settings.terminal.session_log.directory = None;
+                settings.terminal.session_log.directory_cleanup_safe = true;
                 SettingsInputDraftApply::Applied
             } else if Path::new(directory).is_absolute() {
+                if settings.terminal.session_log.directory.as_deref() != Some(directory) {
+                    settings.terminal.session_log.directory_cleanup_safe = false;
+                }
                 settings.terminal.session_log.directory = Some(directory.to_string());
                 SettingsInputDraftApply::Applied
             } else {
@@ -1141,7 +1208,25 @@ mod tests {
             ),
             SettingsInputDraftApply::Applied
         );
-        assert_eq!(settings.terminal.scrollback, 20_000);
+        assert_eq!(settings.terminal.scrollback, 99_999);
+        assert_eq!(
+            apply_persisted_settings_input_draft(
+                &mut settings,
+                SettingsInput::TerminalScrollback,
+                "50",
+            ),
+            SettingsInputDraftApply::Applied
+        );
+        assert_eq!(settings.terminal.scrollback, TERMINAL_SCROLLBACK_MIN);
+        assert_eq!(
+            apply_persisted_settings_input_draft(
+                &mut settings,
+                SettingsInput::TerminalScrollback,
+                "999999999",
+            ),
+            SettingsInputDraftApply::Applied
+        );
+        assert_eq!(settings.terminal.scrollback, TERMINAL_SCROLLBACK_MAX);
         let original_port = settings.connection_defaults.port;
         assert_eq!(
             apply_persisted_settings_input_draft(
@@ -1392,6 +1477,31 @@ mod tests {
             SettingsInputDraftApply::Invalid
         );
         assert_eq!(settings.terminal.session_log.directory, original_directory);
+        let selected_directory = std::env::temp_dir().join("session-log-directory");
+        let selected_directory = selected_directory.to_str().unwrap();
+        assert_eq!(
+            apply_persisted_settings_input_draft(
+                &mut settings,
+                SettingsInput::TerminalSessionLogDirectory,
+                selected_directory,
+            ),
+            SettingsInputDraftApply::Applied
+        );
+        assert_eq!(
+            settings.terminal.session_log.directory.as_deref(),
+            Some(selected_directory)
+        );
+        assert!(!settings.terminal.session_log.directory_cleanup_safe);
+        assert_eq!(
+            apply_persisted_settings_input_draft(
+                &mut settings,
+                SettingsInput::TerminalSessionLogDirectory,
+                "",
+            ),
+            SettingsInputDraftApply::Applied
+        );
+        assert_eq!(settings.terminal.session_log.directory, None);
+        assert!(settings.terminal.session_log.directory_cleanup_safe);
         assert_eq!(
             settings.terminal.session_log.directory_template,
             original_directory_template

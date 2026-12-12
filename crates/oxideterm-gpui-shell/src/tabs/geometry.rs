@@ -61,6 +61,18 @@ impl TabStripLayout {
             .collect()
     }
 
+    pub fn live_tab_at(&self, x: f32) -> Option<TabId> {
+        let mut left = self.leading;
+        for item in &self.items {
+            let right = left + item.width;
+            if (left..right).contains(&x) {
+                return (item.kind == TabStripItemKind::Live).then_some(item.tab_id);
+            }
+            left = right;
+        }
+        None
+    }
+
     pub fn insertion_index(&self, pointer_x: f32) -> usize {
         let mut left = self.leading;
         let mut index = 0;
@@ -263,6 +275,8 @@ pub struct TabStripState {
     pub drag: Option<TabDragState>,
     pub exiting_tabs: Vec<ExitingTabVisual>,
     pub scroll_handle: ScrollHandle,
+    pub(super) pending_close_anchor_tab: Option<TabId>,
+    pub(super) close_button_width_anchor: Option<(TabId, f32)>,
     text_widths: RefCell<HashMap<(String, u32, String), f32>>,
 }
 
@@ -272,6 +286,8 @@ impl Default for TabStripState {
             drag: None,
             exiting_tabs: Vec::new(),
             scroll_handle: ScrollHandle::new(),
+            pending_close_anchor_tab: None,
+            close_button_width_anchor: None,
             text_widths: RefCell::default(),
         }
     }
@@ -287,10 +303,16 @@ impl TabStripState {
     ) -> TabStripLayout {
         let mut layout = TabStripLayout {
             items: live
-                .map(|(tab_id, width)| TabStripItem {
-                    tab_id,
-                    width,
-                    kind: TabStripItemKind::Live,
+                .map(|(tab_id, width)| {
+                    let width = match self.close_button_width_anchor {
+                        Some((anchor_id, floor)) if anchor_id == tab_id => width.max(floor),
+                        _ => width,
+                    };
+                    TabStripItem {
+                        tab_id,
+                        width,
+                        kind: TabStripItemKind::Live,
+                    }
                 })
                 .collect(),
             leading: tokens.metrics.tabbar_leading_offset,
@@ -438,6 +460,8 @@ impl TabStripState {
         layout: &TabStripLayout,
         detachable: bool,
     ) {
+        self.pending_close_anchor_tab = None;
+        self.close_button_width_anchor = None;
         let start_x = f32::from(position.x);
         let start_y = f32::from(position.y);
         let drop_target_index = layout.insertion_at_pointer(start_x, &self.scroll_handle);
@@ -550,5 +574,79 @@ impl TabDragState {
             )),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TabId, TabStripItem, TabStripItemKind, TabStripLayout};
+
+    #[test]
+    fn hovering_a_drag_skips_leading_space_and_transient_tabs() {
+        use TabStripItemKind::{Exiting, Live, Returning};
+        let layout = TabStripLayout {
+            leading: 10.,
+            items: [
+                (1, 20., Live),
+                (2, 12., Exiting(0)),
+                (3, 18., Returning),
+                (4, 30., Live),
+            ]
+            .map(|(id, width, kind)| TabStripItem {
+                tab_id: TabId(id),
+                width,
+                kind,
+            })
+            .into(),
+        };
+        let hits = [9., 10., 29., 30., 42., 59., 60., 89., 90.].map(|x| layout.live_tab_at(x));
+        assert_eq!(
+            hits,
+            [
+                None,
+                Some(TabId(1)),
+                Some(TabId(1)),
+                None,
+                None,
+                None,
+                Some(TabId(4)),
+                Some(TabId(4)),
+                None
+            ]
+        );
+    }
+
+    #[test]
+    fn close_button_width_anchor_preserves_successor_hit_position_until_cleared() {
+        let mut state = super::TabStripState::default();
+        state.close_button_width_anchor = Some((TabId(2), 140.0));
+        let tokens = oxideterm_theme::default_tokens();
+        let now = super::Instant::now();
+        let layout = state.layout(
+            [(TabId(2), 92.0), (TabId(3), 110.0)].into_iter(),
+            None,
+            &tokens,
+            now,
+        );
+        assert_eq!(
+            layout.bounds(TabId(2)).unwrap().end - layout.bounds(TabId(2)).unwrap().start,
+            140.0
+        );
+        assert_eq!(
+            layout.bounds(TabId(3)).unwrap().end - layout.bounds(TabId(3)).unwrap().start,
+            110.0
+        );
+
+        state.close_button_width_anchor = None;
+        let released = state.layout(
+            [(TabId(2), 92.0), (TabId(3), 110.0)].into_iter(),
+            None,
+            &tokens,
+            now,
+        );
+        assert_eq!(
+            released.bounds(TabId(2)).unwrap().end - released.bounds(TabId(2)).unwrap().start,
+            92.0
+        );
     }
 }

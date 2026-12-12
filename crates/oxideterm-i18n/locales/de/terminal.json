@@ -1,5 +1,6 @@
 {
   "terminal": {
+    "demo_shell_welcome": "Demo-Shell im Browser. Mit help werden die Befehle angezeigt.",
     "ssh_latency": {
       "measured": "SSH-Rundlaufzeit: {{millis}} ms, einschließlich Netzwerk und Serverantwort. Vor {{seconds}} s aktualisiert.",
       "pending": "SSH-Latenz wird gemessen…",
@@ -101,6 +102,10 @@
     },
     "paste": {
       "edit_title": "Vor dem Einfügen bearbeiten",
+      "clipboard_read_failed": "Die Zwischenablage konnte nicht gelesen werden. Verwende zum Einfügen das Tastenkürzel.",
+      "send_by_line": "Zeilenweise senden",
+      "stop_sending": "Senden stoppen",
+      "interrupted": "{{sent}} Zeilen vollständig gesendet. Versand in Zeile {{line}} gestoppt.",
       "strip_fence": "Codeblock-Markierungen entfernen",
       "undo": "Rückgängig",
       "redo": "Wiederholen",
@@ -206,6 +211,10 @@
       "player_empty": "No playback output yet"
     },
     "session_log": {
+      "select_directory": "Ordner für Sitzungsprotokolle auswählen",
+      "directory_prompt_title": "Speicherort des Protokolls bestätigen",
+      "remember_directory": "Diesen Speicherort merken und nicht erneut fragen",
+      "remember_failed": "Der Speicherort für Protokolle konnte nicht gespeichert werden",
       "title": "Sitzungsprotokoll",
       "started": "Sitzungsprotokollierung gestartet",
       "start_failed": "Sitzungsprotokollierung konnte nicht gestartet werden",
@@ -361,6 +370,7 @@
       "protocol_local": "Lokal",
       "protocol_ssh": "SSH",
       "protocol_mosh": "Mosh",
+      "protocol_et": "Eternal Terminal",
       "protocol_telnet": "Telnet",
       "protocol_serial": "Seriell",
       "protocol_tmux": "tmux",
@@ -377,6 +387,10 @@
       "parameter_optional": "Optional",
       "confirmation_always": "Vor dem Ausführen immer bestätigen",
       "confirmation_inherit": "Globale Bestätigungsregel verwenden",
+      "send_enter_on": "Eingabe senden (sofort ausführen)",
+      "send_enter_off": "Nur Befehlstext senden (ohne Eingabe)",
+      "text_only_badge": "Nur Text",
+      "send_text": "Text senden",
       "execution_title": "{{name}} ausführen",
       "preview": "Zielvorschau",
       "preview_contains_secrets": "Die Befehlsvorschau ist ausgeblendet, da sie einen Geheimwert enthält",
@@ -640,7 +654,7 @@
       "sftp": "SFTP",
       "convert": "In IDE umwandeln",
       "return": "Zurück zum Terminal",
-      "confirm": "Bestätigen Sie eine Shell-Eingabeaufforderung ohne ausstehende Eingabe. Befehle oder Agent verwenden den aktuellen Benutzer, Container und Ordner. Die Terminaleingabe pausiert bis zur Rückkehr aus der IDE.",
+      "confirm": "Nur Linux-Shells werden unterstützt. Fahren Sie an einer leeren Eingabeaufforderung fort.",
       "failed": "Dateizugriff konnte nicht gestartet werden. Prüfen Sie Shell und Umgebung. Verbinden Sie das Terminal erneut, falls es nicht wiederhergestellt wurde.",
       "preparing": "IDE-Dateidienst wird gestartet; Terminaleingaben sind pausiert…",
       "ssh": "SSH",
@@ -655,8 +669,49 @@
       "connection_failed": "BLE-Verbindung fehlgeschlagen: {error}",
       "runtime_init_failed": "Initialisierung der BLE-Laufzeit fehlgeschlagen",
       "adapter_index_out_of_range": "Bluetooth-Adapter-Index {n} liegt außerhalb des gültigen Bereichs",
+      "write_failed": "Bluetooth-Schreibzugriff fehlgeschlagen. Verbinde das Gerät erneut, um weitere Daten zu senden.",
       "service_not_found": "Dienst {uuid} nicht gefunden",
       "no_notify_write_pair": "Der ausgewählte Dienst hat kein Paar aus Notify- und Write-Merkmal"
+    },
+    "performance_overlay": {
+      "tier_boost": "Boost",
+      "tier_normal": "Normal",
+      "tier_idle": "Leerlauf",
+      "backend_local": "Lokal",
+      "backend_ssh": "SSH",
+      "backend_telnet": "Telnet",
+      "backend_mosh": "Mosh",
+      "backend_et": "ET",
+      "backend_serial": "Seriell",
+      "backend_ble": "BLE",
+      "backend_container": "Container",
+      "expand": "Diagnose erweitern",
+      "collapse": "Diagnose einklappen",
+      "copy": "Momentaufnahme kopieren",
+      "copied": "Diagnose-Momentaufnahme kopiert",
+      "section_render": "Rendering",
+      "section_input": "Eingabelatenz",
+      "section_io": "I/O & Drain",
+      "section_activity": "Aktivität",
+      "frame": "Frame",
+      "snapshot": "Snapshot",
+      "layout": "Layout",
+      "paint": "Zeichnen",
+      "cache_hit": "Cache",
+      "scrollback": "Verlauf",
+      "memory": "Terminal-Speicher",
+      "writes_per_sec": "Schreib./s",
+      "pending": "Wartend",
+      "drained": "Geleert",
+      "max_chunk": "Max. Block",
+      "drain": "Drain",
+      "drain_p95": "Drain P95",
+      "processing": "Analyse",
+      "lock_wait": "Sperrzeit",
+      "scroll_snapshot": "Scrollen",
+      "search": "Suche",
+      "image_prepare": "Bild",
+      "lines_unit": "Zeilen"
     }
   },
   "search": {
@@ -672,5 +727,18 @@
   },
   "workspace": {
     "new_local_terminal": "Neues lokales Terminal"
+  },
+  "local_shell": {
+    "background": {
+      "kill": "Beenden",
+      "lines": "Zeilen",
+      "resume": "Fortsetzen",
+      "title": "Hintergrundsitzungen"
+    },
+    "toast": {
+      "attached": "Sitzung wiederhergestellt",
+      "detached": "Sitzung in den Hintergrund verschoben",
+      "detached_desc": "{{shell}} läuft im Hintergrund"
+    }
   }
 }

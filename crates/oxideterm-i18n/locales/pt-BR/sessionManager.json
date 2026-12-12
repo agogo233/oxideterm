@@ -1,5 +1,8 @@
 {
   "sessionManager": {
+    "browser_load_failed": "Não foi possível carregar as conexões salvas. As alterações ficarão apenas nesta aba.",
+    "browser_not_saved": "As alterações estão apenas nesta aba. Permita o armazenamento de dados do site e tente salvar novamente.",
+    "browser_conflict": "Outra aba alterou as conexões. Suas alterações não foram salvas. Recarregue a página para ver as versões salvas.",
     "title": "Gerenciador de sessões",
     "toolbar": {
       "search_placeholder": "Pesquisar conexões...",
@@ -25,6 +28,7 @@
       "no_groups": "Nenhum grupo foi criado ainda.",
       "delete_group": "Excluir grupo",
       "new_subgroup": "Novo subgrupo",
+      "connect_group": "Conectar grupo",
       "confirm_delete_group": "Excluir o grupo \"{{name}}\"? As sessões salvas deste grupo e de seus subgrupos serão movidas para Sem grupo."
     },
     "table": {
@@ -67,7 +71,10 @@
       "title": "Ações em lote",
       "delete": "Excluir seleção",
       "move_to_group": "Mover para grupo",
-      "add_tags": "Adicionar tags"
+      "add_tags": "Adicionar tags",
+      "select": "Selecionar",
+      "done": "Concluído",
+      "selected_of_total": "{{selected}} / {{total}} selecionado(s)"
     },
     "tags": {
       "add_tag": "Adicionar tag...",
@@ -78,6 +85,8 @@
       "connections_deleted": "{{count}} conexões excluídas",
       "connection_duplicated": "Conexão duplicada",
       "connection_not_found": "Conexão salva não encontrada",
+      "connect_group_skipped": "{{count}} perfis precisam de credenciais ou atenção antes de conectar",
+      "connect_group_skipped_more": "+ {{count}} mais",
       "group_created": "Grupo criado",
       "create_group_failed": "Falha ao criar grupo",
       "group_renamed": "Grupo renomeado",
@@ -334,6 +343,13 @@
       "preset_aws_name": "Modelo predefinido - AWS",
       "apply_blocked_issues": "Corrija os problemas listados antes de adicionar",
       "templates_load_failed": "Não foi possível ler os modelos salvos"
+    },
+    "container_profiles": {
+      "delete": "Excluir",
+      "open_failed": "Falha ao abrir o perfil de contêiner",
+      "container_not_found": "Nenhum contêiner corresponde ao nome salvo; ele pode ter sido removido ou renomeado.",
+      "confirm_delete": "Excluir o perfil de contêiner \"{{name}}\"?",
+      "delete_failed": "Falha ao excluir o perfil de contêiner"
     }
   }
 }

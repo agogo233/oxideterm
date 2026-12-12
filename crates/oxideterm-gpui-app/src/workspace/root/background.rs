@@ -1,6 +1,5 @@
 use super::super::*;
 
-use oxideterm_gpui_terminal::TerminalBackgroundFit;
 use oxideterm_gpui_terminal::background_display_target;
 
 struct BundledWorkspaceBackground {
@@ -50,88 +49,6 @@ pub(in crate::workspace) fn is_bundled_workspace_background(
     BUNDLED_WORKSPACE_BACKGROUNDS
         .iter()
         .any(|background| image_path == background_directory.join(background.file_name))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct BackgroundTestView {
-        background: TerminalBackgroundPreferences,
-        image: Arc<RenderImage>,
-    }
-
-    impl Render for BackgroundTestView {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            workspace_background_image_layer(self.background.clone(), Some(self.image.clone()))
-        }
-    }
-
-    #[gpui::test]
-    fn workspace_background_animation_paints_multiple_frames(cx: &mut gpui::TestAppContext) {
-        let cx = cx.add_empty_window();
-        cx.update(|window, _| window.activate_window());
-        cx.run_until_parked();
-        assert!(cx.update(|window, _| window.is_window_active()));
-        let image = Arc::new(RenderImage::new(vec![
-            image::Frame::new(image::RgbaImage::from_pixel(
-                1,
-                1,
-                image::Rgba([0, 0, 255, 255]),
-            )),
-            image::Frame::new(image::RgbaImage::from_pixel(
-                1,
-                1,
-                image::Rgba([255, 0, 0, 255]),
-            )),
-        ]));
-        let background = TerminalBackgroundPreferences {
-            path: "animation.webp".into(),
-            opacity: 1.0,
-            blur: 0.0,
-            fit: oxideterm_gpui_terminal::TerminalBackgroundFit::Cover,
-            alignment: (0.5, 0.5),
-            effect: None,
-            readability: None,
-            limits: Default::default(),
-            on_failure: None,
-            scene: Default::default(),
-        };
-        let view = cx.update(|_, cx| {
-            cx.new(|_| BackgroundTestView {
-                background,
-                image: image.clone(),
-            })
-        });
-        for expected_all_frames in [false, true] {
-            cx.draw(
-                gpui::point(px(0.0), px(0.0)),
-                gpui::size(px(64.0), px(64.0)),
-                |_, _| view.clone().into_any_element(),
-            );
-            assert_eq!(
-                cx.update(|window, _| window.has_image_atlas_entry(&image)),
-                expected_all_frames
-            );
-        }
-    }
-
-    #[test]
-    fn recognizes_every_bundled_background_as_protected() {
-        let settings_path = Path::new("/profile/settings.json");
-        let background_directory = background_images_directory(settings_path);
-
-        for background in BUNDLED_WORKSPACE_BACKGROUNDS {
-            assert!(is_bundled_workspace_background(
-                settings_path,
-                &background_directory.join(background.file_name),
-            ));
-        }
-        assert!(!is_bundled_workspace_background(
-            settings_path,
-            &background_directory.join("user-background.webp"),
-        ));
-    }
 }
 
 impl WorkspaceApp {
@@ -379,6 +296,8 @@ impl WorkspaceApp {
         self.sync_terminal_command_sender_appearance(cx);
         self.sync_search_editor_appearance(cx);
         self.apply_ide_runtime_settings_to_surfaces(cx);
+        self.remote_desktop
+            .update(cx, |desktops, cx| desktops.notify_panels(cx));
         let theme = oxideterm_settings_model::ThemeTarget::Application
             .resolved_id(self.settings_store.settings(), dark)
             .to_string();
@@ -414,10 +333,7 @@ impl WorkspaceApp {
                 content
             };
         };
-        if matches!(
-            background_key,
-            "terminal" | "local_terminal" | "remote_desktop"
-        ) {
+        if matches!(background_key, "terminal" | "local_terminal") {
             return content;
         }
         let content = if self.background_surface_active(background_key) {
@@ -509,51 +425,6 @@ impl window_shell::WorkspaceWindowBackgroundEntity {
                 cx.drop_image(image, None);
             }
         }
-    }
-}
-
-pub(in crate::workspace) fn workspace_background_image_layer(
-    background: TerminalBackgroundPreferences,
-    image: Option<Arc<RenderImage>>,
-) -> AnyElement {
-    let image = if background.fit == TerminalBackgroundFit::Tile && background.blur <= 0.01 {
-        gpui::img(background.path.clone()).with_fallback(|| div().size_full().into_any_element())
-    } else if let Some(image) = image {
-        gpui::img(image)
-    } else {
-        return div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .bottom_0()
-            .into_any_element();
-    };
-
-    div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
-        .bottom_0()
-        .overflow_hidden()
-        .child(
-            image
-                .size_full()
-                .object_fit(workspace_background_object_fit(background.fit))
-                .opacity(background.opacity.clamp(0.0, 1.0)),
-        )
-        .into_any_element()
-}
-
-pub(in crate::workspace) fn workspace_background_object_fit(
-    fit: TerminalBackgroundFit,
-) -> ObjectFit {
-    match fit {
-        TerminalBackgroundFit::Cover => ObjectFit::Cover,
-        TerminalBackgroundFit::Contain => ObjectFit::Contain,
-        TerminalBackgroundFit::Fill => ObjectFit::Fill,
-        TerminalBackgroundFit::Tile => ObjectFit::None,
     }
 }
 

@@ -15,6 +15,8 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+mod discovery;
+
 use super::plugin_lifecycle::{
     NativePluginConfirmDialog, NativePluginConfirmRequest, NativePluginOxideImportCoreResult,
     NativePluginOxideImportWorkerMessage, NativePluginOxidePostImportOptions,
@@ -26,7 +28,7 @@ use super::plugin_lifecycle::{NativePluginSyncAction, NativePluginTerminalAction
 
 // Plugin-owned workers use bounded waits without involving the workspace heartbeat.
 const NATIVE_PLUGIN_LIFECYCLE_TIMEOUT: Duration = Duration::from_secs(5);
-const NATIVE_PLUGIN_DELIVERY_POLL_INTERVAL: Duration = Duration::from_millis(80);
+const NATIVE_PLUGIN_DELIVERY_COALESCE_INTERVAL: Duration = Duration::from_millis(80);
 const NATIVE_PLUGIN_RELEASE_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 const NATIVE_PLUGIN_WORKSPACE_RELEASED_CODE: &str = "plugin_workspace_released";
 const NATIVE_PLUGIN_MANAGED_INSTALL_CANCELLED_CODE: &str = "managed_plugin_install_cancelled";
@@ -98,12 +100,14 @@ pub(in crate::workspace) enum PluginRuntimeAdapterRefresh {
 }
 
 pub(in crate::workspace) enum PluginRuntimeIntent {
+    DiscoveryInstanceInvalidated(String),
     PreparePush {
         resolver: tokio::sync::oneshot::Sender<plugin_runtime::NativeHostApiResolver>,
     },
     ApplyEffects {
         plugin_id: String,
         audit_context: Option<oxideterm_audit::AuditContext>,
+        source_action_authority: Option<tokio_util::sync::CancellationToken>,
         effects: Vec<plugin_runtime::PluginOutboundEffect>,
         refresh: PluginRuntimeAdapterRefresh,
     },
@@ -163,13 +167,22 @@ fn plugin_workspace_released_response(request_id: String) -> plugin_runtime::Plu
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RuntimeStop {
+    Disabled,
+    Failure,
+}
+
 /// Owns plugin workers and reliable delivery independently from plugin page visibility.
 pub(in crate::workspace) struct PluginWorkspaceEntity {
+    discovery_instances: discovery::DiscoveryInstances,
+    discovery_lifetimes: HashMap<String, tokio_util::sync::CancellationToken>,
+    discovery_catalog_changed: bool,
     pub(in crate::workspace) connections: super::plugin_connections::PluginConnections,
     task_runtime: Arc<tokio::runtime::Runtime>,
     registry: Arc<plugin_host::NativePluginRegistry>,
     security_key_provider: Option<Arc<oxideterm_ssh::SecurityKeyProvider>>,
-    runtime_host: Arc<tokio::sync::Mutex<plugin_runtime::NativePluginRuntimeHost>>,
+    runtime_hosts: plugin_runtime::NativePluginRuntimeHosts,
     runtime_delivery_tx: delivery::ActiveDeliverySender<NativePluginRuntimeDelivery>,
     runtime_delivery_rx: std::sync::mpsc::Receiver<NativePluginRuntimeDelivery>,
     runtime_intents: VecDeque<PluginRuntimeIntent>,
@@ -217,6 +230,7 @@ pub(in crate::workspace) struct PluginWorkspaceEntity {
     runtime_services_started: bool,
     subscription_samples: Vec<PluginSubscriptionSample>,
     subscription_snapshots: HashMap<PluginSubscriptionSample, serde_json::Value>,
+    subscription_wake: delivery::ActiveDeliveryWake,
     subscription_sampler_generation: u64,
     subscription_sampler_running: bool,
     subscription_sampler_task: Option<Task<()>>,
@@ -247,13 +261,14 @@ impl PluginWorkspaceEntity {
         let (oxide_import_delivery_tx, oxide_import_delivery_rx) =
             delivery::ActiveDeliverySender::channel();
         let entity = Self {
+            discovery_instances: Default::default(),
+            discovery_lifetimes: HashMap::new(),
+            discovery_catalog_changed: false,
             connections: Default::default(),
             task_runtime,
             registry: Arc::new(registry),
             security_key_provider: None,
-            runtime_host: Arc::new(tokio::sync::Mutex::new(
-                plugin_runtime::NativePluginRuntimeHost::default(),
-            )),
+            runtime_hosts: Default::default(),
             runtime_delivery_tx,
             runtime_delivery_rx,
             runtime_intents: VecDeque::new(),
@@ -296,6 +311,7 @@ impl PluginWorkspaceEntity {
             runtime_services_started: false,
             subscription_samples: Vec::new(),
             subscription_snapshots: HashMap::new(),
+            subscription_wake: delivery::ActiveDeliveryWake::default(),
             subscription_sampler_generation: 0,
             subscription_sampler_running: false,
             subscription_sampler_task: None,
@@ -305,12 +321,16 @@ impl PluginWorkspaceEntity {
             plugin_deactivation_sink: None,
         };
         entity.schedule_runtime_delivery(cx);
-        entity.schedule_runtime_pushes();
+        entity.schedule_runtime_pushes(
+            entity.runtime_hosts.shared(),
+            tokio_util::sync::CancellationToken::new(),
+        );
         entity.schedule_manager_delivery(cx);
         entity.schedule_runtime_request_delivery(cx);
         entity.schedule_oxide_import_delivery(cx);
         entity.schedule_release_shutdown(cx);
         entity.sync_language_plugins(cx);
+        entity.sync_remote_agent_plugins();
         entity
     }
 
@@ -430,6 +450,22 @@ impl PluginWorkspaceEntity {
         }
     }
 
+    pub(in crate::workspace) fn et_executable(&self) -> Option<PathBuf> {
+        if self.compatibility_refresh_pending
+            || self.release_shutdown_started
+            || self
+                .remote_desktop_install_pending
+                .contains("com.oxideterm.terminal.et")
+            || self
+                .remote_desktop_removals
+                .contains("com.oxideterm.terminal.et")
+        {
+            None
+        } else {
+            self.registry.et_executable()
+        }
+    }
+
     pub(in crate::workspace) fn security_key_provider(
         &mut self,
     ) -> Option<Arc<oxideterm_ssh::SecurityKeyProvider>> {
@@ -494,15 +530,23 @@ impl PluginWorkspaceEntity {
         &self,
         protocol: oxideterm_remote_desktop::RemoteDesktopProtocol,
     ) -> bool {
-        !self.compatibility_refresh_pending
-            && !self.release_shutdown_started
-            && self
-                .registry
-                .enabled_remote_desktop_plugin_ids(protocol)
-                .any(|id| {
-                    !self.remote_desktop_install_pending.contains(id)
-                        && !self.remote_desktop_removals.contains(id)
-                })
+        self.remote_desktop_plugin_capabilities(protocol).is_some()
+    }
+
+    pub(in crate::workspace) fn remote_desktop_plugin_capabilities(
+        &self,
+        protocol: oxideterm_remote_desktop::RemoteDesktopProtocol,
+    ) -> Option<&oxideterm_remote_desktop::RemoteDesktopProviderCapabilities> {
+        if self.compatibility_refresh_pending || self.release_shutdown_started {
+            return None;
+        }
+        self.registry
+            .enabled_remote_desktop_plugins(protocol)
+            .find_map(|(id, capabilities)| {
+                (!self.remote_desktop_install_pending.contains(id)
+                    && !self.remote_desktop_removals.contains(id))
+                .then_some(capabilities)
+            })
     }
 
     pub(in crate::workspace) fn replace_registry(
@@ -547,9 +591,16 @@ impl PluginWorkspaceEntity {
             .collect::<Vec<_>>();
         self.registry = Arc::new(registry);
         self.sync_language_plugins(cx);
+        self.sync_remote_agent_plugins();
         for plugin_id in stale_runtime_plugin_ids {
-            self.start_runtime_deactivation(plugin_id);
+            self.start_runtime_deactivation(plugin_id, RuntimeStop::Disabled);
         }
+        self.runtime_hosts.retain_installed(
+            self.registry
+                .plugins()
+                .iter()
+                .map(|plugin| plugin.manifest.id.as_str()),
+        );
     }
 
     pub(in crate::workspace) fn set_plugin_enabled(
@@ -560,12 +611,19 @@ impl PluginWorkspaceEntity {
     ) -> Result<(), String> {
         let audit = plugin_management_audit(Some(plugin_id), "plugin_enabled_change");
         let result = self.registry_mut().set_plugin_enabled(plugin_id, enabled);
+        match &result {
+            Ok(()) => tracing::info!(plugin_id, enabled, "updated plugin enabled state"),
+            Err(error) => {
+                tracing::warn!(plugin_id, enabled, error = %error, "failed to update plugin enabled state")
+            }
+        }
         if result.is_ok() {
             self.sync_language_plugins(cx);
+            self.sync_remote_agent_plugins();
         }
         if result.is_ok() && !enabled {
             self.retire_security_key(Some(plugin_id));
-            self.start_runtime_deactivation(plugin_id.to_string());
+            self.start_runtime_deactivation(plugin_id.to_string(), RuntimeStop::Disabled);
         }
         audit.finish(
             if result.is_ok() {
@@ -623,10 +681,17 @@ impl PluginWorkspaceEntity {
         let result = self
             .registry_mut()
             .uninstall_plugin(plugin_id, remove_storage);
+        match &result {
+            Ok(()) => tracing::info!(plugin_id, remove_storage, "uninstalled plugin"),
+            Err(error) => {
+                tracing::warn!(plugin_id, remove_storage, error = %error, "failed to uninstall plugin")
+            }
+        }
         self.remote_desktop_removals.remove(plugin_id);
         if result.is_ok() {
             self.sync_language_plugins(cx);
-            self.start_runtime_deactivation(plugin_id.to_string());
+            self.sync_remote_agent_plugins();
+            self.start_runtime_deactivation(plugin_id.to_string(), RuntimeStop::Disabled);
         }
         audit.finish(
             if result.is_ok() {
@@ -639,6 +704,56 @@ impl PluginWorkspaceEntity {
             None,
         );
         result
+    }
+
+    fn sync_remote_agent_plugins(&self) {
+        let mut installed = self
+            .registry
+            .plugins()
+            .iter()
+            .filter(|plugin| {
+                matches!(
+                    plugin.state,
+                    plugin_host::NativePluginState::ReadyManifestOnly
+                )
+            })
+            .collect::<Vec<_>>();
+        installed.sort_by(|left, right| left.manifest.id.cmp(&right.manifest.id));
+
+        let mut binaries = Vec::new();
+        for plugin in installed {
+            let Some(remote_agents) = plugin
+                .manifest
+                .contributes
+                .as_ref()
+                .and_then(|contributes| contributes.remote_agents.as_ref())
+            else {
+                continue;
+            };
+            let Ok(install_root) = plugin.install_dir.canonicalize() else {
+                continue;
+            };
+            let mut targets = remote_agents.targets.iter().collect::<Vec<_>>();
+            targets.sort_by(|left, right| left.0.cmp(right.0));
+            for (target, entry) in targets {
+                let candidate = plugin.install_dir.join(&entry.path);
+                let Ok(canonical_candidate) = candidate.canonicalize() else {
+                    continue;
+                };
+                if !canonical_candidate.starts_with(&install_root) || !canonical_candidate.is_file()
+                {
+                    continue;
+                }
+                binaries.push(oxideterm_ide_fs::PluginRemoteAgentBinary {
+                    plugin_id: plugin.manifest.id.clone(),
+                    target: target.clone(),
+                    compatibility_version: remote_agents.compatibility_version,
+                    path: canonical_candidate,
+                    sha256: entry.sha256.clone(),
+                });
+            }
+        }
+        oxideterm_ide_fs::set_plugin_remote_agents(binaries);
     }
 
     fn sync_language_plugins(&self, cx: &mut gpui::App) {
@@ -830,10 +945,8 @@ impl PluginWorkspaceEntity {
             .set_plugin_setting_value(plugin_id, setting_id, value)
     }
 
-    pub(in crate::workspace) fn runtime_host(
-        &self,
-    ) -> Arc<tokio::sync::Mutex<plugin_runtime::NativePluginRuntimeHost>> {
-        self.runtime_host.clone()
+    pub(in crate::workspace) fn runtime_hosts(&self) -> &plugin_runtime::NativePluginRuntimeHosts {
+        &self.runtime_hosts
     }
 
     fn spawn_owned_task<F>(&self, future: F)
@@ -892,20 +1005,22 @@ impl PluginWorkspaceEntity {
         }
         self.start_runtime_services();
         for plan in &process_plans {
+            self.runtime_hosts.prepare_process(&plan.manifest);
             let _ = self.registry_mut().mark_runtime_loading(&plan.plugin_id);
         }
         for plan in &wasm_plans {
             let _ = self.registry_mut().mark_runtime_loading(&plan.plugin_id);
         }
 
-        let host = self.runtime_host.clone();
+        let hosts = self.runtime_hosts.clone();
         let delivery_tx = self.runtime_delivery_tx.clone();
         self.spawn_owned_task(async move {
-            let mut host = host.lock().await;
-            host.set_host_api_resolver(host_api_resolver);
             // Preserve deterministic activation order across process and WASM runtimes.
             for plan in process_plans {
                 let plugin_id = plan.plugin_id.clone();
+                let host = hosts.for_plugin(&plugin_id);
+                let mut host = host.lock().await;
+                host.set_host_api_resolver(host_api_resolver.clone());
                 let result = match super::plugin_lifecycle::native_plugin_permissions(
                     &plan.manifest,
                     true,
@@ -929,6 +1044,9 @@ impl PluginWorkspaceEntity {
                     return;
                 }
             }
+            let shared = hosts.shared();
+            let mut host = shared.lock().await;
+            host.set_host_api_resolver(host_api_resolver);
             for plan in wasm_plans {
                 let plugin_id = plan.plugin_id.clone();
                 let result =
@@ -984,7 +1102,7 @@ impl PluginWorkspaceEntity {
             oxideterm_plugin_protocol::zeroize_json_value(&mut arguments);
             return;
         };
-        let host = self.runtime_host.clone();
+        let host = self.runtime_hosts.for_plugin(&plugin_id);
         let delivery = self.runtime_delivery_tx.clone();
         // The owned task and protocol request erase credentials even when activation is retired.
         let encoded =
@@ -1024,7 +1142,7 @@ impl PluginWorkspaceEntity {
         let Some(generation) = self.runtime_generations.get(&plugin_id).copied() else {
             return;
         };
-        let host = self.runtime_host.clone();
+        let host = self.runtime_hosts.for_plugin(&plugin_id);
         let delivery = self.runtime_delivery_tx.clone();
         self.spawn_owned_task(async move {
             let mut host = host.lock().await;
@@ -1049,7 +1167,7 @@ impl PluginWorkspaceEntity {
         if self.release_shutdown_started {
             return;
         }
-        let host = self.runtime_host.clone();
+        let host = self.runtime_hosts.for_plugin(&plugin_id);
         let delivery_tx = self.runtime_delivery_tx.clone();
         let audit_context = plugin_request_audit_context(&plugin_id);
         let scoped_context = audit_context.clone();
@@ -1084,7 +1202,7 @@ impl PluginWorkspaceEntity {
         if self.release_shutdown_started {
             return;
         }
-        let host = self.runtime_host.clone();
+        let host = self.runtime_hosts.for_plugin(&plugin_id);
         let delivery_tx = self.runtime_delivery_tx.clone();
         let audit_context = plugin_request_audit_context(&plugin_id);
         let scoped_context = audit_context.clone();
@@ -1139,7 +1257,8 @@ impl PluginWorkspaceEntity {
         };
         let _ = self.registry_mut().mark_runtime_loading(&plan.plugin_id);
         self.start_runtime_services();
-        let host = self.runtime_host.clone();
+        self.runtime_hosts.prepare_process(&plan.manifest);
+        let host = self.runtime_hosts.for_plugin(plugin_id);
         let delivery_tx = self.runtime_delivery_tx.clone();
         self.spawn_owned_task(async move {
             let mut host = host.lock().await;
@@ -1174,11 +1293,21 @@ impl PluginWorkspaceEntity {
                     && plugin.state == plugin_host::NativePluginState::Loading
             });
         if running {
-            self.start_runtime_deactivation(plugin_id.to_string());
+            self.start_runtime_deactivation(plugin_id.to_string(), RuntimeStop::Disabled);
         }
     }
 
-    fn start_runtime_deactivation(&mut self, plugin_id: String) {
+    fn start_runtime_deactivation(&mut self, plugin_id: String, stop: RuntimeStop) {
+        if let Some(live) = self.discovery_lifetimes.remove(&plugin_id) {
+            live.cancel();
+            self.discovery_catalog_changed = true;
+        }
+        self.runtime_intents.extend(
+            self.discovery_instances
+                .retire_plugin(&plugin_id, stop)
+                .into_iter()
+                .map(PluginRuntimeIntent::DiscoveryInstanceInvalidated),
+        );
         self.connections.stop_plugin(&plugin_id);
         if let Some(sink) = &self.plugin_deactivation_sink {
             // Cancel feature-scoped subscriptions even while the workspace is
@@ -1192,7 +1321,7 @@ impl PluginWorkspaceEntity {
         self.ui_state.remove_plugin(&plugin_id);
         self.active_runtime_plugin_ids.remove(&plugin_id);
         self.runtime_generations.remove(&plugin_id);
-        let host = self.runtime_host.clone();
+        let host = self.runtime_hosts.for_plugin(&plugin_id);
         let delivery_tx = self.runtime_delivery_tx.clone();
         self.spawn_owned_task(async move {
             let result = host.lock().await.deactivate_plugin(&plugin_id).await;
@@ -1202,7 +1331,21 @@ impl PluginWorkspaceEntity {
     }
 
     pub(in crate::workspace) fn take_runtime_intents(&mut self) -> VecDeque<PluginRuntimeIntent> {
-        std::mem::take(&mut self.runtime_intents)
+        let mut intents = std::mem::take(&mut self.runtime_intents);
+        for intent in &mut intents {
+            if let PluginRuntimeIntent::ApplyEffects {
+                source_action_authority: Some(authority),
+                effects,
+                ..
+            } = intent
+                && authority.is_cancelled()
+            {
+                // An action can become stale after its response was drained but before
+                // the workspace opens its tab or applies other requested UI effects.
+                effects.clear();
+            }
+        }
+        intents
     }
 
     pub(in crate::workspace) fn start_oxide_import(
@@ -1323,6 +1466,14 @@ impl PluginWorkspaceEntity {
         {
             self.remote_desktop_install_pending
                 .insert("com.oxideterm.terminal.mosh".into());
+        }
+        if overwrite
+            && expected_id
+                .as_deref()
+                .is_none_or(|id| id == "com.oxideterm.terminal.et")
+        {
+            self.remote_desktop_install_pending
+                .insert("com.oxideterm.terminal.et".into());
         }
         let delivery_tx = self.manager_delivery_tx.clone();
         let mut audit = plugin_management_audit(
@@ -1550,7 +1701,12 @@ impl PluginWorkspaceEntity {
             .filter(|provider| overwrite && expected_id == provider.id)
             .map(|provider| provider.id)
             .collect();
-        if overwrite && expected_id == "com.oxideterm.terminal.mosh" {
+        if overwrite
+            && matches!(
+                expected_id.as_str(),
+                "com.oxideterm.terminal.mosh" | "com.oxideterm.terminal.et"
+            )
+        {
             self.remote_desktop_install_pending
                 .insert(expected_id.clone());
         }
@@ -1624,6 +1780,125 @@ impl PluginWorkspaceEntity {
         }
     }
 
+    pub(in crate::workspace) fn start_local_package_inspect(&mut self, path: PathBuf) -> bool {
+        if self.manager_operation_in_flight() || self.release_shutdown_started {
+            return false;
+        }
+        self.manager_operation_in_flight = true;
+        let source_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| path.display().to_string());
+        let delivery_tx = self.manager_delivery_tx.clone();
+        self.spawn_owned_task(async move {
+            let result = tokio::task::spawn_blocking(move || {
+                plugin_host::NativePluginRegistry::read_and_inspect_plugin_package_file(&path)
+                    .map(|(bytes, preview)| (Zeroizing::new(bytes), preview))
+            })
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|result| result);
+            let _ = delivery_tx.send(
+                plugin_manager::NativePluginManagerDelivery::LocalPackageInspected {
+                    source_name,
+                    result,
+                },
+            );
+        });
+        true
+    }
+
+    pub(in crate::workspace) fn start_local_package_install(
+        &mut self,
+        settings_path: PathBuf,
+        expected_id: String,
+        sha256: String,
+        package_bytes: Zeroizing<Vec<u8>>,
+        overwrite: bool,
+        retired_desktops: Vec<std::thread::JoinHandle<()>>,
+    ) -> bool {
+        if self.manager_operation_in_flight() || self.release_shutdown_started {
+            return false;
+        }
+        self.manager_operation_in_flight = true;
+        self.remote_desktop_install_pending = self
+            .registry
+            .plugins()
+            .iter()
+            .filter(|plugin| plugin.manifest.id == expected_id)
+            .filter(|plugin| {
+                plugin.manifest.runtime.as_ref().is_some_and(|runtime| {
+                    runtime.kind == plugin_host::NativePluginRuntimeKind::RemoteDesktop
+                })
+            })
+            .map(|plugin| plugin.manifest.id.clone())
+            .collect();
+        if matches!(
+            expected_id.as_str(),
+            "com.oxideterm.terminal.mosh" | "com.oxideterm.terminal.et"
+        ) {
+            self.remote_desktop_install_pending
+                .insert(expected_id.clone());
+        }
+        let delivery_tx = self.manager_delivery_tx.clone();
+        let mut audit = plugin_management_audit(
+            Some(expected_id.as_str()),
+            if overwrite {
+                "plugin_local_upgrade"
+            } else {
+                "plugin_local_install"
+            },
+        );
+        self.spawn_owned_task(async move {
+            if !retired_desktops.is_empty() {
+                let _ = tokio::task::spawn_blocking(move || {
+                    for worker in retired_desktops {
+                        let _ = worker.join();
+                    }
+                })
+                .await;
+            }
+            let result = tokio::task::spawn_blocking(move || {
+                plugin_host::NativePluginRegistry::install_plugin_package_from_bytes(
+                    &settings_path,
+                    &package_bytes,
+                    Some(&sha256),
+                    overwrite,
+                )
+            })
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|result| result);
+            match &result {
+                Ok(installed) => {
+                    audit.summary(&installed.manifest.id);
+                    audit.finish(
+                        oxideterm_audit::AuditOutcome::Succeeded,
+                        oxideterm_audit::AuditEvidence::Protocol,
+                        None,
+                        None,
+                    );
+                }
+                Err(_) => {
+                    audit.finish(
+                        oxideterm_audit::AuditOutcome::Failed,
+                        oxideterm_audit::AuditEvidence::Protocol,
+                        None,
+                        None,
+                    );
+                }
+            }
+            let _ = delivery_tx.send(
+                plugin_manager::NativePluginManagerDelivery::LocalPackageInstalled {
+                    plugin_id: expected_id,
+                    result,
+                },
+            );
+        });
+        true
+    }
+
     pub(in crate::workspace) fn start_update_check(
         &mut self,
         registry_url: Zeroizing<String>,
@@ -1687,6 +1962,10 @@ impl PluginWorkspaceEntity {
         while let Some(delivery) = self.manager_deliveries.pop_front() {
             if let plugin_manager::NativePluginManagerDelivery::Install {
                 outcome: plugin_manager::NativePluginInstallOutcome::Installed(result),
+                ..
+            }
+            | plugin_manager::NativePluginManagerDelivery::LocalPackageInstalled {
+                result: Ok(result),
                 ..
             } = &delivery
             {
@@ -1807,6 +2086,77 @@ impl PluginWorkspaceEntity {
                     }
                 }
             }
+            plugin_manager::NativePluginManagerDelivery::LocalPackageInspected {
+                source_name,
+                result,
+            } => {
+                match result {
+                    Ok((package_bytes, preview)) => {
+                        let installed_version = self
+                            .registry
+                            .plugins()
+                            .iter()
+                            .find(|plugin| plugin.manifest.id == preview.manifest.id)
+                            .map(|plugin| plugin.manifest.version.clone());
+                        self.manager_state.pending_local_install =
+                            Some(plugin_manager::NativePluginPendingLocalInstall {
+                                source_name,
+                                package_bytes,
+                                preview,
+                                installed_version,
+                            });
+                        self.manager_state.operation_status =
+                            plugin_manager::NativePluginManagerOperationStatus::Idle;
+                    }
+                    Err(error) => {
+                        self.manager_state.pending_local_install = None;
+                        self.manager_state.operation_status =
+                            plugin_manager::NativePluginManagerOperationStatus::Error(
+                                i18n.t("plugin.local_import_error")
+                                    .replace("{{error}}", &error),
+                            );
+                    }
+                }
+                self.manager_state.section_list_state.splice(0..1, 1);
+                false
+            }
+            plugin_manager::NativePluginManagerDelivery::LocalPackageInstalled {
+                plugin_id,
+                result,
+            } => {
+                self.manager_state.active_install = None;
+                match result {
+                    Ok(installed) => {
+                        let installed_id = installed.manifest.id.clone();
+                        self.manager_state.failed_install_ids.remove(&installed_id);
+                        let message = i18n
+                            .t("plugin.url_install_success")
+                            .replace("{{name}}", &installed.manifest.name);
+                        self.replace_registry(
+                            plugin_host::NativePluginRegistry::discover(settings_path),
+                            cx,
+                        );
+                        self.manager_state
+                            .available_updates
+                            .retain(|entry| entry.id != installed_id);
+                        self.manager_state.pending_local_install = None;
+                        self.manager_state.operation_status =
+                            plugin_manager::NativePluginManagerOperationStatus::Success(message);
+                        self.manager_state.section_list_state.splice(0..1, 1);
+                        true
+                    }
+                    Err(error) => {
+                        self.manager_state.failed_install_ids.insert(plugin_id);
+                        self.manager_state.operation_status =
+                            plugin_manager::NativePluginManagerOperationStatus::Error(
+                                i18n.t("plugin.local_import_error")
+                                    .replace("{{error}}", &error),
+                            );
+                        self.manager_state.section_list_state.splice(0..1, 1);
+                        false
+                    }
+                }
+            }
             plugin_manager::NativePluginManagerDelivery::LoadMarketplace(result) => {
                 let initial_refresh = std::mem::take(&mut self.compatibility_refresh_pending);
                 if initial_refresh && result.is_some() {
@@ -1834,6 +2184,7 @@ impl PluginWorkspaceEntity {
                         self.manager_state.catalog_version = registry.version;
                         self.manager_state.marketplace_entries = registry.plugins;
                         self.sync_language_plugins(cx);
+                        self.sync_remote_agent_plugins();
                         self.manager_state.marketplace_load_state =
                             plugin_manager::NativePluginMarketplaceLoadState::Loaded;
                         self.manager_state.operation_status =
@@ -1983,6 +2334,9 @@ impl PluginWorkspaceEntity {
             return false;
         }
         self.release_shutdown_started = true;
+        for (_, live) in self.discovery_lifetimes.drain() {
+            live.cancel();
+        }
         self.retire_security_key(None);
         self.uninstall_task.take();
         self.runtime_services_started = false;
@@ -1991,6 +2345,7 @@ impl PluginWorkspaceEntity {
         self.manager_state.install_queue.clear();
         self.manager_state.active_install = None;
         self.manager_state.pending_overwrite = None;
+        self.manager_state.pending_local_install = None;
         self.subscription_sampler_running = false;
         self.subscription_sampler_generation = self.subscription_sampler_generation.wrapping_add(1);
         self.subscription_sampler_task.take();
@@ -2002,6 +2357,7 @@ impl PluginWorkspaceEntity {
         self.runtime_delivery_tx.wake().stop();
         self.runtime_request_wake.stop();
         self.oxide_import_delivery_tx.wake().stop();
+        self.subscription_wake.stop();
         self.reject_pending_runtime_requests();
 
         let abort_handles = self
@@ -2054,13 +2410,13 @@ impl PluginWorkspaceEntity {
             }
         }
 
-        let runtime_host = Arc::clone(&self.runtime_host);
+        let hosts = self.runtime_hosts.clone();
         self.task_runtime.spawn(async move {
             // One total deadline bounds lock acquisition and every process/WASM teardown.
             let _ = tokio::time::timeout(NATIVE_PLUGIN_RELEASE_SHUTDOWN_TIMEOUT, async move {
-                let mut runtime_host = runtime_host.lock().await;
                 for plugin_id in plugin_ids {
-                    let _ = runtime_host.deactivate_plugin(&plugin_id).await;
+                    let host = hosts.for_plugin(&plugin_id);
+                    let _ = host.lock().await.deactivate_plugin(&plugin_id).await;
                 }
             })
             .await;
@@ -2128,19 +2484,46 @@ impl PluginWorkspaceEntity {
             self.subscription_sampler_running = false;
             self.subscription_sampler_generation =
                 self.subscription_sampler_generation.wrapping_add(1);
+            self.subscription_wake.stop();
             self.subscription_sampler_task.take();
             return;
         }
         if self.subscription_sampler_running {
+            self.subscription_wake.mark();
             return;
         }
 
         self.subscription_sampler_running = true;
         self.subscription_sampler_generation = self.subscription_sampler_generation.wrapping_add(1);
+        self.subscription_wake = delivery::ActiveDeliveryWake::default();
         let generation = self.subscription_sampler_generation;
+        let wake = self.subscription_wake.clone();
         self.subscription_sampler_task = Some(cx.spawn(async move |entity, cx| {
+            // Event-driven delivery: sleep indefinitely on `Notify` while idle
+            // and coalesce bursts within one 80ms window.
+            let mut last_sampled_at: Option<Instant> = None;
             loop {
-                Timer::after(NATIVE_PLUGIN_DELIVERY_POLL_INTERVAL).await;
+                if !wake.take() {
+                    if wake.is_stopped() {
+                        break;
+                    }
+                    wake.wait().await;
+                    if wake.is_stopped() && !wake.take() {
+                        break;
+                    }
+                }
+                if let Some(last) = last_sampled_at {
+                    let remaining =
+                        NATIVE_PLUGIN_DELIVERY_COALESCE_INTERVAL.saturating_sub(last.elapsed());
+                    if !remaining.is_zero() {
+                        Timer::after(remaining).await;
+                        if wake.is_stopped() {
+                            break;
+                        }
+                        // Absorb any edges marked while coalescing.
+                        let _ = wake.take();
+                    }
+                }
                 let keep_running = entity
                     .update(cx, |entity, cx| {
                         if !entity.subscription_sampler_running
@@ -2155,8 +2538,15 @@ impl PluginWorkspaceEntity {
                 if !keep_running {
                     break;
                 }
+                last_sampled_at = Some(Instant::now());
             }
         }));
+    }
+
+    pub(in crate::workspace) fn request_subscription_sample(&self) {
+        if self.subscription_sampler_running {
+            self.subscription_wake.mark();
+        }
     }
 
     pub(in crate::workspace) fn subscription_samples(&self) -> Vec<PluginSubscriptionSample> {
@@ -2237,15 +2627,21 @@ impl PluginWorkspaceEntity {
         .detach();
     }
 
-    fn schedule_runtime_pushes(&self) {
-        let host = self.runtime_host.clone();
+    fn schedule_runtime_pushes(
+        &self,
+        host: plugin_runtime::SharedRuntimeHost,
+        lifetime: tokio_util::sync::CancellationToken,
+    ) {
         let delivery = self.runtime_delivery_tx.clone();
         // The entity cancels this owner on release. Acknowledgement bounds UI
         // backlog even when the plugin produces faster than GPUI can render.
         self.spawn_owned_task(async move {
             let wake = host.lock().await.output_wake();
             loop {
-                wake.notified().await;
+                tokio::select! {
+                    _ = lifetime.cancelled() => return,
+                    _ = wake.notified() => {}
+                }
                 let (resolver, ready) = tokio::sync::oneshot::channel();
                 if delivery
                     .send(NativePluginRuntimeDelivery::PreparePush { resolver })
@@ -2267,6 +2663,7 @@ impl PluginWorkspaceEntity {
                         .send(NativePluginRuntimeDelivery::Push {
                             plugin_id,
                             generation,
+                            source_action_authority: None,
                             result,
                             consumed,
                         })
@@ -2313,7 +2710,7 @@ impl PluginWorkspaceEntity {
                 }
                 if !matches!(result, Ok(ref dispatch) if matches!(dispatch.response.result, plugin_runtime::PluginResponseResult::Ok { .. }))
                 {
-                    self.start_runtime_deactivation(plugin_id.clone());
+                    self.start_runtime_deactivation(plugin_id.clone(), RuntimeStop::Failure);
                     let _ = self.registry_mut().mark_runtime_error(
                         &plugin_id,
                         NATIVE_PLUGIN_RUNTIME_FAILURE_DIAGNOSTIC.into(),
@@ -2332,7 +2729,7 @@ impl PluginWorkspaceEntity {
                     return PluginRuntimeIntent::StateChanged;
                 }
                 if result.is_err() {
-                    self.start_runtime_deactivation(plugin_id.clone());
+                    self.start_runtime_deactivation(plugin_id.clone(), RuntimeStop::Failure);
                     let _ = self.registry_mut().mark_runtime_error(
                         &plugin_id,
                         NATIVE_PLUGIN_RUNTIME_FAILURE_DIAGNOSTIC.into(),
@@ -2362,10 +2759,12 @@ impl PluginWorkspaceEntity {
             NativePluginRuntimeDelivery::Push {
                 plugin_id,
                 generation,
+                source_action_authority,
                 result,
                 consumed,
             } => {
-                let intent = self.apply_runtime_push(plugin_id, generation, result);
+                let intent =
+                    self.apply_runtime_push(plugin_id, generation, source_action_authority, result);
                 let _ = consumed.send(());
                 intent
             }
@@ -2392,6 +2791,7 @@ impl PluginWorkspaceEntity {
         &mut self,
         plugin_id: String,
         generation: u64,
+        source_action_authority: Option<tokio_util::sync::CancellationToken>,
         result: Result<plugin_runtime::NativePluginRuntimePush, plugin_runtime::PluginError>,
     ) -> PluginRuntimeIntent {
         if !self.active_runtime_plugin_ids.contains(&plugin_id)
@@ -2402,7 +2802,7 @@ impl PluginWorkspaceEntity {
         let push = match result {
             Ok(push) => push,
             Err(error) => {
-                self.start_runtime_deactivation(plugin_id.clone());
+                self.start_runtime_deactivation(plugin_id.clone(), RuntimeStop::Failure);
                 self.registry_mut()
                     .cleanup_runtime_plugin_contributions(&plugin_id);
                 let _ = self
@@ -2411,9 +2811,25 @@ impl PluginWorkspaceEntity {
                 return PluginRuntimeIntent::StateChanged;
             }
         };
+        let stale_action = source_action_authority
+            .as_ref()
+            .is_some_and(|token| token.is_cancelled());
         for message in &push.messages {
-            if let Err(error) = self.apply_plugin_message(&plugin_id, message) {
-                self.start_runtime_deactivation(plugin_id.clone());
+            // Connection-scoped registrations and instance revocations have independent owners.
+            if stale_action
+                && let plugin_runtime::PluginOutboundMessage::RegisterContribution { registration } =
+                    message
+                && matches!(
+                    registration.kind,
+                    plugin_runtime::PluginRegistrationKind::Tab
+                        | plugin_runtime::PluginRegistrationKind::SidebarPanel
+                )
+                && registration.metadata.get("connectionId").is_none()
+            {
+                continue;
+            }
+            if let Err(error) = self.apply_plugin_message(&plugin_id, Some(generation), message) {
+                self.start_runtime_deactivation(plugin_id.clone(), RuntimeStop::Failure);
                 self.registry_mut()
                     .cleanup_runtime_plugin_contributions(&plugin_id);
                 let _ = self.registry_mut().mark_runtime_error(&plugin_id, error);
@@ -2427,6 +2843,7 @@ impl PluginWorkspaceEntity {
         PluginRuntimeIntent::ApplyEffects {
             plugin_id,
             audit_context: None,
+            source_action_authority,
             effects: push.effects,
             refresh,
         }
@@ -2454,7 +2871,7 @@ impl PluginWorkspaceEntity {
             effects,
         } = activation;
         if activated_plugin_id != plugin_id {
-            self.start_runtime_deactivation(activated_plugin_id.clone());
+            self.start_runtime_deactivation(activated_plugin_id.clone(), RuntimeStop::Failure);
             let _ = self.registry_mut().mark_runtime_error(
                 &plugin_id,
                 format!(
@@ -2466,11 +2883,11 @@ impl PluginWorkspaceEntity {
         }
 
         for message in &messages {
-            if let Err(error) = self.apply_plugin_message(&plugin_id, message) {
+            if let Err(error) = self.apply_plugin_message(&plugin_id, Some(generation), message) {
                 self.registry_mut()
                     .cleanup_runtime_plugin_contributions(&plugin_id);
                 let _ = self.registry_mut().mark_runtime_error(&plugin_id, error);
-                self.start_runtime_deactivation(plugin_id);
+                self.start_runtime_deactivation(plugin_id, RuntimeStop::Failure);
                 return PluginRuntimeIntent::StateChanged;
             }
         }
@@ -2479,6 +2896,24 @@ impl PluginWorkspaceEntity {
             plugin_runtime::PluginResponseResult::Ok { .. } => {
                 let _ = self.registry_mut().mark_runtime_active(&plugin_id);
                 self.active_runtime_plugin_ids.insert(plugin_id.clone());
+                if self
+                    .registry()
+                    .discovery_providers()
+                    .any(|(id, _)| id == plugin_id)
+                {
+                    let lifetime = tokio_util::sync::CancellationToken::new();
+                    if let Some(old) = self
+                        .discovery_lifetimes
+                        .insert(plugin_id.clone(), lifetime.clone())
+                    {
+                        old.cancel();
+                    }
+                    self.schedule_runtime_pushes(
+                        self.runtime_hosts.for_plugin(&plugin_id),
+                        lifetime,
+                    );
+                    self.discovery_catalog_changed = true;
+                }
                 self.runtime_generations
                     .insert(plugin_id.clone(), generation);
             }
@@ -2487,13 +2922,14 @@ impl PluginWorkspaceEntity {
                     .cleanup_runtime_plugin_contributions(&plugin_id);
                 let message = native_plugin_runtime_failure_message(error);
                 let _ = self.registry_mut().mark_runtime_error(&plugin_id, message);
-                self.start_runtime_deactivation(plugin_id.clone());
+                self.start_runtime_deactivation(plugin_id.clone(), RuntimeStop::Failure);
             }
         }
 
         PluginRuntimeIntent::ApplyEffects {
             plugin_id,
             audit_context: None,
+            source_action_authority: None,
             effects,
             refresh: PluginRuntimeAdapterRefresh::TerminalHooks,
         }
@@ -2525,6 +2961,7 @@ impl PluginWorkspaceEntity {
         PluginRuntimeIntent::ApplyEffects {
             plugin_id,
             audit_context: None,
+            source_action_authority: None,
             effects: Vec::new(),
             refresh: PluginRuntimeAdapterRefresh::All,
         }
@@ -2564,7 +3001,7 @@ impl PluginWorkspaceEntity {
         }
 
         for message in &messages {
-            if let Err(error) = self.apply_plugin_message(&dispatched_plugin_id, message) {
+            if let Err(error) = self.apply_plugin_message(&dispatched_plugin_id, None, message) {
                 self.registry_mut().record_manager_error(
                     dispatched_plugin_id.clone(),
                     format!("Native plugin command contribution update failed: {error}"),
@@ -2580,6 +3017,7 @@ impl PluginWorkspaceEntity {
         PluginRuntimeIntent::ApplyEffects {
             plugin_id: dispatched_plugin_id,
             audit_context,
+            source_action_authority: None,
             effects,
             refresh: PluginRuntimeAdapterRefresh::TerminalHooks,
         }
@@ -2588,8 +3026,25 @@ impl PluginWorkspaceEntity {
     fn apply_plugin_message(
         &mut self,
         plugin: &str,
+        generation: Option<u64>,
         message: &plugin_runtime::PluginOutboundMessage,
     ) -> Result<(), String> {
+        // Discovery invalidations also arrive through the generation-tagged process sink.
+        // Untagged command/event completions may outlive that process.
+        if let plugin_runtime::PluginOutboundMessage::EmitEvent { event } = message
+            && event.name == "discovery.instanceInvalidated"
+        {
+            if let Some(id) =
+                self.discovery_instances
+                    .invalidate_event(plugin, generation, &event.payload)
+            {
+                self.runtime_intents
+                    .push_back(PluginRuntimeIntent::DiscoveryInstanceInvalidated(
+                        id.to_owned(),
+                    ));
+            }
+            return Ok(());
+        }
         if let Some(result) = self.connections.apply_message(plugin, message) {
             return result;
         }
@@ -2631,7 +3086,7 @@ impl PluginWorkspaceEntity {
         }
 
         for message in &messages {
-            if let Err(error) = self.apply_plugin_message(&dispatched_plugin_id, message) {
+            if let Err(error) = self.apply_plugin_message(&dispatched_plugin_id, None, message) {
                 self.registry_mut().record_manager_error(
                     dispatched_plugin_id.clone(),
                     format!("Native plugin event contribution update failed: {error}"),
@@ -2647,6 +3102,7 @@ impl PluginWorkspaceEntity {
         PluginRuntimeIntent::ApplyEffects {
             plugin_id: dispatched_plugin_id,
             audit_context,
+            source_action_authority: None,
             effects,
             refresh: PluginRuntimeAdapterRefresh::TerminalInputInterceptors,
         }
@@ -2809,6 +3265,8 @@ impl PluginWorkspaceEntity {
                 matches!(
                     delivery,
                     plugin_manager::NativePluginManagerDelivery::Install { .. }
+                        | plugin_manager::NativePluginManagerDelivery::LocalPackageInspected { .. }
+                        | plugin_manager::NativePluginManagerDelivery::LocalPackageInstalled { .. }
                         | plugin_manager::NativePluginManagerDelivery::CheckUpdates(_)
                 )
             }) {
@@ -2818,6 +3276,7 @@ impl PluginWorkspaceEntity {
                 matches!(
                     delivery,
                     plugin_manager::NativePluginManagerDelivery::Install { .. }
+                        | plugin_manager::NativePluginManagerDelivery::LocalPackageInstalled { .. }
                 )
             }) {
                 self.remote_desktop_install_pending.clear();
@@ -3444,7 +3903,9 @@ read request
                 cx,
             )
         });
-        let host = entity.read_with(cx, |entity, _| entity.runtime_host.clone());
+        let host = entity.read_with(cx, |entity, _| {
+            entity.runtime_hosts.for_plugin("example.provider")
+        });
         let manifest = serde_json::from_value(serde_json::json!({"id":"example.provider","name":"Test provider","version":"1.0.0","runtime":{"kind":"process","entry":"provider"}})).unwrap();
         let activation = runtime.block_on(async {
             host.lock()
@@ -3526,6 +3987,7 @@ read request
                 let intent = entity.apply_runtime_delivery(NativePluginRuntimeDelivery::Push {
                     plugin_id: id.clone(),
                     generation,
+                    source_action_authority: None,
                     consumed,
                     result: Ok(plugin_runtime::NativePluginRuntimePush {
                         messages: Vec::new(),

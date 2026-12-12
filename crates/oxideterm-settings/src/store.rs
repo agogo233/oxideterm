@@ -13,13 +13,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    model::{PersistedSettings, SETTINGS_SCHEMA_VERSION},
+    model::{DiscoverySource, PersistedSettings, SETTINGS_SCHEMA_VERSION},
     normalize::sanitize_settings_value,
 };
+
+mod discovery_secrets;
+pub use discovery_secrets::{DiscoverySaveOutcome, DiscoverySecretBinding};
 
 pub const SETTINGS_FILENAME: &str = "settings.json";
 const MAX_SETTINGS_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const BOOTSTRAP_FILENAME: &str = "bootstrap.json";
+// Serialize read-modify-write operations from independent windows and background writers.
+static SETTINGS_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 thread_local! {
@@ -276,6 +281,16 @@ pub fn save_settings_to_path(
     path: &Path,
     settings: PersistedSettings,
 ) -> Result<SettingsSaveResult> {
+    write_settings(path, SettingsUpdate::Preferences(&settings))
+}
+
+enum SettingsUpdate<'a> {
+    Preferences(&'a PersistedSettings),
+    DiscoverySources(&'a [DiscoverySource]),
+    DiscoveryEnabled(&'a str, bool),
+}
+
+fn write_settings(path: &Path, update: SettingsUpdate<'_>) -> Result<SettingsSaveResult> {
     let mut audit = if oxideterm_audit::AuditContext::current_request()
         .as_ref()
         .is_some_and(|context| context.protocol.as_deref() == Some("cloud_sync_apply"))
@@ -296,13 +311,57 @@ pub fn save_settings_to_path(
         )
     };
     let audit_result = (|| {
-        // Non-GPUI writers share the same sanitize-and-envelope path as SettingsStore::save.
-        let sanitized = sanitize_settings_value(settings.to_value())?;
-        let previous = read_envelope(path).ok().flatten().map(|(value, _)| value);
+        let _guard = SETTINGS_WRITE_LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let previous = read_envelope(path)?.map(|mut value| match value.get_mut("settings") {
+            Some(settings) => settings.take(),
+            None => value,
+        });
+        let proposed = match update {
+            SettingsUpdate::Preferences(settings) => {
+                let mut proposed = settings.to_value();
+                // An ordinary save may have started before a different window deleted a source.
+                if let Some(sources) = previous
+                    .as_ref()
+                    .and_then(|raw| raw.get("discoverySources"))
+                {
+                    proposed["discoverySources"] = sources.clone();
+                } else if let Some(fields) = proposed.as_object_mut() {
+                    fields.remove("discoverySources");
+                }
+                proposed
+            }
+            SettingsUpdate::DiscoveryEnabled(id, enabled) => {
+                let mut proposed = previous
+                    .clone()
+                    .context("Discovery source no longer exists")?;
+                let source = proposed["discoverySources"]
+                    .as_array_mut()
+                    .and_then(|sources| {
+                        sources
+                            .iter_mut()
+                            .find(|source| source["id"].as_str() == Some(id))
+                    })
+                    .context("Discovery source no longer exists")?;
+                anyhow::ensure!(
+                    source["removalPending"] != true,
+                    "Discovery source is being removed"
+                );
+                source["enabled"] = Value::Bool(enabled);
+                proposed
+            }
+            SettingsUpdate::DiscoverySources(sources) => {
+                let mut proposed = previous.clone().unwrap_or_else(|| serde_json::json!({}));
+                proposed["discoverySources"] = serde_json::to_value(sources)?;
+                proposed
+            }
+        };
+        let sanitized = sanitize_settings_value(proposed)?;
         let changed_sections = changed_settings_sections(previous.as_ref(), &sanitized.settings);
         audit.summary(&changed_sections.join(","));
         let updated_at = now_ms();
-        write_envelope(path, &sanitized.settings, updated_at)?;
+        write_envelope(path, &sanitized.settings, updated_at, None)?;
         Ok((
             SettingsSaveResult {
                 settings: sanitized.settings,
@@ -326,12 +385,19 @@ pub fn save_settings_to_path(
             None,
             None,
         ),
-        Err(_) => audit.finish(
-            oxideterm_audit::AuditOutcome::Failed,
-            oxideterm_audit::AuditEvidence::Protocol,
-            None,
-            None,
-        ),
+        Err(error) => {
+            tracing::warn!(
+                path = %path.display(),
+                error = %format!("{error:#}"),
+                "failed to save settings"
+            );
+            audit.finish(
+                oxideterm_audit::AuditOutcome::Failed,
+                oxideterm_audit::AuditEvidence::Protocol,
+                None,
+                None,
+            );
+        }
     }
     audit_result.map(|(saved, _)| saved)
 }
@@ -396,7 +462,7 @@ fn changed_settings_sections(previous: Option<&Value>, current: &PersistedSettin
     changed
 }
 
-fn read_envelope(path: &Path) -> Result<Option<(Value, u64)>> {
+fn read_envelope(path: &Path) -> Result<Option<Value>> {
     let metadata = match fs::metadata(path) {
         Ok(metadata) => metadata,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -420,32 +486,36 @@ fn read_envelope(path: &Path) -> Result<Option<(Value, u64)>> {
                 "settings envelope version {envelope_version} is newer than supported version {SETTINGS_SCHEMA_VERSION}"
             ));
         }
-        let updated_at = value
-            .get("updatedAt")
-            .or_else(|| value.get("updated_at"))
-            .and_then(Value::as_u64)
-            .unwrap_or_else(now_ms);
-        Ok(Some((value["settings"].clone(), updated_at)))
-    } else {
-        Ok(Some((value, now_ms())))
     }
+    Ok(Some(value))
 }
 
-fn write_envelope(path: &Path, settings: &PersistedSettings, updated_at: u64) -> Result<()> {
-    if let Some(parent) = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        fs::create_dir_all(parent).context("failed to create settings directory")?;
-    }
+fn write_envelope(
+    path: &Path,
+    settings: &PersistedSettings,
+    updated_at: u64,
+    existing: Option<&Value>,
+) -> Result<()> {
     let envelope = SettingsEnvelope {
         version: SETTINGS_SCHEMA_VERSION,
         settings: settings.clone(),
         updated_at,
     };
     let json = serde_json::to_vec_pretty(&envelope).context("failed to serialize settings")?;
+    // Compare the on-disk representation so formatting differences do not trigger the watcher.
+    if let Some(existing) = existing
+        && *existing == serde_json::from_slice::<Value>(&json)?
+    {
+        return Ok(());
+    }
     if json.len() as u64 > MAX_SETTINGS_FILE_BYTES {
         return Err(anyhow!("settings snapshot exceeds size limit"));
+    }
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        fs::create_dir_all(parent).context("failed to create settings directory")?;
     }
     atomic_write_file(path, &json).context("failed to replace settings file")
 }
@@ -558,25 +628,58 @@ impl SettingsStore {
     }
 
     pub fn save(&mut self) -> Result<SettingsSaveResult> {
-        if self.writes_blocked {
-            return Err(anyhow!(
-                "refusing to overwrite an unreadable or newer settings file"
-            ));
-        }
-        let saved = save_settings_to_path(&self.path, self.settings.clone())?;
-        self.settings = saved.settings.clone();
-        self.updated_at = saved.updated_at;
-        Ok(saved)
+        self.replace_and_save(self.settings.clone())
     }
 
     pub fn replace_and_save(&mut self, settings: PersistedSettings) -> Result<SettingsSaveResult> {
+        self.persist(SettingsUpdate::Preferences(&settings))
+    }
+
+    pub fn discovery_uses_login_credential(&self, id: &str) -> Result<bool> {
+        // An editor in another window may have bound the credential since this window opened.
+        let Some(envelope) = read_envelope(&self.path)? else {
+            return Ok(self
+                .settings
+                .discovery_sources
+                .iter()
+                .any(|source| source.ssh_preferences.shared_credential_id.as_deref() == Some(id)));
+        };
+        let settings = envelope.get("settings").unwrap_or(&envelope);
+        let Some(sources) = settings.get("discoverySources") else {
+            return Ok(false);
+        };
+        let sources = sources.as_array().context("Invalid discovery sources")?;
+        Ok(sources.iter().any(|source| {
+            source
+                .pointer("/sshPreferences/sharedCredentialId")
+                .and_then(Value::as_str)
+                == Some(id)
+        }))
+    }
+
+    pub fn set_discovery_source_enabled(
+        &mut self,
+        id: &str,
+        enabled: bool,
+    ) -> Result<SettingsSaveResult> {
+        self.persist(SettingsUpdate::DiscoveryEnabled(id, enabled))
+    }
+
+    pub fn replace_discovery_sources(
+        &mut self,
+        sources: Vec<DiscoverySource>,
+    ) -> Result<SettingsSaveResult> {
+        self.persist(SettingsUpdate::DiscoverySources(&sources))
+    }
+
+    fn persist(&mut self, update: SettingsUpdate<'_>) -> Result<SettingsSaveResult> {
         if self.writes_blocked {
             return Err(anyhow!(
                 "refusing to overwrite an unreadable or newer settings file"
             ));
         }
         // Commit the in-memory replacement only after the durable file swap succeeds.
-        let saved = save_settings_to_path(&self.path, settings)?;
+        let saved = write_settings(&self.path, update)?;
         self.settings = saved.settings.clone();
         self.updated_at = saved.updated_at;
         Ok(saved)
@@ -588,28 +691,60 @@ pub fn load_settings_from_path(path: &Path) -> Result<SettingsLoadResult> {
     let mut migration_warnings = Vec::new();
     let mut validation_warnings = Vec::new();
 
-    let (raw, updated_at, should_persist) = match read_envelope(path) {
-        Ok(Some((raw, updated_at))) => (raw, updated_at, true),
+    // Loading can also persist a normalized envelope.
+    let _guard = SETTINGS_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    let (raw, updated_at, existing) = match read_envelope(path) {
+        Ok(Some(value)) => {
+            let (settings, updated_at) = match value.get("settings") {
+                Some(settings) => (
+                    settings,
+                    value
+                        .get("updatedAt")
+                        .or_else(|| value.get("updated_at"))
+                        .and_then(Value::as_u64),
+                ),
+                None => (&value, None),
+            };
+            (
+                settings.clone(),
+                updated_at.unwrap_or_else(now_ms),
+                Some(value),
+            )
+        }
         Ok(None) => {
             let mut settings = PersistedSettings::default();
             // Only a new profile starts in system mode; older files may omit the preference.
             settings.appearance.follow_system_appearance = true;
             settings.general.language = crate::detect_system_language();
-            (settings.to_value(), now_ms(), true)
+            (settings.to_value(), now_ms(), None)
         }
         Err(err) => {
+            tracing::warn!(
+                path = %path.display(),
+                error = %format!("{err:#}"),
+                "recovered from unreadable settings file using defaults"
+            );
             recovered_from_corrupt_file = true;
             migration_warnings.push(format!("Recovered from unreadable settings file: {}", err));
-            (PersistedSettings::default().to_value(), now_ms(), false)
+            (PersistedSettings::default().to_value(), now_ms(), None)
         }
     };
 
     let sanitized = sanitize_settings_value(raw)?;
     migration_warnings.extend(sanitized.migration_warnings);
     validation_warnings.extend(sanitized.validation_warnings);
-    if should_persist {
-        write_envelope(path, &sanitized.settings, updated_at)?;
+    if !recovered_from_corrupt_file {
+        write_envelope(path, &sanitized.settings, updated_at, existing.as_ref())?;
     }
+    tracing::debug!(
+        path = %path.display(),
+        recovered_from_corrupt_file,
+        migration_warnings = migration_warnings.len(),
+        validation_warnings = validation_warnings.len(),
+        "loaded settings"
+    );
 
     Ok(SettingsLoadResult {
         settings: sanitized.settings,
@@ -738,7 +873,7 @@ mod tests {
             "connectionPool": { "idleTimeoutSecs": 1 }
         });
         let sanitized = sanitize_settings_value(raw).unwrap();
-        assert_eq!(sanitized.settings.terminal.scrollback, 500);
+        assert_eq!(sanitized.settings.terminal.scrollback, 100);
         assert_eq!(sanitized.settings.terminal.font_size, 32);
         assert_eq!(sanitized.settings.terminal.line_height, 3.0);
         assert_eq!(sanitized.settings.terminal.session_log.retention_days, 0);
@@ -820,6 +955,37 @@ mod tests {
     }
 
     #[test]
+    fn shared_login_usage_reads_another_windows_disabled_discovery_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let credentials = SettingsStore::load_from_path(&path).unwrap();
+        let mut editor = SettingsStore::load_from_path(&path).unwrap();
+        let mut source = DiscoverySource {
+            id: "inventory".into(),
+            enabled: false,
+            ..Default::default()
+        };
+        source.ssh_preferences.shared_credential_id = Some("fleet".into());
+        editor.replace_discovery_sources(vec![source]).unwrap();
+        assert!(
+            credentials
+                .discovery_uses_login_credential("fleet")
+                .unwrap()
+        );
+        assert!(
+            !credentials
+                .discovery_uses_login_credential("other")
+                .unwrap()
+        );
+        editor.replace_discovery_sources(vec![]).unwrap();
+        assert!(
+            !credentials
+                .discovery_uses_login_credential("fleet")
+                .unwrap()
+        );
+    }
+
+    #[test]
     fn load_and_save_use_envelope_format() {
         let tempdir = tempfile::tempdir().unwrap();
         let path = tempdir.path().join("settings.json");
@@ -828,7 +994,16 @@ mod tests {
         store.settings_mut().plugin_marketplace_sort = crate::PluginMarketplaceSort::NewestListings;
         store.save().unwrap();
 
+        // Pin a distinct mtime even on filesystems with coarse timestamp resolution.
+        let modified = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
         let reloaded = SettingsStore::load_from_path(&path).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
         assert_eq!(reloaded.settings().terminal.font_size, 18);
         assert_eq!(
             reloaded.settings().plugin_marketplace_sort,
@@ -885,6 +1060,9 @@ mod tests {
         .unwrap();
         let store = SettingsStore::load_from_path(&path).unwrap();
         let settings = store.settings();
+        let migrated: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(migrated["version"], SETTINGS_SCHEMA_VERSION);
+        assert_eq!(migrated["settings"]["appearance"]["theme"], "monokai");
         assert_eq!(settings.appearance.active_scheme(true), None);
         let stored = settings.to_value();
         assert_eq!(

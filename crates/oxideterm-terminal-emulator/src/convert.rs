@@ -49,6 +49,9 @@ pub fn incremental_snapshot_from_term<T: EventListener>(
         && previous.display_offset == display_offset
         && previous.lines.len() == size.rows;
 
+    // Prune the selection when pending damage overwrote its text, before the
+    // same damage is consumed for row reuse.
+    crate::selection::prune_term_selection_on_damage(term, previous);
     let (dirty_rows, scroll_up) = match term.damage() {
         TermDamage::Full => (None, None),
         TermDamage::ScrollUp { lines, damage } => (
@@ -173,6 +176,8 @@ pub fn scroll_snapshot_from_term<T: EventListener>(
     delta: i32,
     previous: &TerminalSnapshot,
 ) -> TerminalSnapshot {
+    // Pruning must see pending output damage before the scroll repaints.
+    crate::selection::prune_term_selection_on_damage(term, previous);
     // The parser can advance before the UI observes its wakeup. Capture damage
     // under the same terminal lock, before scrolling adds full-viewport damage.
     let previous_offset = term.grid().display_offset();
@@ -422,9 +427,8 @@ fn snapshot_row_from_source<T: EventListener>(
     for cell in terminal_row.iter().take(source.populated_cols) {
         // A wrap flag makes the cell non-default, even on a wide-character spacer.
         wrapped |= cell.flags.contains(Flags::WRAPLINE);
-        let spacer = cell
-            .flags
-            .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER);
+        let leading_wide_spacer = cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER);
+        let spacer = leading_wide_spacer || cell.flags.contains(Flags::WIDE_CHAR_SPACER);
         // Spacers keep their own colors so a wide glyph's background covers both cells.
         let ch = if spacer || cell.c == '\0' {
             ' '
@@ -459,6 +463,11 @@ fn snapshot_row_from_source<T: EventListener>(
                 next_style_slot = (next_style_slot + 1) % recent_styles.len();
                 (colors, origin)
             }
+        };
+        let style_origin = if leading_wide_spacer {
+            style_origin.with_leading_wide_spacer()
+        } else {
+            style_origin
         };
         let mut snapshot_cell = TerminalCell {
             ch,

@@ -1,16 +1,29 @@
-# Performance And Benchmarking
+# Performance and Benchmarking
 
-Performance work starts with a measured regression and ends with the same workload measured again. A smoother visual impression, one fast run, or an unrelated benchmark is not enough to claim an improvement.
+[简体中文](zh-Hans/performance-and-benchmarking.md)
 
-## Measure The Correct Layer
+Before changing a runtime hot path, capture its baseline on the environment that reproduces the problem. After the change, run that same workload and report what finished sooner, which resources changed, and what the measurement excluded. Use a crate benchmark for a layer; use the running product when the claim concerns what users see.
 
-| Symptom | First measurement | Keep separate from |
+## Pick the workload that reaches the suspect layer
+
+| Symptom | Starting point | What it measures |
 | --- | --- | --- |
-| Slow terminal output parsing | Terminal fixture throughput | GPU presentation and UI input latency |
-| Slow scrolling or selection | Viewport/layout and render frame behavior | Parser throughput unless parsing is active |
-| Large image or animation cost | Image decode/cache/paint behavior | Ordinary text benchmark results |
-| Slow connection or SFTP response | Network/runtime phase timing | Terminal renderer measurements |
-| Window hitch, text, or cursor issue | Native platform and renderer evidence | Generic application CPU averages |
+| Output takes too long to reach the terminal grid | [`terminal_pipeline`](../../crates/oxideterm-terminal/benches/terminal_pipeline.rs), [`history`](../../crates/alacritty-terminal/benches/history.rs), or [process-to-PTY workload](#terminal-benchmark-workloads) | Separate parser/grid time, recording-playback pipeline time, and process-to-PTY throughput. None measures physical display presentation. |
+| Scrolling, selection, or a warmed redraw hitches | [`terminal_render`](../../crates/oxideterm-gpui-terminal/benches/terminal_render.rs), then the affected native renderer | Headless layout and scene work; verify the frame users actually see on the affected platform. |
+| Image bursts or animation retain too much memory | [`graphics_ingress`](../../crates/oxideterm-terminal-graphics/benches/graphics_ingress.rs) and [`image_cache`](../../crates/oxideterm-gpui-terminal/benches/image_cache.rs) | Protocol scanning and host-side cache work. Measure GPU memory and playback power separately. |
+| SSH output or file operations wait on I/O | [SSH parser stages](ssh-terminal-parsing.md) or the affected [runtime owner](runtime-ownership.md) | Distinguish channel delivery, worker completion, UI application and presentation. For file operations, record the endpoint, file sizes and network conditions. |
+| Editor allocations rise with file size or tab count | [Native editor memory](native-editor-memory.md) | Separate retained text, snapshots, syntax/layout caches and temporary allocations. |
+
+An example of a focused same-host comparison, run from the repository root:
+
+```sh
+# Baseline checkout:
+cargo bench --locked -p oxideterm-gpui-terminal --features bench --bench terminal_render -- 'terminal_internal_(plain|unicode|warm)$' --save-baseline before-change
+# Candidate checkout, same benchmark and profile:
+cargo bench --locked -p oxideterm-gpui-terminal --features bench --bench terminal_render -- 'terminal_internal_(plain|unicode|warm)$' --baseline before-change
+```
+
+Both runs need access to the same Criterion baseline. Keep the workload, sample settings, profile, terminal size, scrollback, renderer and font fixed. A platform issue belongs on that platform; a runtime comparison does not require a second build just to compare compiler timings.
 
 ## Terminal Benchmark Workloads
 
@@ -24,7 +37,18 @@ The script prepares fixtures when needed, performs a warm-up plus measured runs,
 
 Use the same fixture size, warm-up count, measured-run count, terminal dimensions, renderer profile, font, theme, scrollback setting, power mode, and machine for a before/after comparison. Record the baseline commit and the measured commit with the result.
 
-## In-App Performance Work
+### Where terminal output work happens
+
+- [VTE](../../crates/vte/src/lib.rs) can dispatch contiguous printable UTF-8 and complete eligible CRLF lines in batches. Control sequences and split UTF-8 still take the parser paths that preserve their semantics.
+- [Terminal grid](../../crates/alacritty-terminal/src/term/mod.rs) batches mixed text and uses equivalent fast width lookups for common characters. Insert mode, combining marks, wrap boundaries, and existing wide cells keep the handling required by their state. When the fast-path constraints allow it, lines that leave the viewport within the same batch can go directly to history through [Grid](../../crates/alacritty-terminal/src/grid/mod.rs).
+- [Packed history](../../crates/alacritty-terminal/src/term/cell/history.rs) stores compact text runs or indexed cells. The text form represents wide spacers separately from style changes so contiguous CJK text need not exhaust the style-run budget. Dense changes and cells with extra data still have their owning fallbacks. There is no cross-line compression tier.
+- The [GPUI terminal view](../../crates/oxideterm-gpui-terminal-view/src/element/paint.rs) shapes and paints visible rows separately from parser and history work. Measure new mixed-script rows separately from warmed rows; cache reuse does not remove the shaping and font fallback cost of new content.
+
+The [settings default](../../crates/oxideterm-settings/src/model/base.rs) is 10,000 scrollback lines; a fixture with an explicit 1,000-line limit is measuring a different working set.
+
+## Dated performance investigations
+
+The records below preserve the original test environments, raw-output locations and commands. Local `target/` and `benchmark/results/` artifacts are not part of a fresh checkout. Treat the commands as evidence for their dated investigations; use the workload table above to choose an entry point for current work. See also the [archived loopback SSH report](benchmarks/ssh-background-2026-09-11.md).
 
 ### GPUI 0.3.12 Upgrade Check (2026-11-13)
 
@@ -757,6 +781,42 @@ cargo bench -p alacritty_terminal --bench history
 cargo bench -p oxideterm-gpui-terminal --features bench --bench terminal_render -- \
   'terminal_(tab_switch_frame|playback_output_frame)' \
   --sample-size 10 --warm-up-time 1 --measurement-time 2
+```
+
+### Batched ASCII writes to history (2026-11-27)
+
+`cargo bench -p alacritty_terminal --bench history -- --plain` measures the parser
+and grid on the plain benchmark text with CRLF line endings. It feeds roughly
+16 MiB in 16 KiB reads into a 120-column, 40-row terminal with default scrollback.
+On the same machine, the median of five runs after one warm-up rose from **320.84
+to 820.51 MiB/s (2.56×)**. Both measurements used the optimized bench profile.
+
+Finishing the partial first line separately lets the rest of a read use the
+batch path. Lines that leave the screen within that batch go straight into
+history; the final visible lines still use writable cells. The earlier desktop
+run (2026-11-23, local report `20261123T062729Z-23183`) measured 187.035 MiB/s
+process-to-PTY throughput. That layer was not remeasured here.
+
+### Mixed Unicode: writing wide cells as a pair (2026-11-27)
+
+The grid can write a double-width glyph and its spacer through one mutable row
+slice when both cells fit and neither needs wide-cell repair. Insert mode and
+active Sixel images keep their existing write path. The VTE parser and character
+width lookup are unchanged between the two commits in this comparison.
+
+| Mixed Unicode workload | Baseline median | Paired-write median | Time change |
+| --- | ---: | ---: | ---: |
+| Parser + grid | 1.814 ms | 1.689 ms | −6.9% |
+| Recording-playback input pipeline | 1.789 ms | 1.659 ms | −7.3% |
+
+Both runs used the same roughly 256 KiB corpus, 120 × 40 grid, optimized profile
+and preceding ASCII-history changes. Criterion settings for the paired comparison:
+
+```sh
+cargo bench --locked -p oxideterm-terminal --bench terminal_pipeline -- \
+  'terminal_input_breakdown/(grid|pipeline)/unicode$' --noplot \
+  --sample-size 40 --warm-up-time 2 --measurement-time 5 --save-baseline before-wide-pair
+# After applying the change, replace --save-baseline with --baseline.
 ```
 
 ### Text-Run History And Sequential Reads (2026-10-26)

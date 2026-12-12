@@ -16,6 +16,7 @@ pub(in crate::workspace) enum ActiveTabWindowModalKind {
     KeybindingReset,
     ManagedKey,
     PortablePassword,
+    VaultPassword,
     SessionManagerGroupManager,
     SessionManagerDelete,
     ForwardEdit,
@@ -822,7 +823,9 @@ impl WorkspaceApp {
             )
         };
         let settings_chrome = &self.settings_views.window_chrome.read(cx).state;
-        let cloud_sync_phase = self.cloud_sync_confirm.read(cx).phase();
+        // Read the state entity rather than the render portal; CloudSyncConfirmPortal
+        // queries selectable-text / IME state while GPUI holds its render lease.
+        let cloud_sync_phase = self.cloud_sync.read(cx).confirm_phase();
         let native_plugin_phase = {
             let plugins = self.plugin_entity.read(cx);
             plugins
@@ -1083,7 +1086,12 @@ impl WorkspaceApp {
             TabKind::Settings => {
                 let settings = &self.settings_views.window_chrome.read(cx).state;
                 let ai = self.knowledge_page(cx).read(cx);
-                if let Some(phase) = settings.portable_password {
+                if let Some(phase) = settings.vault_password {
+                    Some(ActiveTabWindowModalSnapshot {
+                        kind: ActiveTabWindowModalKind::VaultPassword,
+                        phase,
+                    })
+                } else if let Some(phase) = settings.portable_password {
                     Some(ActiveTabWindowModalSnapshot {
                         kind: ActiveTabWindowModalKind::PortablePassword,
                         phase,
@@ -1379,145 +1387,35 @@ impl WorkspaceApp {
             ActiveWindowModalOwner::TabClose { .. } => {
                 let _ = self.handle_tab_close_confirm_key(event, window, cx);
             }
-            ActiveWindowModalOwner::HostProcessConfirm { phase } => {
-                let _ = self.handle_host_tools_window_modal_key(
-                    connection_monitor::HostToolsWindowModalSnapshot::ProcessConfirm(phase),
-                    event,
-                    window,
-                    cx,
-                );
+            ActiveWindowModalOwner::HostProcessConfirm { .. }
+            | ActiveWindowModalOwner::HostPackageConfirm { .. }
+            | ActiveWindowModalOwner::HostDockerConfirm { .. }
+            | ActiveWindowModalOwner::HostDockerLogs
+            | ActiveWindowModalOwner::HostContainerConfirm { .. }
+            | ActiveWindowModalOwner::HostContainerText
+            | ActiveWindowModalOwner::HostContainerInput
+            | ActiveWindowModalOwner::HostServiceConfirm { .. }
+            | ActiveWindowModalOwner::HostServiceLogs
+            | ActiveWindowModalOwner::HostTmuxConfirm { .. }
+            | ActiveWindowModalOwner::HostTmuxInput
+            | ActiveWindowModalOwner::HostMuxConfirm { .. }
+            | ActiveWindowModalOwner::HostMuxInput
+            | ActiveWindowModalOwner::HostMuxRead
+            | ActiveWindowModalOwner::HostScheduleConfirm { .. }
+            | ActiveWindowModalOwner::HostScheduleLogs => {
+                let modal = self.host_tools.read(cx).window_modal_snapshot();
+                if let Some(modal) = modal {
+                    self.handle_host_tools_key(
+                        HostToolsKeyRoute::WindowModal(modal),
+                        event,
+                        window,
+                        cx,
+                    );
+                }
             }
-            ActiveWindowModalOwner::HostDockerConfirm { phase } => {
-                let _ = self.handle_host_tools_window_modal_key(
-                    connection_monitor::HostToolsWindowModalSnapshot::DockerConfirm(phase),
-                    event,
-                    window,
-                    cx,
-                );
-            }
-            ActiveWindowModalOwner::HostDockerLogs => {
-                let _ = self.handle_host_tools_window_modal_key(
-                    connection_monitor::HostToolsWindowModalSnapshot::DockerLogs,
-                    event,
-                    window,
-                    cx,
-                );
-            }
-            ActiveWindowModalOwner::HostContainerConfirm { phase: _ } => {
-                let _ = self.handle_host_tools_window_modal_key(
-                    connection_monitor::HostToolsWindowModalSnapshot::ContainerConfirm(
-                        oxideterm_gpui_ui::motion::ExitPhase::Visible,
-                    ),
-                    event,
-                    window,
-                    cx,
-                );
-            }
-            ActiveWindowModalOwner::HostContainerText => {
-                let _ = self.handle_host_tools_window_modal_key(
-                    connection_monitor::HostToolsWindowModalSnapshot::ContainerText,
-                    event,
-                    window,
-                    cx,
-                );
-            }
-            ActiveWindowModalOwner::HostContainerInput => {
-                let _ = self.handle_host_tools_window_modal_key(
-                    connection_monitor::HostToolsWindowModalSnapshot::ContainerInput,
-                    event,
-                    window,
-                    cx,
-                );
-            }
-            ActiveWindowModalOwner::HostRedisPassword => {
-                // Enter re-reads the endpoint with the typed credential and
-                // Escape releases the field; every other key stays in it.
-                let _ = self.handle_host_redis_key(event, cx);
-            }
-            ActiveWindowModalOwner::HostRedisDialog(_) => {
-                // Escape closes the top dialog and Enter submits the focused
-                // editor; every other key stays inside the dialog.
-                let _ = self.handle_host_redis_key(event, cx);
-            }
-            ActiveWindowModalOwner::HostServiceConfirm { phase } => {
-                let _ = self.handle_host_tools_window_modal_key(
-                    connection_monitor::HostToolsWindowModalSnapshot::ServiceConfirm(phase),
-                    event,
-                    window,
-                    cx,
-                );
-            }
-            ActiveWindowModalOwner::HostServiceLogs => {
-                let _ = self.handle_host_tools_window_modal_key(
-                    connection_monitor::HostToolsWindowModalSnapshot::ServiceLogs,
-                    event,
-                    window,
-                    cx,
-                );
-            }
-            ActiveWindowModalOwner::HostTmuxConfirm { phase } => {
-                let _ = self.handle_host_tools_window_modal_key(
-                    connection_monitor::HostToolsWindowModalSnapshot::TmuxConfirm(phase),
-                    event,
-                    window,
-                    cx,
-                );
-            }
-            ActiveWindowModalOwner::HostTmuxInput => {
-                let _ = self.handle_host_tools_window_modal_key(
-                    connection_monitor::HostToolsWindowModalSnapshot::TmuxInput,
-                    event,
-                    window,
-                    cx,
-                );
-            }
-            ActiveWindowModalOwner::HostMuxConfirm { phase } => {
-                let _ = self.handle_host_tools_window_modal_key(
-                    connection_monitor::HostToolsWindowModalSnapshot::MuxConfirm(phase),
-                    event,
-                    window,
-                    cx,
-                );
-            }
-            ActiveWindowModalOwner::HostMuxInput => {
-                let _ = self.handle_host_tools_window_modal_key(
-                    connection_monitor::HostToolsWindowModalSnapshot::MuxInput,
-                    event,
-                    window,
-                    cx,
-                );
-            }
-            ActiveWindowModalOwner::HostMuxRead => {
-                let _ = self.handle_host_tools_window_modal_key(
-                    connection_monitor::HostToolsWindowModalSnapshot::MuxRead,
-                    event,
-                    window,
-                    cx,
-                );
-            }
-            ActiveWindowModalOwner::HostScheduleConfirm { phase } => {
-                let _ = self.handle_host_tools_window_modal_key(
-                    connection_monitor::HostToolsWindowModalSnapshot::ScheduleConfirm(phase),
-                    event,
-                    window,
-                    cx,
-                );
-            }
-            ActiveWindowModalOwner::HostPackageConfirm { phase } => {
-                let _ = self.handle_host_tools_window_modal_key(
-                    connection_monitor::HostToolsWindowModalSnapshot::PackageConfirm(phase),
-                    event,
-                    window,
-                    cx,
-                );
-            }
-            ActiveWindowModalOwner::HostScheduleLogs => {
-                let _ = self.handle_host_tools_window_modal_key(
-                    connection_monitor::HostToolsWindowModalSnapshot::ScheduleLogs,
-                    event,
-                    window,
-                    cx,
-                );
+            ActiveWindowModalOwner::HostRedisPassword
+            | ActiveWindowModalOwner::HostRedisDialog(_) => {
+                self.handle_host_tools_key(HostToolsKeyRoute::Redis, event, window, cx);
             }
             ActiveWindowModalOwner::NativePluginConfirm { .. } => {
                 let _ = self.handle_native_plugin_confirm_key(event, cx);
@@ -1696,6 +1594,25 @@ impl WorkspaceApp {
             }
             ActiveTabWindowModalKind::KnowledgeLeaveConfirmation => {
                 self.handle_knowledge_leave_confirmation_key(event, window, cx)
+            }
+            ActiveTabWindowModalKind::VaultPassword => {
+                use oxideterm_gpui_settings_view::entity::VaultSettingsRequest;
+                match event.keystroke.key.as_str() {
+                    "enter" | "return" => {
+                        self.handle_vault_settings_request(VaultSettingsRequest::Submit, cx)
+                    }
+                    "escape" => {
+                        self.handle_vault_settings_request(VaultSettingsRequest::Cancel, cx)
+                    }
+                    "tab" => self.handle_vault_settings_request(
+                        VaultSettingsRequest::CycleInput {
+                            backwards: event.keystroke.modifiers.shift,
+                        },
+                        cx,
+                    ),
+                    _ => {}
+                }
+                true
             }
             ActiveTabWindowModalKind::PortablePassword => {
                 if event.keystroke.key.as_str() == "escape" {

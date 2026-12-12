@@ -3,6 +3,10 @@ impl TerminalSessionBackend for LocalPtySession {
         self.audit.clone()
     }
 
+    fn local_pty(&self) -> Option<&LocalPtySession> {
+        Some(self)
+    }
+
     fn kind(&self) -> TerminalSessionKind {
         TerminalSessionKind::LocalPty
     }
@@ -13,6 +17,10 @@ impl TerminalSessionBackend for LocalPtySession {
 
     fn lifecycle(&self) -> TerminalLifecycle {
         LocalPtySession::lifecycle(self)
+    }
+
+    fn is_interactive(&self) -> bool {
+        self.lifecycle.is_running() && !self.shell_channel_owned()
     }
 
     fn process_info(&self) -> TerminalProcessInfo {
@@ -63,6 +71,71 @@ impl TerminalSessionBackend for LocalPtySession {
         LocalPtySession::take_events(self)
     }
 
+    fn shell_channel_owned(&self) -> bool {
+        LocalPtySession::shell_channel_owned(self)
+    }
+
+    fn acquire_shell_channel(&mut self) -> Result<crate::ShellChannelAcquisition> {
+        LocalPtySession::acquire_shell_channel(self)
+    }
+
+    fn automatic_input_count(&self) -> u64 {
+        self.prompt_changes
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn write_observed_input(
+        &mut self,
+        input: &[u8],
+        text: bool,
+        observed: (u64, u64, u64),
+        input_version: Arc<std::sync::atomic::AtomicU64>,
+        cancelled: tokio_util::sync::CancellationToken,
+    ) -> Result<tokio::sync::oneshot::Receiver<crate::ObservedInputOutcome>> {
+        let mut encoded = if text {
+            self.input_encoder.encode_text(std::str::from_utf8(input)?)
+        } else {
+            std::borrow::Cow::Borrowed(input)
+        };
+        let commands = self.tmux_display.observed_commands(&encoded, text);
+        let (bytes, tmux_replies) = if let Some((commands, replies)) = commands {
+            if let std::borrow::Cow::Owned(encoded) = &mut encoded {
+                zeroize::Zeroize::zeroize(encoded);
+            }
+            anyhow::ensure!(!commands.is_empty(), "The tmux pane is unavailable");
+            let commands = zeroize::Zeroizing::new(commands);
+            let mut end = 0;
+            let replies = commands
+                .iter()
+                .zip(replies)
+                .map(|(command, reply)| {
+                    end += command.len();
+                    (end, reply)
+                })
+                .collect();
+            (commands.concat(), replies)
+        } else {
+            (encoded.into_owned(), Default::default())
+        };
+        let (reply, completed) = tokio::sync::oneshot::channel();
+        self.notifier
+            .0
+            .send(
+                crate::local_graphics_event_loop::LocalGraphicsMsg::ObservedInput(Box::new(
+                    crate::local_graphics_event_loop::LocalObservedInput {
+                        bytes: zeroize::Zeroizing::new(bytes),
+                        tmux_replies,
+                        observed,
+                        input_version,
+                        cancelled,
+                        reply,
+                    },
+                )),
+            )
+            .map_err(|_| anyhow::anyhow!("The local PTY writer is unavailable"))?;
+        Ok(completed)
+    }
+
     fn write_input(&mut self, bytes: &[u8]) -> Result<()> {
         LocalPtySession::write_input(self, bytes)
     }
@@ -93,6 +166,10 @@ impl TerminalSessionBackend for LocalPtySession {
 
     fn set_palette(&mut self, palette: TerminalPalette) {
         LocalPtySession::set_palette(self, palette);
+    }
+
+    fn set_unicode_width_policy(&mut self, policy: crate::UnicodeWidthPolicy) {
+        LocalPtySession::set_unicode_width_policy(self, policy);
     }
 
     fn set_trigger_rules(
@@ -133,7 +210,11 @@ impl TerminalSessionBackend for LocalPtySession {
         LocalPtySession::tmux_state(self)
     }
 
-    fn tmux_action(&mut self, action: crate::TmuxAction, audit: oxideterm_audit::AuditOperation) -> Result<bool> {
+    fn tmux_action(
+        &mut self,
+        action: crate::TmuxAction,
+        audit: oxideterm_audit::AuditOperation,
+    ) -> Result<bool> {
         LocalPtySession::tmux_action(self, action, audit)
     }
 
@@ -201,6 +282,13 @@ impl TerminalSessionBackend for LocalPtySession {
         Some(LocalPtySession::search_source(self))
     }
 
+    fn try_memory_bytes_into(
+        &self,
+        seen_image_buffers: &mut std::collections::HashSet<usize>,
+    ) -> Option<usize> {
+        LocalPtySession::try_memory_bytes_into(self, seen_image_buffers)
+    }
+
     fn set_selection(&self, selection: Option<crate::TerminalSelectionRange>) {
         LocalPtySession::set_selection(self, selection);
     }
@@ -254,7 +342,11 @@ impl TerminalSessionBackend for LocalPtySession {
         &self,
         previous: &TerminalSnapshot,
         allow_defer: bool,
-    ) -> Option<(TerminalSnapshot, Option<crate::TerminalSelectionRange>, TermMode)> {
+    ) -> Option<(
+        TerminalSnapshot,
+        Option<crate::TerminalSelectionRange>,
+        TermMode,
+    )> {
         LocalPtySession::try_render_snapshot(self, previous, allow_defer)
     }
 

@@ -14,6 +14,7 @@ mod command_palette;
 mod connection_monitor;
 mod delivery;
 mod detached_tab_window;
+mod discovery;
 mod file_manager;
 mod forwards;
 mod graphics;
@@ -32,8 +33,6 @@ mod notification_center;
 mod onboarding;
 mod overlay;
 mod pane_tree;
-#[cfg(test)]
-mod path_completion;
 mod plugin_connections;
 mod plugin_entity;
 mod plugin_lifecycle;
@@ -73,7 +72,7 @@ mod tabs;
 mod terminal_archive;
 mod terminal_cast;
 mod terminal_command_bar;
-mod terminal_command_sender;
+use oxideterm_gpui_command_sender as terminal_command_sender;
 mod terminal_context_actions;
 mod terminal_cwd;
 mod terminal_entity;
@@ -118,12 +117,12 @@ use gpui::{
     UniformListScrollHandle, Window, anchored, canvas, deferred, div, prelude::*, px, relative,
     rgb, rgba, svg,
 };
-use oxideterm_connection_monitor::{ConnectionPoolEntryState, ConnectionPoolEntrySummary};
+use oxideterm_connection_monitor::ConnectionPoolEntryState;
 use oxideterm_connections::{
     ConnectionStore, ConnectionTerminalBellPolicy, ConnectionTerminalOptions,
     ConnectionTerminalSessionLogPolicy, MoshIpFamily as SavedMoshIpFamily, MoshPredictionMode,
     MoshUdpPortSelection as SavedMoshUdpPortSelection, PrivilegePromptType, PrivilegeResponseMode,
-    SaveConnectionRequest, SavedPrivilegeCredential, SshConfigSyncService,
+    SaveConnectionWithSftpPolicy, SavedPrivilegeCredential, SshConfigSyncService,
 };
 use oxideterm_forwarding::{
     ForwardEventDeliverySender, ForwardStatus, ForwardingRegistry, SavedForwardStore,
@@ -147,10 +146,11 @@ use oxideterm_gpui_terminal::{
     TerminalHistoryStore, TerminalInputBroadcaster, TerminalInputInterceptor,
     TerminalInputInterceptorResult, TerminalKittyFileTransmissionLabels, TerminalModemLabels,
     TerminalNotice, TerminalNoticeVariant, TerminalOutputProcessor, TerminalPane,
-    TerminalPaneEvent, TerminalPasteLabels, TerminalRecordingState, TerminalRecordingStatus,
-    TerminalSearchStatus, TerminalSerialControlLabels, TerminalSessionLogContext,
-    TerminalSessionLogLabels, TerminalSessionLogOptions, TerminalSessionLogState,
-    TerminalSessionLogStatus, TerminalTmuxLabels, TerminalToolbarActionSpec, TerminalTrzszLabels,
+    TerminalPaneEvent, TerminalPasteLabels, TerminalPerformanceOverlayLabels,
+    TerminalRecordingState, TerminalRecordingStatus, TerminalSearchStatus,
+    TerminalSerialControlLabels, TerminalSessionLogContext, TerminalSessionLogLabels,
+    TerminalSessionLogOptions, TerminalSessionLogState, TerminalSessionLogStatus,
+    TerminalTmuxLabels, TerminalToolbarActionSpec, TerminalTrzszLabels,
     TerminalUiPreferenceOverrides, TerminalUiPreferences, TerminalUiTheme,
     TerminalWorkingDirectorySource, detect_custom_privilege_prompt, prune_terminal_session_logs,
     resolved_terminal_semantic_scheme,
@@ -208,13 +208,14 @@ use oxideterm_ssh::{
     SshConnectionRegistry, SshPromptHandler, SshTransportClient, TerminalEndpoint,
 };
 use oxideterm_ssh_launch::{
-    NativeConnectionLaunch, TemporaryMoshLaunch, TemporarySshLaunch, TemporaryTelnetLaunch,
+    NativeConnectionLaunch, TemporaryEtLaunch, TemporaryMoshLaunch, TemporarySshLaunch,
+    TemporaryTelnetLaunch,
 };
 use oxideterm_terminal::{
-    BleGattHandle, BleSessionConfig, LocalPtyConfig, MoshTerminalConfig,
+    BleGattHandle, BleSessionConfig, EtTerminalConfig, LocalPtyConfig, MoshTerminalConfig,
     RemoteShellIntegrationStatus, SerialSessionConfig, ShellInfo, SshSessionConfig,
     TelnetSessionConfig, TerminalCommandMarkDetectionSource, TerminalCursorShape,
-    TerminalLifecycle, scan_shells,
+    TerminalLifecycle, scan_shells, scan_shells_fast,
 };
 use oxideterm_theme::{ThemeTokens, UiDensityProfile, UiMotionProfile, UiRadii};
 use oxideterm_workspace::{
@@ -223,8 +224,8 @@ use oxideterm_workspace::{
 };
 
 use self::connection_monitor::{
-    ConnectionRuntimeSection, HostToolsEntity, HostToolsEvent, HostToolsMessages,
-    HostToolsWindowIntent, HostToolsWindowRequest,
+    ConnectionRuntimeSection, HostToolsEntity, HostToolsEvent, HostToolsKeyRoute,
+    HostToolsMessages, HostToolsWindowIntent, HostToolsWindowRequest,
 };
 use self::graphics::GraphicsWorkspaceEntity;
 use self::ime::{
@@ -243,7 +244,9 @@ use self::overlay::{
     WorkspaceOverlayEntity, WorkspaceOverlayIntent,
 };
 use self::pane_tree::SplitDrag;
-pub(crate) use self::root::helpers::tokens_from_settings as portable_bootstrap_tokens_from_settings;
+pub(crate) use self::root::helpers::{
+    render_profile_from_env, tokens_from_settings as portable_bootstrap_tokens_from_settings,
+};
 use self::root::state::{ReconnectWorkerResult, WorkspaceSshNode, WorkspaceSshNodeEndpoint};
 use self::root::{background::*, helpers::*};
 use self::session_manager::{SessionManagerInput, SessionManagerWorkspaceEvent};
@@ -265,6 +268,7 @@ use crate::{
     TerminalFreeTypeMode, TerminalRecording, ToggleFullscreen, ToggleSidebar, ZenMode,
 };
 use crate::{assets::LucideIcon, bundled_fonts};
+use oxideterm_gpui_connections::form_state::TerminalLaunchOrigin;
 use oxideterm_gpui_file_manager::FileManagerViews;
 use oxideterm_gpui_markdown::{
     MarkdownCodeBlockActions, MarkdownMermaidZoomHandler, MarkdownOptions,
@@ -332,14 +336,6 @@ use oxideterm_gpui_shell::tabs::{
     geometry::{ExitingTabVisual, TabDragMode, TabDragState},
     strip::{MeasuredTabStrip, ShellTabRequest},
 };
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct TabContextMenu {
-    tab_id: TabId,
-    x: f32,
-    y: f32,
-    merge_submenu: Option<SplitDirection>,
-}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct TabRenameDialog {
@@ -424,7 +420,7 @@ pub(super) struct ThemeTransitionState {
 pub(crate) struct WorkspaceApp {
     focus_handle: FocusHandle,
     main_window_tabs: Entity<MeasuredTabStrip>,
-    tab_context_menu: Option<TabContextMenu>,
+    tab_context_menu: Option<(TabId, Entity<oxideterm_gpui_shell::tabs::menu::TabMenu>)>,
     tab_rename_dialog: Option<TabRenameDialog>,
     detached_tab_return_drag: Option<DetachedTabReturnDrag>,
     detached_tab_return_handoff: Option<DetachedTabReturnHandoff>,
@@ -497,6 +493,7 @@ pub(crate) struct WorkspaceApp {
     zen_exit: zen_exit::ZenExitAffordance,
     ai: AiWorkspaceViews,
     mosh_plugin_sessions: Arc<oxideterm_mosh::MoshPluginSessions>,
+    et_plugin_sessions: Arc<oxideterm_et::EtPluginSessions>,
     // Panes whose plugin toolbar state currently declares `overlay`; one
     // member per pane, in-memory only, never persisted. The single physical
     // card binds to whichever member is the active pane; the binding is
@@ -608,6 +605,7 @@ pub(crate) struct WorkspaceApp {
     standalone_sftp_tabs: HashMap<TabId, sftp::StandaloneSftpTabBinding>,
     standalone_sftp_sessions: HashMap<String, sftp::StandaloneSftpRuntime>,
     ftp_sessions: HashMap<String, Arc<sftp::ftp::FtpRuntime>>,
+    container_file_sessions: HashMap<String, Arc<oxideterm_sftp::ContainerRuntime>>,
     dedicated_sftp_connections:
         Arc<parking_lot::Mutex<HashMap<NodeId, sftp::DedicatedSftpRouteSlot>>>,
     ssh_consumer_prompt_handler: Arc<dyn SshPromptHandler>,
@@ -628,6 +626,7 @@ pub(crate) struct WorkspaceApp {
     graphics_surface: Entity<graphics::GraphicsSurfaceView>,
     _graphics_subscription: Subscription,
     host_tools: Entity<HostToolsEntity>,
+    host_tools_panel: Entity<oxideterm_gpui_host_tools::HostToolsContextPanelView>,
     host_tool_dialogs: Entity<oxideterm_gpui_host_tools::HostToolsDialogs>,
     _host_tools_subscription: Subscription,
     cloud_sync: Entity<cloud_sync::CloudSyncWorkspaceEntity>,
@@ -650,9 +649,13 @@ pub(crate) struct WorkspaceApp {
     connection_store: ConnectionStore,
     // The connection-layer worker owns SSH config parsing and persistence.
     ssh_config_sync_service: Option<SshConfigSyncService>,
+    pending_discovery_opens: HashMap<discovery::DiscoveryOpenKey, discovery::PendingDiscoveryOpen>,
+    discovery: Arc<oxideterm_discovery::DiscoveryService>,
+    _discovery_updates: Task<()>,
     _session_manager_subscription: Subscription,
     remote_desktop: Entity<remote_desktop::RemoteDesktopWorkspaceEntity>,
     local_shells: Vec<ShellInfo>,
+    local_shells_scan: Option<Task<()>>,
     local_shell_launcher_open: bool,
     local_shell_launcher_selected_id: Option<String>,
     archive_command: Option<terminal_archive::ArchiveCommandPreview>,
@@ -760,9 +763,10 @@ impl WorkspaceApp {
 
 use oxideterm_terminal::command_completion::TerminalCommandSuggestion;
 
-#[derive(Clone)]
 struct DetachedLocalTerminalSession {
     history: SharedTerminalCommandHistory,
+    instance: Option<local_sessions::LocalTerminalInstance>,
+    discovery_pane: Option<(Entity<TerminalPane>, Subscription)>,
     session_id: TerminalSessionId,
     title: String,
     session: SharedTerminalSession,

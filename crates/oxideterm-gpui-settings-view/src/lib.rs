@@ -18,6 +18,7 @@ mod search;
 pub mod select_menu;
 pub mod sftp_page;
 pub mod slider;
+pub mod ssh_import;
 pub mod surface;
 pub mod terminal_page;
 pub mod theme_editor;
@@ -52,6 +53,10 @@ pub mod highlight;
 pub mod highlight_page;
 #[cfg(not(target_family = "wasm"))]
 pub mod knowledge_page;
+#[cfg(target_family = "wasm")]
+pub mod knowledge_page {
+    pub mod dialog;
+}
 #[cfg(not(target_family = "wasm"))]
 pub mod local_terminal;
 #[cfg(not(target_family = "wasm"))]
@@ -64,6 +69,9 @@ pub mod portable_runtime;
 pub mod remote_shell;
 #[cfg(not(target_family = "wasm"))]
 pub mod terminal_triggers;
+#[cfg(not(target_family = "wasm"))]
+#[cfg(not(target_family = "wasm"))]
+pub mod vault_page;
 #[cfg(not(target_family = "wasm"))]
 pub mod views;
 #[cfg(not(target_family = "wasm"))]

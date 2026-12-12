@@ -128,8 +128,10 @@ pub struct OxideDialogEnvironment {
     pub serial_count: usize,
     pub telnet_count: usize,
     pub mosh_count: usize,
+    pub et_count: usize,
     pub remote_desktop_count: usize,
     pub ble_count: usize,
+    pub ui_font: gpui::SharedString,
 }
 
 impl OxideDialogEnvironment {
@@ -149,8 +151,10 @@ impl OxideDialogEnvironment {
             serial_count: store.serial_profiles().len(),
             telnet_count: store.telnet_profiles().len(),
             mosh_count: store.mosh_profiles().len(),
+            et_count: store.et_profiles().len(),
             remote_desktop_count: store.remote_desktop_profiles().len(),
             ble_count: store.ble_profiles().len(),
+            ui_font: gpui::SharedString::default(),
         }
     }
 }
@@ -515,7 +519,10 @@ impl Render for OxideDialogs {
         self.tokens = theme.tokens;
         self.i18n = theme.i18n;
         self.environment = environment;
-        let layer = div().absolute().inset_0();
+        let mut layer = div().absolute().inset_0();
+        if !self.environment.ui_font.is_empty() {
+            layer = layer.font_family(self.environment.ui_font.clone());
+        }
         match self.mount {
             ManagerOverlay::Oxide => layer
                 .children(import.then(|| self.render_oxide_import_dialog(cx)))

@@ -93,6 +93,16 @@ impl SettingsSectionLayout<'_> {
                 self.mcp_credential_ready.hash(hasher);
                 self.mcp_startup_error.hash(hasher);
             }
+            SettingsTab::Discovery if section == Some(SettingsSectionId::DiscoverySources) => {
+                for source in &settings.discovery_sources {
+                    source.id.hash(hasher);
+                    source.name.hash(hasher);
+                    source.enabled.hash(hasher);
+                    source.removal_pending.hash(hasher);
+                    state.discovery.feedback.get(&source.id).hash(hasher);
+                }
+                state.discovery.hash_controls(hasher);
+            }
             SettingsTab::Connections => {
                 if section == Some(SettingsSectionId::ConnectionsKnownHosts) {
                     let state = &state.known_hosts;
@@ -178,13 +188,24 @@ fn hash_settings_section_layout(
             launch_at_login.pending.hash(hasher);
             launch_at_login.error.hash(hasher);
             settings.general.minimize_to_tray_on_close.hash(hasher);
+            settings.general.wrap_tab_switching.hash(hasher);
             let cli = state.cli_companion_snapshot();
             cli.loading.hash(hasher);
             cli.error.is_some().hash(hasher);
             cli.status.hash(hasher);
             if section == Some(SettingsSectionId::GeneralAppLock) {
-                // Only the application-lock card changes height when its
-                // configured action set switches between one and two buttons.
+                state
+                    .vault_status
+                    .as_ref()
+                    .map(|s| {
+                        (
+                            s.has_password_slot,
+                            s.has_os_managed_slot,
+                            s.legacy_os_fallback,
+                        )
+                    })
+                    .hash(hasher);
+                state.vault_action_error.hash(hasher);
                 app_lock_configured.hash(hasher);
                 settings.sidebar_ui.show_app_lock_icon.hash(hasher);
             }
@@ -234,9 +255,16 @@ fn hash_settings_section_layout(
                 // Source, effect capabilities, and collapsible background sub-panels add or
                 // hide rows; paint-only adjustments keep scroll anchoring stable.
                 let settings_entity = state;
+                settings_entity.background_layout_expanded.hash(hasher);
                 settings_entity.background_effects_expanded.hash(hasher);
                 settings_entity
                     .background_interactions_expanded
+                    .hash(hasher);
+                settings_entity.background_gallery_expanded.hash(hasher);
+                settings_entity.background_gallery_filter.hash(hasher);
+                settings_entity
+                    .background_images_snapshot()
+                    .len()
                     .hash(hasher);
                 let style = settings.terminal.background_for_scheme(Some(dark));
                 style.image.is_some().hash(hasher);
@@ -254,7 +282,9 @@ fn hash_settings_section_layout(
                     .hash(hasher);
             }
         }
-        SettingsTab::Help => {}
+        SettingsTab::Help => {
+            settings.general.effective_offline_mode().hash(hasher);
+        }
         SettingsTab::Portable => {
             let portable = state.portable_status_snapshot();
             portable.refresh_pending.hash(hasher);

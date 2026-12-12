@@ -219,6 +219,8 @@
       "telnet_control": "Điều khiển Telnet",
       "mosh_connect": "Kết nối Mosh",
       "mosh_disconnect": "Ngắt kết nối Mosh",
+      "et_connect": "Kết nối Eternal Terminal",
+      "et_disconnect": "Ngắt kết nối Eternal Terminal",
       "serial_connect": "Kết nối cổng nối tiếp",
       "serial_disconnect": "Ngắt kết nối cổng nối tiếp",
       "serial_send": "Gửi dữ liệu nối tiếp",
@@ -279,6 +281,7 @@
       "host_trust_add": "Tin cậy khóa máy chủ",
       "host_trust_remove": "Xóa khóa máy chủ tin cậy",
       "connection_dispatch_receive": "Nhận yêu cầu kết nối",
+      "show_target": "Hiển thị trong không gian làm việc",
       "audit_view": "Xem kiểm toán",
       "credential_delete": "Xóa thông tin xác thực",
       "ssh_node_state": "Thay đổi trạng thái nút SSH",
@@ -353,6 +356,7 @@
       "rdp": "RDP",
       "vnc": "VNC",
       "mosh": "Mosh",
+      "et": "Eternal Terminal",
       "telnet": "Telnet"
     },
     "objects": {
@@ -369,6 +373,7 @@
       "serial_profiles": "Hồ sơ cổng nối tiếp",
       "telnet_profiles": "Hồ sơ Telnet",
       "mosh_profiles": "Hồ sơ Mosh",
+      "et_profiles": "Hồ sơ Eternal Terminal",
       "sftp_profiles": "Hồ sơ SFTP",
       "remote_desktop_profiles": "Hồ sơ máy tính từ xa",
       "ftp_profiles": "Hồ sơ FTP"

@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::{
-    SessionManagerOpenTarget, SessionManagerRowActionTarget, SessionManagerSelectionTarget,
-    SessionSortField, SortDirection, session_manager_row_menu_selection_target,
+    CatalogAction, SessionManagerOpenTarget, SessionManagerRowActionTarget,
+    SessionManagerSelectionTarget, SessionSortField, SortDirection, session_group_path_is_within,
+    session_manager_row_menu_selection_target,
 };
 use crate::icons::SessionIcon;
 use oxideterm_gpui_ui::icons::LucideIcon;
+use oxideterm_plugin_protocol::discovery::DiscoveryGroupSegment;
 use std::{
     collections::{HashMap, HashSet, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
@@ -17,6 +19,9 @@ use std::{
 #[derive(Clone)]
 pub struct CatalogRow {
     pub target: SessionManagerOpenTarget,
+    /// Target IDs are scoped to a source, so discovered rows use a composite display ID.
+    pub discovery_row_id: String,
+    pub group_paths: Vec<Vec<DiscoveryGroupSegment>>,
     pub name: String,
     pub group: Option<String>,
     pub subtitle: String,
@@ -41,17 +46,26 @@ impl CatalogRow {
         let icon = match &target {
             Tunnel(_) => LucideIcon::Network,
             Plugin(_) => LucideIcon::Puzzle,
-            Connection(_) => LucideIcon::Server,
+            Connection(_) | Discovery(_) => LucideIcon::Server,
             SshConfig(_) => LucideIcon::FileTerminal,
             Serial(_) => LucideIcon::Radio,
+            Container(_) => LucideIcon::Docker,
             Ble(_) => LucideIcon::Bluetooth,
             LocalTerminal(_) | Telnet(_) => LucideIcon::Terminal,
             Ftp(_) | StandaloneSftp(_) => LucideIcon::FolderSync,
             Mosh(_) => LucideIcon::Wifi,
+            Et(_) => LucideIcon::Terminal,
             RemoteDesktop(_) => LucideIcon::Monitor,
         }
         .into();
         Self {
+            discovery_row_id: match &target {
+                Discovery((source, target)) => {
+                    format!("discovery:{}:{source}{target}", source.len())
+                }
+                _ => String::new(),
+            },
+            group_paths: Vec::new(),
             tags: Vec::new(),
             protocol_badge: None,
             active: false,
@@ -73,10 +87,33 @@ impl CatalogRow {
     pub fn id(&self) -> &str {
         use SessionManagerOpenTarget::*;
         match &self.target {
-            Tunnel(id) | Plugin(id) | Connection(id) | SshConfig(id) | Serial(id) | Ble(id)
-            | LocalTerminal(id) | Telnet(id) | Ftp(id) | Mosh(id) | StandaloneSftp(id)
-            | RemoteDesktop(id) => id,
+            Tunnel(id) | Plugin(id) | Connection(id) | SshConfig(id) | Serial(id)
+            | Container(id) | Ble(id) | LocalTerminal(id) | Telnet(id) | Ftp(id) | Mosh(id)
+            | Et(id) | StandaloneSftp(id) | RemoteDesktop(id) => id,
+            Discovery(_) => &self.discovery_row_id,
         }
+    }
+
+    /// The row lives in `group` itself or a nested subgroup; `None` matches
+    /// every row, mirroring an unfiltered catalog view.
+    pub(super) fn in_group(&self, group: Option<&str>) -> bool {
+        group.is_none_or(|g| {
+            self.group
+                .as_ref()
+                .is_some_and(|p| session_group_path_is_within(p, g))
+        })
+    }
+
+    /// Tunnels stay out of a Connect Group batch: they are driven by their own
+    /// StartTunnels action.
+    fn is_connect_batch_openable(&self) -> bool {
+        !matches!(self.target, SessionManagerOpenTarget::Tunnel(_))
+    }
+
+    /// Connect Group membership: an openable row inside `group` or one of its
+    /// nested subgroups.
+    pub(super) fn is_group_connect_member(&self, group: &str) -> bool {
+        self.is_connect_batch_openable() && self.in_group(Some(group))
     }
     pub(super) fn row_action_target(&self) -> SessionManagerRowActionTarget {
         use SessionManagerOpenTarget as Open;
@@ -86,22 +123,50 @@ impl CatalogRow {
             Open::Plugin(id) => Row::Plugin(id.clone()),
             Open::Connection(id) => Row::Connection(id.clone()),
             Open::SshConfig(id) => Row::SshConfig(id.clone()),
+            Open::Discovery(key) => Row::Discovery(key.clone()),
             Open::Serial(id) => Row::Serial(id.clone()),
+            Open::Container(id) => Row::Container(id.clone()),
             Open::Ble(id) => Row::Ble(id.clone()),
             Open::LocalTerminal(id) => Row::LocalTerminal(id.clone()),
             Open::Telnet(id) => Row::Telnet(id.clone()),
             Open::Ftp(id) => Row::Ftp(id.clone()),
             Open::Mosh(id) => Row::Mosh(id.clone()),
+            Open::Et(id) => Row::Et(id.clone()),
             Open::StandaloneSftp(id) => Row::StandaloneSftp(id.clone()),
             Open::RemoteDesktop(id) => Row::RemoteDesktop(id.clone()),
         }
     }
 }
 
+/// Group paths with at least one openable (non-tunnel) member, including each
+/// path's ancestors. The row-backed counterpart of the store-derived set in
+/// `groups::openable_group_paths`; menus read it after the content render has
+/// taken the item list.
+pub(super) fn connectable_group_paths(rows: &[CatalogRow]) -> HashSet<String> {
+    let mut paths = HashSet::new();
+    for group in rows
+        .iter()
+        .filter(|row| row.is_connect_batch_openable())
+        .filter_map(|row| row.group.as_deref())
+    {
+        let mut path = group;
+        loop {
+            paths.insert(path.to_owned());
+            let Some((parent, _)) = path.rsplit_once('/') else {
+                break;
+            };
+            path = parent;
+        }
+    }
+    paths
+}
+
 pub(super) trait CatalogEntry {
     fn id(&self) -> &str;
     fn name(&self) -> &str;
     fn group(&self) -> Option<&str>;
+    fn discovery_source(&self) -> Option<&str>;
+    fn group_paths(&self) -> &[Vec<DiscoveryGroupSegment>];
     fn last_used(&self) -> Option<String>;
     fn host(&self) -> &str;
     fn port_sort_key(&self) -> u32;
@@ -116,6 +181,15 @@ pub(super) trait CatalogEntry {
 }
 
 impl CatalogEntry for CatalogRow {
+    fn group_paths(&self) -> &[Vec<DiscoveryGroupSegment>] {
+        &self.group_paths
+    }
+    fn discovery_source(&self) -> Option<&str> {
+        match &self.target {
+            SessionManagerOpenTarget::Discovery((source, _)) => Some(source),
+            _ => None,
+        }
+    }
     fn hash_appearance(&self, hasher: &mut DefaultHasher) {
         std::mem::discriminant(&self.target).hash(hasher);
         if self.active || self.protocol_badge.is_some() {
@@ -206,8 +280,49 @@ pub enum SessionManagerGridRow {
     },
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub struct DiscoveryCatalogGroup {
+    pub id: String,
+    pub name: String,
+    pub failed: bool,
+    pub hint: Option<String>,
+}
+
+impl DiscoveryCatalogGroup {
+    pub(super) fn menu_actions(&self) -> Vec<(&'static str, &'static str, CatalogAction)> {
+        vec![
+            (
+                if self.failed {
+                    "settings_view.help.retry"
+                } else {
+                    "settings_view.known_hosts.refresh"
+                },
+                "lucide/refresh-cw.svg",
+                CatalogAction::RefreshDiscovery(self.id.clone()),
+            ),
+            (
+                "settings_view.discovery.edit_source",
+                "lucide/pencil.svg",
+                CatalogAction::EditDiscoverySource(self.id.clone()),
+            ),
+        ]
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SessionManagerTreeRow {
+    DiscoveryGroup {
+        group: DiscoveryCatalogGroup,
+        expanded: bool,
+        count: usize,
+    },
+    DiscoverySubgroup {
+        key: Vec<String>,
+        label: String,
+        count: usize,
+        expanded: bool,
+    },
+    DiscoveryStatus(String),
     Group {
         path: String,
         depth: usize,
@@ -224,6 +339,9 @@ impl SessionManagerTreeRow {
     pub fn depth(&self) -> usize {
         match self {
             Self::Group { depth, .. } | Self::Item { depth, .. } => *depth,
+            Self::DiscoveryGroup { .. } => 0,
+            Self::DiscoveryStatus(_) => 1,
+            Self::DiscoverySubgroup { key, .. } => key.len() - 1,
         }
     }
 }
@@ -295,19 +413,65 @@ pub enum SessionManagerItemPointerAction {
     SelectRange,
 }
 
+/// Returns whether an item's group path is inside `group` or one of its nested subgroups.
+pub(super) fn item_in_group_subtree(item_group: Option<&str>, group: &str) -> bool {
+    item_group.is_some_and(|candidate| {
+        candidate == group
+            || candidate
+                .strip_prefix(group)
+                .is_some_and(|rest| rest.starts_with('/'))
+    })
+}
+
+/// Collects deduplicated selectable targets belonging to `group` or any nested subgroup.
+pub(super) fn group_selection_targets(
+    items: &[CatalogRow],
+    group: &str,
+) -> Vec<SessionManagerSelectionTarget> {
+    let mut seen = HashSet::new();
+    items
+        .iter()
+        .filter(|item| item_in_group_subtree(item.group(), group))
+        .filter_map(|item| item.selection_target())
+        .filter(|target| seen.insert(target.clone()))
+        .collect()
+}
+
+/// Computes checkbox state for a group or select-all target slice.
+pub(super) fn selection_checkbox_state(
+    targets: &[SessionManagerSelectionTarget],
+    selected: &HashSet<SessionManagerSelectionTarget>,
+) -> oxideterm_gpui_ui::CheckboxState {
+    if targets.is_empty() {
+        return oxideterm_gpui_ui::CheckboxState::Unchecked;
+    }
+    let selected_count = targets
+        .iter()
+        .filter(|target| selected.contains(*target))
+        .count();
+    if selected_count == 0 {
+        oxideterm_gpui_ui::CheckboxState::Unchecked
+    } else if selected_count == targets.len() {
+        oxideterm_gpui_ui::CheckboxState::Checked
+    } else {
+        oxideterm_gpui_ui::CheckboxState::Indeterminate
+    }
+}
+
 /// Keeps card and list-row pointer behavior aligned across Session Manager layouts.
 /// Double-click always opens; a single click on a selectable row replaces the
-/// selection, Ctrl toggles it, and Shift extends from the anchor to this row.
+/// selection, Ctrl/Cmd (or active multi-select mode) toggles it, and Shift extends
+/// from the anchor to this row.
 pub fn session_manager_item_pointer_action(
     click_count: usize,
     selectable: bool,
-    control: bool,
+    toggle: bool,
     shift: bool,
 ) -> SessionManagerItemPointerAction {
     match click_count {
         2 => SessionManagerItemPointerAction::Open,
         1 if selectable && shift => SessionManagerItemPointerAction::SelectRange,
-        1 if selectable && control => SessionManagerItemPointerAction::SelectToggle,
+        1 if selectable && toggle => SessionManagerItemPointerAction::SelectToggle,
         1 if selectable => SessionManagerItemPointerAction::SelectReplace,
         _ => SessionManagerItemPointerAction::None,
     }
@@ -449,6 +613,7 @@ fn push_session_manager_grid_section(
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub(super) fn session_manager_tree_rows<T: CatalogEntry>(
     items: &[T],
     roots: &[String],
@@ -456,11 +621,41 @@ pub(super) fn session_manager_tree_rows<T: CatalogEntry>(
     expanded_groups: &HashSet<String>,
     search_active: bool,
 ) -> Vec<SessionManagerTreeRow> {
+    session_manager_tree_with_sources(
+        items,
+        roots,
+        children,
+        false,
+        expanded_groups,
+        &HashSet::new(),
+        &[],
+        &HashSet::new(),
+        search_active,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn session_manager_tree_with_sources<T: CatalogEntry>(
+    items: &[T],
+    roots: &[String],
+    children: &HashMap<String, Vec<String>>,
+    expand_groups_by_default: bool,
+    expanded_groups: &HashSet<String>,
+    collapsed_groups: &HashSet<String>,
+    sources: &[DiscoveryCatalogGroup],
+    expanded_discovery: &HashSet<Vec<String>>,
+    search_active: bool,
+) -> Vec<SessionManagerTreeRow> {
+    let mut discovery_items: HashMap<&str, Vec<usize>> = HashMap::new();
     // Index direct membership once; scanning every connection for each visible
     // group makes a tree repaint quadratic as saved connections accumulate.
     let mut grouped_items: HashMap<Option<&str>, Vec<usize>> = HashMap::new();
     for (index, item) in items.iter().enumerate() {
-        grouped_items.entry(item.group()).or_default().push(index);
+        if let Some(source) = item.discovery_source() {
+            discovery_items.entry(source).or_default().push(index);
+        } else {
+            grouped_items.entry(item.group()).or_default().push(index);
+        }
     }
     // Items are filtered before the tree is projected, so a collapsed group
     // would silently hide every match. While searching, collect the groups on
@@ -485,7 +680,9 @@ pub(super) fn session_manager_tree_rows<T: CatalogEntry>(
             0,
             &grouped_items,
             children,
+            expand_groups_by_default,
             expanded_groups,
+            collapsed_groups,
             matching_groups.as_ref(),
         );
     }
@@ -499,7 +696,100 @@ pub(super) fn session_manager_tree_rows<T: CatalogEntry>(
                 depth: 0,
             }),
     );
+    for group in sources {
+        let indices = discovery_items
+            .remove(group.id.as_str())
+            .unwrap_or_default();
+        if search_active && indices.is_empty() {
+            continue;
+        }
+        let mut key = vec![group.id.clone()];
+        let expanded = search_active || expanded_discovery.contains(&key);
+        rows.push(SessionManagerTreeRow::DiscoveryGroup {
+            group: group.clone(),
+            expanded,
+            count: indices.len(),
+        });
+        if expanded && let Some(hint) = &group.hint {
+            rows.push(SessionManagerTreeRow::DiscoveryStatus(hint.clone()));
+        }
+        if expanded {
+            let mut root = DiscoveryBranch::default();
+            for index in indices {
+                let paths = items[index].group_paths();
+                if paths.is_empty() {
+                    root.items.push(index);
+                }
+                for path in paths {
+                    let mut branch = &mut root;
+                    for segment in path {
+                        branch =
+                            branch
+                                .children
+                                .entry(&segment.id)
+                                .or_insert_with(|| DiscoveryBranch {
+                                    label: &segment.label,
+                                    ..Default::default()
+                                });
+                        // All paths of a target are visited together, including shared ancestors.
+                        if branch.last_member != Some(index) {
+                            branch.count += 1;
+                            branch.last_member = Some(index);
+                        }
+                    }
+                    if branch.items.last() != Some(&index) {
+                        branch.items.push(index);
+                    }
+                }
+            }
+            root.append_rows(&mut rows, &mut key, expanded_discovery, search_active);
+        }
+    }
     rows
+}
+
+#[derive(Default)]
+struct DiscoveryBranch<'a> {
+    label: &'a str,
+    count: usize,
+    last_member: Option<usize>,
+    children: HashMap<&'a str, DiscoveryBranch<'a>>,
+    items: Vec<usize>,
+}
+
+impl DiscoveryBranch<'_> {
+    fn append_rows(
+        self,
+        rows: &mut Vec<SessionManagerTreeRow>,
+        key: &mut Vec<String>,
+        open: &HashSet<Vec<String>>,
+        searching: bool,
+    ) {
+        let mut children: Vec<_> = self.children.into_iter().collect();
+        children.sort_unstable_by_key(|(id, child)| (child.label, *id));
+        for (id, child) in children {
+            key.push(id.to_owned());
+            let expanded = searching || open.contains(key);
+            rows.push(SessionManagerTreeRow::DiscoverySubgroup {
+                key: key.clone(),
+                label: child.label.to_owned(),
+                count: child.count,
+                expanded,
+            });
+            if expanded {
+                child.append_rows(rows, key, open, searching);
+            }
+            key.pop();
+        }
+        rows.extend(
+            self.items
+                .into_iter()
+                .map(|item_index| SessionManagerTreeRow::Item {
+                    item_index,
+                    depth: key.len(),
+                }),
+        );
+    }
 }
 
 /// Selectable tree rows in render order, used by Shift+click range selection.
@@ -512,7 +802,10 @@ pub(super) fn session_manager_tree_visible_targets<T: CatalogEntry>(
             SessionManagerTreeRow::Item { item_index, .. } => items
                 .get(*item_index)
                 .and_then(|item| item.selection_target()),
-            SessionManagerTreeRow::Group { .. } => None,
+            SessionManagerTreeRow::Group { .. }
+            | SessionManagerTreeRow::DiscoveryGroup { .. }
+            | SessionManagerTreeRow::DiscoverySubgroup { .. }
+            | SessionManagerTreeRow::DiscoveryStatus(_) => None,
         })
         .collect()
 }
@@ -534,13 +827,16 @@ pub(super) fn session_manager_grid_visible_targets<T: CatalogEntry>(
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_session_manager_tree_group_rows(
     rows: &mut Vec<SessionManagerTreeRow>,
     group: &str,
     depth: usize,
     grouped_items: &HashMap<Option<&str>, Vec<usize>>,
     children: &HashMap<String, Vec<String>>,
+    expand_groups_by_default: bool,
     expanded_groups: &HashSet<String>,
+    collapsed_groups: &HashSet<String>,
     matching_groups: Option<&HashSet<&str>>,
 ) {
     // A search must not leave an empty group header behind: it would suggest
@@ -558,7 +854,12 @@ fn push_session_manager_tree_group_rows(
     let child_groups = children.get(group).map(Vec::as_slice).unwrap_or_default();
     // Matches stay reachable even when the user collapsed their group; the
     // saved disclosure state only applies while no search is active.
-    let expanded = matching_groups.is_some() || expanded_groups.contains(group);
+    let expanded = matching_groups.is_some()
+        || if expand_groups_by_default {
+            !collapsed_groups.contains(group)
+        } else {
+            expanded_groups.contains(group)
+        };
     let has_visible_child = child_groups.iter().any(|child| {
         matching_groups
             .as_ref()
@@ -581,7 +882,9 @@ fn push_session_manager_tree_group_rows(
             depth + 1,
             grouped_items,
             children,
+            expand_groups_by_default,
             expanded_groups,
+            collapsed_groups,
             matching_groups,
         );
     }
@@ -662,6 +965,27 @@ pub(super) fn session_manager_tree_row_signature<T: CatalogEntry>(
 ) -> u64 {
     let mut hasher = DefaultHasher::new();
     match row {
+        SessionManagerTreeRow::DiscoverySubgroup {
+            key,
+            label,
+            expanded,
+            count,
+        } => {
+            4_u8.hash(&mut hasher);
+            (key, label, expanded, count).hash(&mut hasher);
+        }
+        SessionManagerTreeRow::DiscoveryStatus(message) => {
+            3_u8.hash(&mut hasher);
+            message.hash(&mut hasher);
+        }
+        SessionManagerTreeRow::DiscoveryGroup {
+            group,
+            expanded,
+            count,
+        } => {
+            2_u8.hash(&mut hasher);
+            (group, expanded, count).hash(&mut hasher);
+        }
         SessionManagerTreeRow::Group {
             path,
             depth,

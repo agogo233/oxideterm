@@ -2,16 +2,18 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 mod dispatch;
+mod et;
 pub use dispatch::*;
+pub use et::{PreparedEtConnect, SavedEtOpen, prepare_saved_et_open};
 
 use gpui::Context;
 use oxideterm_ble::BleAdapterGuard;
 use oxideterm_connections::{
     ConnectionStore, ConnectionTerminalOptions, FtpProfile, FtpSecurity, RemoteDesktopProfile,
-    SaveBleProfileRequest, SaveFtpProfileRequest, SaveMoshProfileRequest,
-    SaveRemoteDesktopProfileRequest, SaveSerialProfileRequest, SaveStandaloneSftpProfileRequest,
-    SaveTelnetProfileRequest, SavedProxyHop, SavedUpstreamProxyAuth, SavedUpstreamProxyPolicy,
-    SecretString, StandaloneSftpTransferMode,
+    SaveBleProfileRequest, SaveContainerProfileRequest, SaveFtpProfileRequest,
+    SaveMoshProfileRequest, SaveRemoteDesktopProfileRequest, SaveSerialProfileRequest,
+    SaveStandaloneSftpProfileRequest, SaveTelnetProfileRequest, SavedProxyHop,
+    SavedUpstreamProxyAuth, SavedUpstreamProxyPolicy, SecretString, StandaloneSftpTransferMode,
 };
 use oxideterm_i18n::I18n;
 use oxideterm_remote_desktop::{
@@ -36,8 +38,9 @@ use crate::{
     conversion::*,
     entity::ConnectionFlowEntity,
     form_state::{
-        NewConnectionForm, NewConnectionSubmitAction, SshAuthTab, identity_agent_from_form,
-        terminal_serial_line_ending_from_profile, terminal_serial_runtime_options_from_ble_form,
+        ContainerFormLaunchMode, NewConnectionForm, NewConnectionSubmitAction, SshAuthTab,
+        identity_agent_from_form, terminal_serial_line_ending_from_profile,
+        terminal_serial_runtime_options_from_ble_form,
         terminal_serial_runtime_options_from_profile,
     },
     launch::{MoshConnectionOptions, SshConnectionIntent, SshTerminalConnectionOptions},
@@ -45,6 +48,7 @@ use crate::{
 };
 
 pub struct SavedPromptLaunch {
+    pub origin: crate::form_state::TerminalLaunchOrigin,
     pub id: String,
     pub config: SshConfig,
     pub title: String,
@@ -80,6 +84,17 @@ impl ConnectionFlowEntity {
         let Some(profile) = store.get_standalone_sftp_profile(id) else {
             return Ok(None);
         };
+        if store
+            .validate_ssh_login_route(&profile.auth, &profile.proxy_chain)
+            .is_err()
+            || profile.secondary_endpoint.as_ref().is_some_and(|endpoint| {
+                store
+                    .validate_ssh_login_route(&endpoint.auth, &endpoint.proxy_chain)
+                    .is_err()
+            })
+        {
+            return Err(i18n.t("settings_view.ssh_login.unavailable"));
+        }
         if existing(id) {
             let secondary_id = format!("{id}:secondary");
             let secondary = (profile.transfer_mode == StandaloneSftpTransferMode::RemoteRemote
@@ -115,12 +130,9 @@ impl ConnectionFlowEntity {
 
 impl ConnectionFlowEntity {
     pub fn default_submit_action(&self) -> NewConnectionSubmitAction {
-        if self
-            .form
-            .form
-            .as_ref()
-            .is_some_and(|form| form.standalone_connection_id.is_some())
-        {
+        if self.form.form.as_ref().is_some_and(|form| {
+            form.standalone_connection_id.is_some() || form.discovery_origin.is_some()
+        }) {
             NewConnectionSubmitAction::Connect
         } else {
             NewConnectionSubmitAction::SaveAndConnect
@@ -209,6 +221,7 @@ impl ConnectionFlowEntity {
         store: &ConnectionStore,
         id: &str,
         prompt: Option<crate::SavedConnectionPromptAction>,
+        origin: crate::form_state::TerminalLaunchOrigin,
         error: Option<String>,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -216,7 +229,11 @@ impl ConnectionFlowEntity {
             return false;
         };
         let mut form = crate::configuration::form_from_saved_connection(connection, error);
+        form.terminal_origin = origin;
+        form.saved_identity = store.saved_ssh_identity(id);
         if prompt.is_some() {
+            // Prompt answers belong to this attempt and must never change the shared owner.
+            form.shared_credential_id = None;
             form.save_password = false;
         }
         crate::configuration::restore_legacy_jump_host_in_form(&mut form, connection, store);
@@ -238,12 +255,27 @@ impl ConnectionFlowEntity {
         let action = self.form.saved_connection_prompt_action?;
         let id = self.form.editing_saved_connection_id.clone()?;
         let form = self.form.form.as_mut()?;
-        let open_sftp = form.open_sftp_on_connect;
+        let origin = form.terminal_origin;
+        let open_sftp = form
+            .sftp_on_connect_policy
+            .resolve(settings.sftp.auto_open_on_connect);
         let connection = store.get(&id);
-        let auth_to_save = (form.save_password && action != Test)
-            .then_some(connection)
-            .flatten()
-            .map(crate::saved_auth::SavedAuthSaveTarget::new);
+        if connection.is_some_and(|connection| {
+            crate::profiles::saved_ssh_login_credential_missing(store, connection)
+        }) {
+            self.set_form_feedback(
+                None,
+                Some(i18n.t("settings_view.ssh_login.unavailable")),
+                cx,
+            );
+            return None;
+        }
+        let auth_to_save = (form.save_password
+            && action != Test
+            && connection.is_some_and(|saved| saved.auth.shared_credential_id().is_none()))
+        .then_some(connection)
+        .flatten()
+        .map(crate::saved_auth::SavedAuthSaveTarget::new);
         let handoff = if action == Test {
             RuntimeSecretHandoff::CopyForTest
         } else {
@@ -279,6 +311,7 @@ impl ConnectionFlowEntity {
                 config.proxy_chain = Some(chain);
                 config.strict_host_key_checking = true;
             }
+            config = config.bind_shared_login_route(store, connection);
         }
         let remaining_tunnels = match action {
             Tunnel => {
@@ -293,6 +326,7 @@ impl ConnectionFlowEntity {
             Test => Default::default(),
         };
         Some(SavedPromptLaunch {
+            origin,
             id,
             config,
             title,
@@ -320,8 +354,9 @@ impl ConnectionFlowEntity {
         if !duplicate && store.get(&source).is_none() {
             return None;
         }
+        let expected = (!duplicate).then_some(form.saved_identity).flatten();
         match prepare_ssh_profile_update(form, store, &source, duplicate, i18n)
-            .and_then(|request| Ok(store.upsert(request)?))
+            .and_then(|request| store.upsert_confirmed_profile_edit(request, expected))
         {
             Ok(saved) => {
                 let reconnect_node = self
@@ -360,6 +395,12 @@ impl ConnectionFlowEntity {
             handoff.auth_override,
         )
         .ok_or_else(missing)?;
+        let origin = self
+            .form
+            .form
+            .as_ref()
+            .map(|f| f.terminal_origin)
+            .unwrap_or_default();
         let intent = if let Some((parent_id, prefix_count)) = parent {
             if prefix_count > 0 {
                 let chain = config
@@ -375,21 +416,27 @@ impl ConnectionFlowEntity {
             }
             SshConnectionIntent::DrillDown {
                 parent_id,
+                saved_prefix_count: prefix_count,
                 saved_connection_id: Some(connection.id.clone()),
                 terminal_options: SshTerminalConnectionOptions {
+                    origin,
                     terminal: connection.options.terminal.clone(),
                     dedicated_new_terminal_connection: connection
                         .options
                         .dedicated_new_terminal_connection,
-                    open_sftp_on_connect: connection.options.open_sftp_on_connect,
+                    sftp_on_connect_policy: connection.options.sftp_on_connect_policy(),
+                    ssh_tools: connection.options.ssh_tools,
                     ssh_channel_strategy: connection.options.ssh_channel_strategy,
                 },
             }
         } else {
             SshConnectionIntent::ConnectSaved {
+                origin,
                 id: connection.id.clone(),
                 auth_save_target: None,
-                open_sftp_on_connect: connection.options.open_sftp_on_connect,
+                open_sftp_on_connect: connection
+                    .options
+                    .resolves_open_sftp_on_connect(settings.sftp.auto_open_on_connect),
             }
         };
         if let Some(form) = self.form.form.as_mut() {
@@ -418,6 +465,12 @@ pub struct TelnetFormOpen {
     pub terminal: ConnectionTerminalOptions,
     pub profile_id: Option<String>,
     pub edited_profile: Option<SaveTelnetProfileRequest>,
+}
+
+/// Launch payload for container exec opened from the connection form.
+pub struct ContainerOpenRequest {
+    pub config: oxideterm_docker::ContainerConnectionConfig,
+    pub terminal_options: ConnectionTerminalOptions,
 }
 
 pub struct DesktopFormOpen {
@@ -586,6 +639,203 @@ impl ConnectionFlowEntity {
             },
             cx,
         ))
+    }
+
+    /// Container profiles address the container by name, so they persist
+    /// safely; Connect keeps opening directly, Save/SaveAndConnect upsert the
+    /// profile first. Open-time resolution of the current container id happens
+    /// in the app layer.
+    fn submit_container(
+        &mut self,
+        store: &mut ConnectionStore,
+        i18n: &I18n,
+        action: NewConnectionSubmitAction,
+        cx: &mut Context<Self>,
+    ) -> Option<ConnectionSubmission> {
+        // Command mode runs through a shell, so an empty line would silently
+        // open an interactive shell under a launch identity the profile never
+        // recorded; block it instead of opening something else.
+        let command_required = {
+            let form = self.form.form.as_ref()?;
+            form.container.launch_mode == ContainerFormLaunchMode::Command
+                && form.container.custom_command.trim().is_empty()
+        };
+        if command_required {
+            self.form.form.as_mut()?.error =
+                Some(i18n.t("modals.new_connection.container_command_required"));
+            cx.notify();
+            return None;
+        }
+        let form = self.form.form.as_ref()?;
+        let shell = form.container.shell.trim();
+        let command = form.container.custom_command.trim();
+        let debug_image = form.container.debug_image.trim();
+        let exec_user = form.container.exec_user.trim();
+        let exec_workdir = form.container.exec_workdir.trim();
+        let user = (!exec_user.is_empty()).then(|| exec_user.to_string());
+        let working_dir = (!exec_workdir.is_empty()).then(|| exec_workdir.to_string());
+        let launch = match form.container.launch_mode {
+            ContainerFormLaunchMode::Shell => oxideterm_docker::ContainerLaunchMode::Shell {
+                shell: (!shell.is_empty()).then(|| shell.to_string()),
+            },
+            ContainerFormLaunchMode::Command => oxideterm_docker::ContainerLaunchMode::Command {
+                command: command.to_string(),
+            },
+            ContainerFormLaunchMode::Attach => oxideterm_docker::ContainerLaunchMode::Attach,
+            ContainerFormLaunchMode::Logs => oxideterm_docker::ContainerLaunchMode::Logs,
+            ContainerFormLaunchMode::Files => oxideterm_docker::ContainerLaunchMode::Files,
+            ContainerFormLaunchMode::Debug => oxideterm_docker::ContainerLaunchMode::Debug {
+                image: (!debug_image.is_empty()).then(|| debug_image.to_string()),
+            },
+        };
+        let pod_container = form.container.pod_container.clone();
+        // Owned copy of the selected row. It is the launch target, and a
+        // profile edit whose container vanished keeps its stored address while
+        // still saving the metadata.
+        let selection = form
+            .container
+            .selected_container_index
+            .and_then(|index| form.container.containers.get(index))
+            .map(|entry| {
+                // Tab title: "<engine> <namespace>/<pod>" gains the pod
+                // container name whenever the launch targets one explicitly, so
+                // multi-container pods stay distinguishable in the session list.
+                let mut label = format!("{} {}", entry.engine.label, entry.display_label());
+                if let Some(pod_container) = &pod_container {
+                    label.push_str(&format!(" ({pod_container})"));
+                }
+                (
+                    entry.launch_target(),
+                    entry.id.clone(),
+                    entry.name.clone(),
+                    entry.namespace.clone(),
+                    label,
+                )
+            });
+        let profile_id = form.container.profile_id.clone();
+        let requested_name = form.serial_profile_name.trim().to_string();
+        let group = serial_profile_group_from_form(&form.group, i18n);
+        let notes = saved_profile_notes(&form.notes);
+        let icon = asset_icon_from_form(&form.icon);
+        let color = asset_color_from_form(&form.color);
+        let icon_background_color = asset_color_from_form(&form.icon_background_color);
+        let terminal_options = form.terminal.clone();
+        // Only a live row can open a terminal; without one the form may still
+        // save metadata for an existing profile.
+        if selection.is_none() && action != NewConnectionSubmitAction::Save {
+            self.form.form.as_mut()?.error =
+                Some(i18n.t("modals.new_connection.container_select_required"));
+            cx.notify();
+            return None;
+        }
+        // Editing always updates the persisted asset; a fresh form persists
+        // only when the user explicitly chose Save or SaveAndConnect.
+        let should_save_profile =
+            profile_id.is_some() || action != NewConnectionSubmitAction::Connect;
+        // A direct Connect from a fresh form saves nothing; reporting it as
+        // persisted would trigger a pointless cloud-sync dirty refresh.
+        let mut saved = false;
+        if should_save_profile {
+            let (engine, container_name, namespace, stored_pod_container) = match &selection {
+                Some((engine, _, container_name, namespace, _)) => (
+                    engine.clone(),
+                    container_name.clone(),
+                    namespace.clone(),
+                    pod_container.clone(),
+                ),
+                None => {
+                    let id = profile_id.as_deref()?;
+                    let profile = store
+                        .container_profiles()
+                        .iter()
+                        .find(|profile| profile.id.as_str() == id)?;
+                    (
+                        profile.engine.clone(),
+                        profile.container_name.clone(),
+                        profile.namespace.clone(),
+                        profile.pod_container.clone(),
+                    )
+                }
+            };
+            let is_docker_engine =
+                matches!(engine, oxideterm_docker::EngineTarget::DockerSocket { .. });
+            let request = SaveContainerProfileRequest {
+                id: profile_id,
+                name: if requested_name.is_empty() {
+                    selection
+                        .as_ref()
+                        .map(|(_, _, _, _, label)| label.clone())
+                        .unwrap_or_else(|| container_name.clone())
+                } else {
+                    requested_name
+                },
+                group,
+                notes,
+                icon,
+                color,
+                icon_background_color,
+                engine,
+                container_name,
+                namespace,
+                pod_container: stored_pod_container,
+                user: is_docker_engine.then(|| user.clone()).flatten(),
+                working_dir: is_docker_engine.then(|| working_dir.clone()).flatten(),
+                launch: launch.clone(),
+                terminal: terminal_options.clone(),
+            };
+            match store.upsert_container_profile(request) {
+                Ok(profile) => {
+                    let saved_profile_id = profile.id;
+                    saved = true;
+                    self.form.form.as_mut()?.container.profile_id = Some(saved_profile_id);
+                }
+                Err(error) => {
+                    self.profile_error(
+                        i18n,
+                        "modals.new_connection.container_save_failed",
+                        error,
+                        cx,
+                    );
+                    return None;
+                }
+            }
+        }
+        if action == NewConnectionSubmitAction::Save {
+            self.clear_form_after_submit(cx);
+            return Some(ConnectionSubmission {
+                persisted: saved,
+                effect: None,
+            });
+        }
+        // The no-selection path returned above unless the action was Save,
+        // which has already cleared the form.
+        let Some((engine, container_id, _, namespace, label)) = selection else {
+            return None;
+        };
+        let is_docker_engine =
+            matches!(engine, oxideterm_docker::EngineTarget::DockerSocket { .. });
+        let open = ContainerOpenRequest {
+            config: oxideterm_docker::ContainerConnectionConfig {
+                engine,
+                container_id,
+                // Tab titles and the session list name the terminal as
+                // "<engine> <container>" so multiple engines stay unambiguous.
+                label,
+                namespace,
+                pod_container,
+                user: is_docker_engine.then_some(user).flatten(),
+                working_dir: is_docker_engine.then_some(working_dir).flatten(),
+                launch,
+            },
+            terminal_options,
+        };
+        self.clear_form_after_submit(cx);
+        Some(ConnectionSubmission {
+            persisted: saved,
+            effect: Some(crate::submission::ConnectionSubmissionEffect::Container(
+                open,
+            )),
+        })
     }
 
     fn submit_mosh(
@@ -816,16 +1066,19 @@ fn persist_ssh_form(
             return None;
         }
     };
-    let auth_override = (form.auth_tab == SshAuthTab::Password && !form.save_password).then(|| {
-        if form.empty_password {
-            form.password.zeroize();
-            AuthMethod::password("")
-        } else if form.password.is_empty() {
-            AuthMethod::password_prompt()
-        } else {
-            AuthMethod::password_secret(take_zeroizing_secret(&mut form.password))
-        }
-    });
+    let auth_override = (form.shared_credential_id.is_none()
+        && form.auth_tab == SshAuthTab::Password
+        && !form.save_password)
+        .then(|| {
+            if form.empty_password {
+                form.password.zeroize();
+                AuthMethod::password("")
+            } else if form.password.is_empty() {
+                AuthMethod::password_prompt()
+            } else {
+                AuthMethod::password_secret(take_zeroizing_secret(&mut form.password))
+            }
+        });
     match store.upsert_with_runtime_secrets(request) {
         Ok((connection, secrets)) => Some(SavedConnectionRuntimeHandoff {
             connection_id: connection.id,
@@ -848,7 +1101,7 @@ pub fn prepare_ssh_profile_update(
     source_id: &str,
     duplicate: bool,
     i18n: &I18n,
-) -> anyhow::Result<oxideterm_connections::SaveConnectionRequest> {
+) -> anyhow::Result<oxideterm_connections::SaveConnectionWithSftpPolicy> {
     let source = store
         .get(source_id)
         .ok_or_else(|| anyhow::anyhow!("Source connection is no longer available"))?;
@@ -903,6 +1156,7 @@ pub struct PreparedMoshConnect {
 
 pub enum SavedMoshOpen {
     Missing,
+    UnavailableCredential,
     SupplyCredentials(NewConnectionForm),
     Connect(PreparedMoshConnect),
 }
@@ -918,6 +1172,12 @@ pub fn prepare_saved_mosh_open(
     let Some(profile) = store.get_mosh_profile(id) else {
         return SavedMoshOpen::Missing;
     };
+    if store
+        .validate_ssh_login_route(&profile.auth, &profile.proxy_chain)
+        .is_err()
+    {
+        return SavedMoshOpen::UnavailableCredential;
+    }
     let load = store.load_mosh_profile_runtime_secrets(id);
     let load_failed = load.is_err();
     match load
@@ -936,6 +1196,7 @@ pub fn prepare_saved_mosh_open(
         None => {
             let mut draft =
                 crate::form_state::form_from_mosh_profile(profile, i18n.t("ssh.form.ungrouped"));
+            draft.saved_identity = oxideterm_connections::SavedSshIdentity::mosh_route(profile);
             draft.standalone_connection_id = reconnect_id;
             draft.error = Some(i18n.t("sessionManager.mosh_profiles.missing_credentials"));
             // Store-load failure can involve any protected hop; otherwise point at the primary auth field.
@@ -962,8 +1223,10 @@ enum FormSubmission {
     LocalTerminal,
     Serial,
     Telnet,
+    Container,
     Ble,
     Mosh,
+    Et,
     StandaloneSftp,
     RemoteDesktop,
     WslGraphics,
@@ -1024,11 +1287,13 @@ fn plan_form_submission(
             NewConnectionTransport::LocalTerminal => Some(FormSubmission::LocalTerminal),
             NewConnectionTransport::Serial => Some(FormSubmission::Serial),
             NewConnectionTransport::Telnet => Some(FormSubmission::Telnet),
+            NewConnectionTransport::Container => Some(FormSubmission::Container),
             NewConnectionTransport::Ble => Some(FormSubmission::Ble),
             NewConnectionTransport::Mosh => Some(FormSubmission::Mosh),
-            NewConnectionTransport::Rdp | NewConnectionTransport::Vnc => {
-                Some(FormSubmission::RemoteDesktop)
-            }
+            NewConnectionTransport::Et => Some(FormSubmission::Et),
+            NewConnectionTransport::Rdp
+            | NewConnectionTransport::Vnc
+            | NewConnectionTransport::Spice => Some(FormSubmission::RemoteDesktop),
             NewConnectionTransport::WslGraphics => Some(FormSubmission::WslGraphics),
             _ => None,
         };
@@ -1053,6 +1318,7 @@ fn plan_form_submission(
             FormSubmission::Connect(match parent {
                 Some(parent_id) => SshConnectionIntent::DrillDown {
                     parent_id,
+                    saved_prefix_count: 0,
                     saved_connection_id: None,
                     terminal_options,
                 },
@@ -1257,6 +1523,38 @@ pub fn prepare_telnet_form(
     Some((config, upstream_proxy, terminal_options, save_request))
 }
 
+fn prepare_saved_bootstrap_proxy_chain(
+    form: &mut NewConnectionForm,
+    store: &ConnectionStore,
+    i18n: &I18n,
+    persisted_proxy_chain: &[SavedProxyHop],
+) -> anyhow::Result<Vec<SavedProxyHop>> {
+    let missing_credentials_message = i18n.t("sessions.saved_next_hop.missing_credentials");
+    let saved_auth_copies =
+        saved_proxy_hop_auth_copies(store, &form.proxy_hops, &missing_credentials_message)?;
+    let edit_sources = form
+        .proxy_hops
+        .iter()
+        .map(|hop| EditedProxyHopSource {
+            persisted_proxy_hop_index: hop.persisted_proxy_hop_index,
+            has_explicit_secret_draft: hop.has_explicit_secret_draft(),
+        })
+        .collect();
+    let mut proxy_chain = form
+        .proxy_hops
+        .iter_mut()
+        .map(saved_standalone_sftp_proxy_hop_from_form)
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    preserve_edited_proxy_hop_auth(
+        &mut proxy_chain,
+        persisted_proxy_chain,
+        edit_sources,
+        saved_auth_copies,
+        &missing_credentials_message,
+    )?;
+    Ok(proxy_chain)
+}
+
 pub fn prepare_mosh_form(
     form: &mut NewConnectionForm,
     store: &ConnectionStore,
@@ -1280,6 +1578,7 @@ pub fn prepare_mosh_form(
         return None;
     }
     match form.auth_tab {
+        _ if form.shared_credential_id.is_some() => {}
         SshAuthTab::SshKey if form.key_path.trim().is_empty() => {
             form.error = Some(i18n.t("ssh.form.key_path_required"));
             return None;
@@ -1318,11 +1617,13 @@ pub fn prepare_mosh_form(
         form.name.trim().to_string()
     };
     let options = MoshConnectionOptions {
+        origin: form.terminal_origin,
         saved_profile_id: form
             .standalone_connection_id
             .as_ref()
             .and(form.mosh_profile_id.clone()),
         server_executable: server_executable.clone(),
+        default_project_directory: form.normalized_project_directory(),
         udp_host_override: (!form.mosh_udp_host.trim().is_empty())
             .then(|| form.mosh_udp_host.trim().to_string()),
         udp_port,
@@ -1353,7 +1654,10 @@ pub fn prepare_mosh_form(
             RuntimeSecretHandoff::Move,
             saved_proxy_hop_auth,
         );
-        let auth = runtime_mosh_auth_from_form(form);
+        let Some(auth) = runtime_mosh_auth_from_form(form, store) else {
+            form.error = Some(i18n.t("settings_view.ssh_login.unavailable"));
+            return None;
+        };
         let config = SshConfig {
             host,
             port: ssh_port,
@@ -1368,6 +1672,23 @@ pub fn prepare_mosh_form(
                 .then(|| form.pre_connect_command.trim().to_string()),
             ..SshConfig::default()
         };
+        let config = if let Some(profile_id) = &options.saved_profile_id {
+            let Some(profile) = store.get_mosh_profile(profile_id) else {
+                form.error = Some(i18n.t("settings_view.ssh_login.unavailable"));
+                return None;
+            };
+            if config.uses_shared_login_credential()
+                && form.saved_identity
+                    != oxideterm_connections::SavedSshIdentity::mosh_route(profile)
+            {
+                form.error = Some(i18n.t("modals.new_connection.saved_identity_changed"));
+                return None;
+            }
+            config.bind_mosh_login_route(profile)
+        } else {
+            config
+        };
+        form.confirm_login_credential_endpoints();
         form.pending = true;
         form.error = Some(i18n.t("ssh.form.checking_host_key"));
         return Some((
@@ -1386,34 +1707,14 @@ pub fn prepare_mosh_form(
         .as_deref()
         .and_then(|id| store.get_mosh_profile(id))
         .cloned();
-    let proxy_chain = match (|| -> anyhow::Result<Vec<SavedProxyHop>> {
-        let missing_credentials_message = i18n.t("sessions.saved_next_hop.missing_credentials");
-        let saved_auth_copies =
-            saved_proxy_hop_auth_copies(store, &form.proxy_hops, &missing_credentials_message)?;
-        let edit_sources = form
-            .proxy_hops
-            .iter()
-            .map(|hop| EditedProxyHopSource {
-                persisted_proxy_hop_index: hop.persisted_proxy_hop_index,
-                has_explicit_secret_draft: hop.has_explicit_secret_draft(),
-            })
-            .collect();
-        let mut proxy_chain = form
-            .proxy_hops
-            .iter_mut()
-            .map(saved_standalone_sftp_proxy_hop_from_form)
-            .collect::<anyhow::Result<Vec<_>>>()?;
-        preserve_edited_proxy_hop_auth(
-            &mut proxy_chain,
-            existing_profile
-                .as_ref()
-                .map_or(&[], |profile| profile.proxy_chain.as_slice()),
-            edit_sources,
-            saved_auth_copies,
-            &missing_credentials_message,
-        )?;
-        Ok(proxy_chain)
-    })() {
+    let proxy_chain = match prepare_saved_bootstrap_proxy_chain(
+        form,
+        store,
+        i18n,
+        existing_profile
+            .as_ref()
+            .map_or(&[], |profile| profile.proxy_chain.as_slice()),
+    ) {
         Ok(proxy_chain) => proxy_chain,
         Err(error) => {
             form.error = Some(error.to_string());
@@ -1421,9 +1722,11 @@ pub fn prepare_mosh_form(
         }
     };
     let auth_override = (action == NewConnectionSubmitAction::SaveAndConnect
+        && form.shared_credential_id.is_none()
         && form.auth_tab == SshAuthTab::Password
         && !mosh_password_draft_is_persistent(form))
-    .then(|| runtime_mosh_auth_from_form(form));
+    .then(|| runtime_mosh_auth_from_form(form, store))
+    .flatten();
     let auth = saved_mosh_auth_from_form(form);
     let request = SaveMoshProfileRequest {
         id: form.mosh_profile_id.clone(),
@@ -1439,6 +1742,7 @@ pub fn prepare_mosh_form(
         auth,
         proxy_chain,
         server_executable,
+        default_project_directory: options.default_project_directory,
         udp_host_override: options.udp_host_override,
         udp_port,
         ip_family: options.ip_family,
@@ -1451,6 +1755,7 @@ pub fn prepare_mosh_form(
         pre_connect_command: (!form.pre_connect_command.trim().is_empty())
             .then(|| form.pre_connect_command.trim().to_string()),
     };
+    form.confirm_login_credential_endpoints();
     form.pending = true;
     form.error = None;
     Some((None, Some(request), auth_override))
@@ -1501,6 +1806,7 @@ pub fn prepare_standalone_sftp_form(
         }
     };
     let auth_override = (action == NewConnectionSubmitAction::SaveAndConnect
+        && form.shared_credential_id.is_none()
         && form.auth_tab == SshAuthTab::Password
         && !form.save_password)
         .then(|| {
@@ -1534,6 +1840,10 @@ pub fn prepare_standalone_sftp_form(
         };
     let secondary_auth_override = (action == NewConnectionSubmitAction::SaveAndConnect
         && form.standalone_sftp_transfer_mode == StandaloneSftpTransferMode::RemoteRemote
+        && form
+            .standalone_sftp_secondary
+            .shared_credential_id
+            .is_none()
         && form.standalone_sftp_secondary.auth_tab == SshAuthTab::Password
         && !form.standalone_sftp_secondary.save_password)
         .then(|| {
@@ -1573,6 +1883,14 @@ pub fn prepare_standalone_sftp_form(
         pre_connect_command: (!form.pre_connect_command.trim().is_empty())
             .then(|| form.pre_connect_command.trim().to_string()),
     };
+    form.confirm_login_credential_endpoints();
+    if request.secondary_endpoint.is_some() {
+        form.standalone_sftp_secondary
+            .login_credential_awaits_endpoint = false;
+        for hop in &mut form.standalone_sftp_secondary.proxy_hops {
+            hop.login_credential_awaits_endpoint = false;
+        }
+    }
     form.pending = true;
     form.error = None;
     Some((request, auth_override, secondary_auth_override))
@@ -1636,7 +1954,11 @@ pub fn prepare_remote_desktop_form(
         form.error = Some(i18n.t("modals.new_connection.remote_desktop_password_required"));
         return None;
     }
-    let proxy_policy = if protocol == RemoteDesktopProtocol::Rdp {
+    let supports_proxy = matches!(
+        protocol,
+        RemoteDesktopProtocol::Rdp | RemoteDesktopProtocol::Vnc
+    );
+    let proxy_policy = if supports_proxy {
         match rdp_proxy_policy_from_form(form) {
             Ok(policy) => policy,
             Err(key) => {
@@ -1647,26 +1969,25 @@ pub fn prepare_remote_desktop_form(
     } else {
         SavedUpstreamProxyPolicy::Direct
     };
-    let socks_proxy =
-        if protocol == RemoteDesktopProtocol::Rdp && action != NewConnectionSubmitAction::Save {
-            match oxideterm_session_adapter::rdp_socks_proxy_from_saved_policy(
-                store,
-                settings,
-                &proxy_policy,
-                form.remote_desktop_ssh_gateway_connection_id.is_some(),
-            ) {
-                Ok(proxy) => proxy,
-                Err(error) => {
-                    form.error = Some(format!(
-                        "{}: {error}",
-                        i18n.t("modals.new_connection.remote_desktop_proxy_failed")
-                    ));
-                    return None;
-                }
+    let socks_proxy = if supports_proxy && action != NewConnectionSubmitAction::Save {
+        match oxideterm_session_adapter::rdp_socks_proxy_from_saved_policy(
+            store,
+            settings,
+            &proxy_policy,
+            form.remote_desktop_ssh_gateway_connection_id.is_some(),
+        ) {
+            Ok(proxy) => proxy,
+            Err(error) => {
+                form.error = Some(format!(
+                    "{}: {error}",
+                    i18n.t("modals.new_connection.remote_desktop_proxy_failed")
+                ));
+                return None;
             }
-        } else {
-            None
-        };
+        }
+    } else {
+        None
+    };
     let label = remote_desktop_profile_label(&form.name, protocol, &host, port);
     let username = Some(form.username.trim().to_string()).filter(|username| !username.is_empty());
     let password = if form.empty_password {
@@ -1691,8 +2012,34 @@ pub fn prepare_remote_desktop_form(
             || existing_profile.as_ref().is_some_and(|p| p.empty_password));
 
     let source_profile = existing_profile.as_ref().or(reconnect_profile);
-    let domain = source_profile.and_then(|profile| profile.domain.clone());
-    let read_only = source_profile.is_some_and(|profile| profile.read_only);
+    let domain = if protocol == RemoteDesktopProtocol::Rdp {
+        Some(form.rdp_domain.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    } else {
+        source_profile.and_then(|profile| profile.domain.clone())
+    };
+    let read_only = if protocol == RemoteDesktopProtocol::Spice {
+        form.remote_desktop_read_only
+    } else {
+        source_profile.is_some_and(|profile| profile.read_only)
+    };
+    let mut session_options = form.remote_desktop_session_options.clone();
+    if protocol == RemoteDesktopProtocol::Spice {
+        let tls_text = form.spice_tls_port_text.trim();
+        session_options.spice.tls_port = if tls_text.is_empty() {
+            None
+        } else {
+            match tls_text.parse::<u16>().ok().filter(|port| *port > 0) {
+                Some(port) => Some(port),
+                None => {
+                    form.error = Some(i18n.t("modals.new_connection.remote_desktop_invalid_port"));
+                    form.focused_field = crate::NewConnectionField::SpiceTlsPort;
+                    return None;
+                }
+            }
+        };
+    }
     let save_request = should_save.then(|| SaveRemoteDesktopProfileRequest {
         id: editing_profile_id,
         name: label.clone(),
@@ -1712,7 +2059,7 @@ pub fn prepare_remote_desktop_form(
         credential: credential_to_save,
         clear_credential,
         read_only,
-        session_options: form.remote_desktop_session_options,
+        session_options: session_options.clone(),
         pre_connect_command: (!form.pre_connect_command.trim().is_empty())
             .then(|| form.pre_connect_command.trim().to_string()),
     });
@@ -1724,6 +2071,19 @@ pub fn prepare_remote_desktop_form(
         protocol,
         endpoint: RemoteDesktopEndpoint::new(host, port),
         transport_endpoint: None,
+        shared_folder: if matches!(
+            protocol,
+            RemoteDesktopProtocol::Rdp | RemoteDesktopProtocol::Spice
+        ) {
+            form.rdp_shared_folder.clone()
+        } else {
+            None
+        },
+        shared_folder_writable: matches!(
+            protocol,
+            RemoteDesktopProtocol::Rdp | RemoteDesktopProtocol::Spice
+        ) && form.rdp_shared_folder.is_some()
+            && form.rdp_shared_folder_writable,
         socks_proxy,
         username,
         domain,
@@ -1731,7 +2091,7 @@ pub fn prepare_remote_desktop_form(
         read_only,
         // A reconnect reuses the profile, so keep the user's per-session
         // redirection choices on the profile instead of rebuilding defaults.
-        session_options: form.remote_desktop_session_options,
+        session_options,
     };
     form.pending = true;
     form.error = None;
@@ -2052,7 +2412,7 @@ impl crate::entity::ConnectionFlowEntity {
         let secondary = profile.secondary_endpoint.as_ref().zip(secondary_secrets).and_then(|(endpoint, secrets)| {
             oxideterm_session_adapter::ssh_config_from_standalone_sftp_endpoint_with_runtime_secrets(
                 store, settings, &profile.name, endpoint, secrets, secondary_auth_override,
-            )
+            ).map(|config| config.bind_standalone_sftp_login_route(profile, true))
         });
         if profile.transfer_mode == StandaloneSftpTransferMode::RemoteRemote && secondary.is_none()
         {
@@ -2106,8 +2466,11 @@ pub fn prepare_saved_desktop_open(
             i18n.t("sessionManager.remote_desktop_profiles.open_failed")
         )
     })?;
-    let socks_proxy = if saved.protocol == RemoteDesktopProtocol::Rdp {
-        if password.is_none() {
+    let socks_proxy = if matches!(
+        saved.protocol,
+        RemoteDesktopProtocol::Rdp | RemoteDesktopProtocol::Vnc
+    ) {
+        if saved.protocol == RemoteDesktopProtocol::Rdp && password.is_none() {
             // Imported and synced profiles may lack device-local credentials.
             let mut form =
                 crate::form_state::form_from_remote_desktop_profile(&saved, String::new());
@@ -2137,6 +2500,8 @@ pub fn prepare_saved_desktop_open(
         protocol: saved.protocol,
         endpoint: RemoteDesktopEndpoint::new(saved.host, saved.port),
         transport_endpoint: None,
+        shared_folder: None,
+        shared_folder_writable: false,
         socks_proxy,
         username: saved.username,
         domain: saved.domain,

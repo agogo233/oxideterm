@@ -34,7 +34,15 @@ include!("store/privilege_sync.rs");
 include!("store/tests.rs");
 
 mod credential_sync;
+mod saved_identity;
+mod ssh_login;
+pub use ssh_login::SshLoginCredential;
+mod login_route;
+pub use login_route::{LoginProfileKind, SshLoginEndpoint};
+mod vault_targets;
+pub use saved_identity::SavedSshIdentity;
 mod totp;
+mod write_coordination;
 pub use credential_sync::{
     CLEARED_PROFILE_CREDENTIAL_KIND, CredentialOwner, CredentialSlot, CredentialSyncSelection,
     CredentialTarget, PROFILE_CREDENTIAL_KIND, PreparedProfileCredentials,

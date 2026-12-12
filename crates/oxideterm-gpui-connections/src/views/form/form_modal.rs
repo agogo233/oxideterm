@@ -3,6 +3,7 @@ use super::*;
 /// Contains only values needed to build one modal frame after releasing the Entity borrow.
 struct ConnectionFormModalSnapshot {
     transport: NewConnectionTransport,
+    discovery: bool,
     name: String,
     host: String,
     port: String,
@@ -15,6 +16,9 @@ struct ConnectionFormModalSnapshot {
     password_present: bool,
     remote_desktop_profile_id: Option<String>,
     mosh_profile_id: Option<String>,
+    et_edit_mode: bool,
+    et_jumphost_enabled: bool,
+    et_options_customized: bool,
     standalone_sftp_profile_id: Option<String>,
     serial_profile_id: Option<String>,
     local_profile_id: Option<String>,
@@ -29,6 +33,7 @@ struct ConnectionFormModalSnapshot {
     empty_password: bool,
     group: String,
     notes: String,
+    default_project_directory: String,
     post_connect_command: String,
     pre_connect_command: String,
     proxy_command_enabled: bool,
@@ -52,12 +57,14 @@ struct ConnectionFormModalSnapshot {
     keep_alive_count_max_text: String,
     active_drawer: Option<crate::form_state::ConnectionFormDrawer>,
     totp_picker_expanded: bool,
+    shared_credential: bool,
     totp_credential_id: Option<String>,
     proxy_hops_len: usize,
     upstream_proxy_policy: NewConnectionUpstreamProxyPolicy,
     x11_enabled: bool,
     single_channel_mode: bool,
     dedicated_new_terminal_connection: bool,
+    ssh_tools: crate::form_model::ConnectionSshTools,
     open_sftp_on_connect: bool,
     appearance_customized: bool,
     ssh_algorithms_custom_count: usize,
@@ -65,12 +72,20 @@ struct ConnectionFormModalSnapshot {
     // True when the selected BLE service offers both notify and write, i.e. it
     // can back a read/write terminal channel.
     ble_can_open: bool,
+    // True when a container is picked; without one the form can only save
+    // metadata for a profile that already exists.
+    container_can_open: bool,
+    container_profile_saved: bool,
 }
 
 impl ConnectionFormModalSnapshot {
     fn from_form(form: &NewConnectionForm) -> Self {
         Self {
             transport: form.transport,
+            #[cfg(not(target_family = "wasm"))]
+            discovery: form.discovery_origin.is_some(),
+            #[cfg(target_family = "wasm")]
+            discovery: false,
             name: form.name.clone(),
             host: form.host.clone(),
             port: form.port.clone(),
@@ -83,11 +98,29 @@ impl ConnectionFormModalSnapshot {
             password_present: !form.password.is_empty(),
             remote_desktop_profile_id: form.remote_desktop_profile_id.clone(),
             mosh_profile_id: form.mosh_profile_id.clone(),
+            et_edit_mode: form.et_profile_id.is_some(),
+            et_jumphost_enabled: form.et_jumphost_enabled,
+            et_options_customized: form.et_port != crate::form_model::ET_DEFAULT_PORT_TEXT
+                || form.et_server_executable != crate::form_model::ET_DEFAULT_SERVER_EXECUTABLE
+                || !form.et_host_override.is_empty()
+                || !form.et_server_fifo.is_empty()
+                || form.et_ip_family != crate::form_model::EtIpFamily::Auto
+                || !form.et_disconnect_timeout_secs.is_empty()
+                || !form.et_tunnels.is_empty()
+                || !form.et_reverse_tunnels.is_empty()
+                || !form.default_project_directory.trim().is_empty()
+                || !form.pre_connect_command.is_empty()
+                || !form.post_connect_command.is_empty()
+                || !form.identity_agent.is_empty()
+                || form.gssapi_enabled
+                || form.legacy_ssh_compatibility,
             standalone_sftp_profile_id: form.standalone_sftp_profile_id.clone(),
             serial_profile_id: form.serial_profile_id.clone(),
             local_profile_id: form.local_profile_id.clone(),
             telnet_profile_id: form.telnet_profile_id.clone(),
             ble_profile_id: form.ble.profile_id.clone(),
+            container_can_open: form.container.selected_container_index.is_some(),
+            container_profile_saved: form.container.profile_id.is_some(),
             saved_password_keychain_id: form.saved_password_keychain_id.clone(),
             password_loaded: form.password_loaded,
             key_path: form.key_path.clone(),
@@ -97,6 +130,7 @@ impl ConnectionFormModalSnapshot {
             empty_password: form.empty_password,
             group: form.group.clone(),
             notes: form.notes.clone(),
+            default_project_directory: form.default_project_directory.clone(),
             post_connect_command: form.post_connect_command.clone(),
             pre_connect_command: form.pre_connect_command.clone(),
             proxy_command_enabled: form.proxy_command_enabled,
@@ -121,13 +155,17 @@ impl ConnectionFormModalSnapshot {
             keep_alive_count_max_text: form.keep_alive_count_max_text.clone(),
             active_drawer: form.active_drawer,
             totp_picker_expanded: form.totp_picker_expanded,
+            shared_credential: form.shared_credential_id.is_some(),
             totp_credential_id: form.totp_credential_id.clone(),
             proxy_hops_len: form.proxy_hops.len(),
             upstream_proxy_policy: form.upstream_proxy_policy,
             x11_enabled: form.x11_forwarding.enabled,
             single_channel_mode: form.ssh_channel_strategy.requires_dedicated_consumers(),
             dedicated_new_terminal_connection: form.dedicated_new_terminal_connection,
-            open_sftp_on_connect: form.open_sftp_on_connect,
+            ssh_tools: form.ssh_tools,
+            open_sftp_on_connect: form.ssh_tools.sftp
+                && form.sftp_on_connect_policy
+                    == crate::form_model::ConnectionSftpOnConnectPolicy::Enabled,
             appearance_customized: !form.icon.trim().is_empty()
                 || !form.color.trim().is_empty()
                 || !form.icon_background_color.trim().is_empty(),
@@ -142,10 +180,23 @@ impl ConnectionFormModalSnapshot {
             .filter(|customized| *customized)
             .count(),
             terminal_customized: form.terminal != Default::default()
+                || !form.default_project_directory.trim().is_empty()
                 || !form.pre_connect_command.trim().is_empty()
                 || !form.post_connect_command.trim().is_empty(),
             #[cfg(target_family = "wasm")]
-            ble_can_open: false,
+            ble_can_open: form.ble.web_device_id.is_some()
+                && form.ble.selected_service_uuid.is_some_and(|uuid| {
+                    if form.ble.web_services.is_empty() {
+                        // The chooser verifies the saved device identity on the next open.
+                        return form.ble.profile_id.is_some();
+                    }
+                    form.ble.web_services.iter().any(|service| {
+                        service.uuid == uuid
+                            && (service.has_notify
+                                || service.has_write
+                                || service.has_write_without_response)
+                    })
+                }),
             #[cfg(not(target_family = "wasm"))]
             ble_can_open: form
                 .ble
@@ -204,6 +255,16 @@ impl ConnectionFormView {
                 .saved_connection_prompt_action,
         );
         let prompt_mode = mode == NewConnectionFormMode::SavedConnectionPrompt;
+        let shared_prompt = prompt_mode
+            && self
+                .connection_form_state(cx)
+                .editing_saved_connection_id
+                .as_ref()
+                .is_some_and(|id| {
+                    self.environment.connections.iter().any(|connection| {
+                        &connection.id == id && connection.shared_credential_id.is_some()
+                    })
+                });
         let duplicate_mode = mode == NewConnectionFormMode::DuplicateTemplate;
         let edit_properties_mode = mode.submits_saved_connection_properties();
         let reauthentication_mode = self
@@ -212,7 +273,7 @@ impl ConnectionFormView {
             .as_ref()
             .is_some_and(|form| form.standalone_connection_id.is_some());
         let remote_desktop_edit_mode = form.remote_desktop_profile_id.is_some();
-        let mosh_edit_mode = form.mosh_profile_id.is_some();
+        let bootstrap_edit_mode = form.mosh_profile_id.is_some() || form.et_edit_mode;
         let serial_edit_mode = form.serial_profile_id.is_some();
         let telnet_edit_mode = form.telnet_profile_id.is_some();
         let standalone_sftp_edit_mode = form.standalone_sftp_profile_id.is_some();
@@ -225,7 +286,7 @@ impl ConnectionFormView {
         // runtime owner. BLE joins this list so its editor hides the
         // transport selector like every other saved profile type.
         let saved_profile_edit_mode = remote_desktop_edit_mode
-            || mosh_edit_mode
+            || bootstrap_edit_mode
             || form.local_profile_id.is_some()
             || serial_edit_mode
             || telnet_edit_mode
@@ -253,6 +314,11 @@ impl ConnectionFormView {
             && !edit_properties_mode
             && !drill_down_mode
             && form.transport == NewConnectionTransport::Ble;
+        let container_mode = !prompt_mode
+            && !duplicate_mode
+            && !edit_properties_mode
+            && !drill_down_mode
+            && form.transport == NewConnectionTransport::Container;
         let telnet_mode = !prompt_mode
             && !duplicate_mode
             && !edit_properties_mode
@@ -263,6 +329,12 @@ impl ConnectionFormView {
             && !edit_properties_mode
             && !drill_down_mode
             && form.transport == NewConnectionTransport::Mosh;
+        let et_mode = !prompt_mode
+            && !duplicate_mode
+            && !edit_properties_mode
+            && !drill_down_mode
+            && form.transport == NewConnectionTransport::Et;
+        let bootstrap_mode = mosh_mode || et_mode;
         let standalone_sftp_mode = !prompt_mode
             && !duplicate_mode
             && !edit_properties_mode
@@ -277,15 +349,7 @@ impl ConnectionFormView {
         }
         let remote_desktop_protocol =
             if !prompt_mode && !duplicate_mode && !edit_properties_mode && !drill_down_mode {
-                match form.transport {
-                    NewConnectionTransport::Rdp => {
-                        Some(oxideterm_remote_desktop::RemoteDesktopProtocol::Rdp)
-                    }
-                    NewConnectionTransport::Vnc => {
-                        Some(oxideterm_remote_desktop::RemoteDesktopProtocol::Vnc)
-                    }
-                    _ => None,
-                }
+                crate::form_state::remote_desktop_protocol_for_transport(form.transport)
             } else {
                 None
             };
@@ -294,7 +358,7 @@ impl ConnectionFormView {
             && !edit_properties_mode
             && !drill_down_mode
             && form.transport == NewConnectionTransport::WslGraphics;
-        let local_transport_mode = serial_mode || telnet_mode || ble_mode;
+        let local_transport_mode = serial_mode || telnet_mode || ble_mode || container_mode;
         let ftp_mode = form.transport == NewConnectionTransport::Ftp;
         let remote_desktop_mode = remote_desktop_protocol.is_some();
         let ssh_submission_mode = !local_terminal_mode
@@ -302,20 +366,22 @@ impl ConnectionFormView {
             && !local_transport_mode
             && !remote_desktop_mode
             && !wsl_graphics_mode
-            && !mosh_mode
+            && !bootstrap_mode
             && !standalone_sftp_mode;
-        let shows_transport_selector = !prompt_mode
+        let shows_transport_selector = !form.discovery
+            && !prompt_mode
             && !duplicate_mode
             && !edit_properties_mode
             && !saved_profile_edit_mode
             && !drill_down_mode;
+        let demo_ssh = ssh_submission_mode && self.environment.browser.is_some();
         let shows_icon_field = connection_icon_field_visible(mode, drill_down_mode, form.transport);
         let title = if local_terminal_mode {
             self.i18n
                 .t("modals.new_connection.transport_local_terminal")
         } else if drill_down_mode {
             self.i18n.t("ssh.drill_down.title")
-        } else if prompt_mode {
+        } else if prompt_mode || form.discovery {
             self.i18n
                 .t("sessionManager.connect_prompt.title")
                 .replace("{{name}}", &form.name)
@@ -328,6 +394,10 @@ impl ConnectionFormView {
             self.i18n.t("modals.new_connection.transport_ftp")
         } else if ble_mode {
             self.i18n.t("ssh.form.title")
+        } else if container_mode {
+            self.i18n.t("modals.new_connection.transport_container")
+        } else if et_mode {
+            self.i18n.t("et.form.title")
         } else if mosh_mode {
             self.i18n.t("mosh.form.title")
         } else if standalone_sftp_mode {
@@ -351,7 +421,7 @@ impl ConnectionFormView {
                 .replace("{{host}}", &parent_host)
                 .replace("<host>", "")
                 .replace("</host>", "")
-        } else if prompt_mode {
+        } else if prompt_mode || form.discovery {
             format!("{}@{}:{}", form.username, form.host, form.port)
         } else if duplicate_mode {
             self.i18n
@@ -362,6 +432,8 @@ impl ConnectionFormView {
             self.i18n.t("modals.new_connection.telnet_description")
         } else if ftp_mode {
             self.i18n.t("modals.new_connection.ftp_description")
+        } else if et_mode {
+            self.i18n.t("et.form.description")
         } else if mosh_mode {
             self.i18n.t("mosh.form.description")
         } else if standalone_sftp_mode {
@@ -370,6 +442,8 @@ impl ConnectionFormView {
             self.i18n.t("modals.new_connection.ble_description")
         } else if serial_mode {
             self.i18n.t("modals.new_connection.serial_description")
+        } else if container_mode {
+            self.i18n.t("modals.new_connection.container_description")
         } else if remote_desktop_protocol
             == Some(oxideterm_remote_desktop::RemoteDesktopProtocol::Rdp)
         {
@@ -378,6 +452,10 @@ impl ConnectionFormView {
             == Some(oxideterm_remote_desktop::RemoteDesktopProtocol::Vnc)
         {
             self.i18n.t("modals.new_connection.vnc_description")
+        } else if remote_desktop_protocol
+            == Some(oxideterm_remote_desktop::RemoteDesktopProtocol::Spice)
+        {
+            self.i18n.t("modals.new_connection.spice_description")
         } else if wsl_graphics_mode {
             self.i18n
                 .t("modals.new_connection.wsl_graphics_description")
@@ -410,6 +488,10 @@ impl ConnectionFormView {
                     .is_ok_and(|baud| baud > 0)
         } else if telnet_mode {
             !form.host.trim().is_empty() && form.port.trim().parse::<u16>().is_ok()
+        } else if et_mode {
+            !form.host.trim().is_empty()
+                && !form.username.trim().is_empty()
+                && form.port.trim().parse::<u16>().is_ok_and(|port| port > 0)
         } else if mosh_mode {
             !form.host.trim().is_empty()
                 && !form.username.trim().is_empty()
@@ -432,10 +514,9 @@ impl ConnectionFormView {
         } else if wsl_graphics_mode {
             true
         } else if ble_mode {
-            // The primary action is enabled only once a service with both
-            // notify and write characteristics is selected in the details
-            // table; that pairing is the minimum for a read/write channel.
             form.ble_can_open
+        } else if container_mode {
+            form.container_can_open
         } else {
             !form.host.trim().is_empty()
                 && !form.username.trim().is_empty()
@@ -445,9 +526,12 @@ impl ConnectionFormView {
         };
         let primary_disabled = form.pending || !has_required_fields;
         // Editing a saved BLE profile can persist metadata changes without a
-        // live scan because the stored device identity is reused on save.
-        let save_disabled =
-            form.pending || !(has_required_fields || (ble_mode && form.ble_profile_id.is_some()));
+        // live scan because the stored device identity is reused on save; a
+        // container profile keeps its stored address the same way.
+        let save_disabled = form.pending
+            || !(has_required_fields
+                || (ble_mode && form.ble_profile_id.is_some())
+                || (container_mode && form.container_profile_saved));
         let form_visible = self.connection_form_state(cx).presence.phase()
             == oxideterm_gpui_ui::motion::ExitPhase::Visible;
         let viewport_margin = composer::studio_viewport_margin(window);
@@ -495,7 +579,7 @@ impl ConnectionFormView {
         let uses_ssh_summary_navigation = ssh_submission_mode
             && !prompt_mode
             && !drill_down_mode
-            && !mosh_mode
+            && !bootstrap_mode
             && !standalone_sftp_mode
             && !serial_mode
             && !ble_mode
@@ -509,10 +593,11 @@ impl ConnectionFormView {
             && !wsl_graphics_mode
             && !standalone_sftp_mode
             && (uses_ssh_summary_navigation
-                || mosh_mode
+                || bootstrap_mode
                 || remote_desktop_mode
                 || serial_mode
                 || ble_mode
+                || container_mode
                 || telnet_mode
                 || ftp_mode
                 || local_terminal_mode);
@@ -551,6 +636,9 @@ impl ConnectionFormView {
                     } else {
                         (None, root_label, self.i18n.t("ssh.form.ssh_algorithms"))
                     }
+                }
+                ConnectionFormDrawer::EtOptions => {
+                    (None, root_label, self.i18n.t("et.form.advanced"))
                 }
                 ConnectionFormDrawer::MoshOptions => {
                     (None, root_label, self.i18n.t("mosh.form.advanced"))
@@ -757,6 +845,9 @@ impl ConnectionFormView {
                                         } else {
                                             self.tokens.metrics.modal_section_gap
                                         }))
+                                        .when(et_mode && show_general_page, |content| {
+                                            content.child(self.render_et_plugin_status(cx))
+                                        })
                                         .when(mosh_mode && show_general_page, |content| {
                                             content.child(self.render_mosh_plugin_status(cx))
                                         })
@@ -789,6 +880,14 @@ impl ConnectionFormView {
                                                 ))
                                             }
                                         })
+                                        .when(container_mode, |content| {
+                                            content.child(self.render_container_form_branch(
+                                                form.active_drawer,
+                                                studio_layout,
+                                                window,
+                                                cx,
+                                            ))
+                                        })
                                         .when(telnet_mode, |content| {
                                             content.child(self.render_telnet_form_branch(
                                                 form.active_drawer,
@@ -817,6 +916,7 @@ impl ConnectionFormView {
                                         .when(
                                             !serial_mode
                                                 && !ble_mode
+                                                && !container_mode
                                                 && !local_terminal_mode
                                                 && !telnet_mode
                                                 && !ftp_mode
@@ -844,13 +944,13 @@ impl ConnectionFormView {
                                     )
                                 })
                                 .when(
-                                    (ssh_submission_mode || mosh_mode || standalone_sftp_mode)
+                                    (ssh_submission_mode || bootstrap_mode || standalone_sftp_mode)
                                         && !prompt_mode
                                         && !drill_down_mode
                                         && show_general_page,
                                     |content| {
                                         let group_label = if edit_properties_mode
-                                            || mosh_edit_mode
+                                            || bootstrap_edit_mode
                                             || standalone_sftp_edit_mode
                                         {
                                             self.i18n.t("sessionManager.edit_properties.group")
@@ -944,7 +1044,13 @@ impl ConnectionFormView {
                                         ))
                                     },
                                 )
-                                .when(show_general_page, |content| content.child({
+                                .when(demo_ssh && show_general_page, |content| content.child(
+                                    self.render_connection_hint(self.i18n.t("ssh.form.demo_connection_hint"))
+                                ))
+                                .when(show_general_page && !demo_ssh, |content| content.child({
+                                    let offer_login_credential = (form.discovery && form.shared_credential)
+                                        || (self.offers_login_credentials(cx) && (form.shared_credential || !self.environment.login_credentials.is_empty()));
+                                    let local_auth_tab = (!form.shared_credential).then_some(form.auth_tab);
                                     let selector = self.render_auth_selector(
                                         form.auth_tab,
                                         if prompt_mode {
@@ -952,7 +1058,7 @@ impl ConnectionFormView {
                                         } else if drill_down_mode {
                                             AuthSelectorContext::DrillDown
                                         } else if mode == NewConnectionFormMode::EditProperties
-                                            || mosh_edit_mode
+                                            || bootstrap_edit_mode
                                             || standalone_sftp_edit_mode
                                         {
                                             AuthSelectorContext::EditProperties
@@ -1026,12 +1132,13 @@ impl ConnectionFormView {
                                         } else {
                                             14.0
                                         }))
+                                        .when(offer_login_credential, |view| view.child(self.render_connection_credential_select(NewConnectionSelect::LoginCredential, cx)))
                                         .child(if studio_layout.content_width < 420.0 {
                                             div()
                                                 .flex()
                                                 .flex_col()
                                                 .gap(px(8.0))
-                                                .child(div().w_full().min_w_0().child(selector))
+                                                .when(!form.shared_credential, |view| view.child(div().w_full().min_w_0().child(selector)))
                                                 .when_some(totp_toggle_chip, |col, chip| {
                                                     col.child(
                                                         div()
@@ -1046,15 +1153,15 @@ impl ConnectionFormView {
                                                 .flex()
                                                 .items_end()
                                                 .gap(px(10.0))
-                                                .child(div().flex_1().min_w_0().child(selector))
+                                                .when(!form.shared_credential, |view| view.child(div().flex_1().min_w_0().child(selector)))
                                                 .when_some(totp_toggle_chip, |row, chip| {
                                                     row.child(chip)
                                                 })
                                         })
                                         .when(show_totp_select, |content| {
-                                            content.child(self.render_connection_totp_select(false, cx))
+                                            content.child(self.render_connection_credential_select(NewConnectionSelect::Totp, cx))
                                         })
-                                .when(form.auth_tab == SshAuthTab::Password, |content| {
+                                .when(local_auth_tab == Some(SshAuthTab::Password), |content| {
                                     if edit_properties_mode
                                         && form.saved_password_keychain_id.is_some()
                                     {
@@ -1098,7 +1205,7 @@ impl ConnectionFormView {
                                             NewConnectionField::Password,
                                             cx,
                                         ))
-                                    } else if mosh_edit_mode || standalone_sftp_edit_mode {
+                                    } else if bootstrap_edit_mode || standalone_sftp_edit_mode {
                                         content
                                             .child(self.render_connection_secret_field(
                                                 self.i18n.t("ssh.form.password"),
@@ -1125,10 +1232,10 @@ impl ConnectionFormView {
                                         ))
                                     }
                                 })
-                                .when(form.auth_tab == SshAuthTab::Password && !prompt_mode, |content| {
+                                .when(local_auth_tab == Some(SshAuthTab::Password) && !prompt_mode, |content| {
                                     let shows_save_checkbox = !edit_properties_mode
                                         && !drill_down_mode
-                                        && !mosh_edit_mode
+                                        && !bootstrap_edit_mode
                                         && !standalone_sftp_edit_mode;
                                     let empty_password_switch = self.render_connection_switch_row(
                                         "ssh-empty-password",
@@ -1189,7 +1296,7 @@ impl ConnectionFormView {
                                             .child(empty_password_switch)
                                     })
                                 })
-                                .when(prompt_mode, |content| {
+                                .when(prompt_mode && !shared_prompt, |content| {
                                     content.child(self.render_connection_switch_row(
                                         "ssh-save-credentials",
                                         self.i18n.t("ssh.form.save_credentials_after_login"),
@@ -1200,10 +1307,10 @@ impl ConnectionFormView {
                                     ))
                                 })
                                 .when(
-                                    form.auth_tab == SshAuthTab::DefaultKey
+                                    local_auth_tab == Some(SshAuthTab::DefaultKey)
                                         && !prompt_mode
                                         && !edit_properties_mode
-                                        && !mosh_edit_mode
+                                        && !bootstrap_edit_mode
                                         && !standalone_sftp_edit_mode,
                                     |content| {
                                         content
@@ -1219,17 +1326,17 @@ impl ConnectionFormView {
                                     },
                                 )
                                 .when(
-                                    form.auth_tab == SshAuthTab::SshKey
+                                    local_auth_tab == Some(SshAuthTab::SshKey)
                                         || ((prompt_mode
                                             || edit_properties_mode
-                                            || mosh_edit_mode
+                                            || bootstrap_edit_mode
                                             || standalone_sftp_edit_mode)
-                                            && form.auth_tab == SshAuthTab::DefaultKey),
+                                            && local_auth_tab == Some(SshAuthTab::DefaultKey)),
                                     |content| {
                                         let key_label = if drill_down_mode {
                                             self.i18n.t("ssh.drill_down.key_path")
                                         } else if edit_properties_mode
-                                            || mosh_edit_mode
+                                            || bootstrap_edit_mode
                                             || standalone_sftp_edit_mode
                                         {
                                             self.i18n.t("sessionManager.edit_properties.key_path")
@@ -1273,7 +1380,7 @@ impl ConnectionFormView {
                                             ))
                                             .when(
                                                 edit_properties_mode
-                                                    || mosh_edit_mode
+                                                    || bootstrap_edit_mode
                                                     || standalone_sftp_edit_mode,
                                                 |content| {
                                                     content.child(self.render_connection_hint(
@@ -1285,7 +1392,7 @@ impl ConnectionFormView {
                                             )
                                     },
                                 )
-                                .when(form.auth_tab == SshAuthTab::ManagedKey, |content| {
+                                .when(local_auth_tab == Some(SshAuthTab::ManagedKey), |content| {
                                     content
                                         .child(self.render_managed_key_select(
                                             self.i18n.t("ssh.form.managed_key"),
@@ -1303,7 +1410,7 @@ impl ConnectionFormView {
                                             self.i18n.t("ssh.form.managed_key_hint"),
                                         ))
                                 })
-                                .when(form.auth_tab == SshAuthTab::Certificate, |content| {
+                                .when(local_auth_tab == Some(SshAuthTab::Certificate), |content| {
                                     let content = if prompt_mode {
                                         content
                                     } else {
@@ -1356,7 +1463,7 @@ impl ConnectionFormView {
                                         ))
                                         .when(
                                             edit_properties_mode
-                                                || mosh_edit_mode
+                                                || bootstrap_edit_mode
                                                 || standalone_sftp_edit_mode,
                                             |content| {
                                                 content.child(self.render_connection_hint(
@@ -1367,7 +1474,7 @@ impl ConnectionFormView {
                                             },
                                         )
                                 })
-                                .when(form.auth_tab == SshAuthTab::Agent, |content| {
+                                .when(local_auth_tab == Some(SshAuthTab::Agent), |content| {
                                     let content = content
                                         .child(self.render_connection_hint(if drill_down_mode {
                                             self.i18n.t("ssh.drill_down.agent_desc")
@@ -1376,6 +1483,7 @@ impl ConnectionFormView {
                                         }))
                                         .when(!prompt_mode, |content| {
                                             content
+                                                .when(!et_mode, |content| content
                                                 .child(self.render_connection_field(
                                                     self.i18n.t("ssh.form.agent_endpoint"),
                                                     &form.identity_agent,
@@ -1387,7 +1495,7 @@ impl ConnectionFormView {
                                                 ))
                                                 .child(self.render_connection_hint(
                                                     self.i18n.t("ssh.form.agent_endpoint_hint"),
-                                                ))
+                                                )))
                                                 .when(!drill_down_mode, |content| {
                                                     content.child(self.render_agent_status(
                                                         form.agent_available,
@@ -1407,21 +1515,11 @@ impl ConnectionFormView {
                                     }
                                 })
                                 .when(
-                                    form.auth_tab == SshAuthTab::TwoFactor
+                                    local_auth_tab == Some(SshAuthTab::TwoFactor)
                                         && !prompt_mode
                                         && !edit_properties_mode,
                                     |content| {
-                                        content
-                                            .child(self.render_connection_hint(
-                                                self.i18n.t("ssh.form.two_factor_desc"),
-                                            ))
-                                            .child(self.render_connection_hint(
-                                                self.i18n.t("ssh.form.two_factor_hint"),
-                                            ))
-                                            .child(self.render_connection_hint_with_color(
-                                                self.i18n.t("ssh.form.two_factor_warning"),
-                                                self.tokens.ui.warning,
-                                            ))
+                                        content.children(ssh_two_factor_hints(&self.tokens, &self.i18n))
                                     },
                                 )
                                 .when(
@@ -1530,6 +1628,16 @@ impl ConnectionFormView {
                                     if form.open_sftp_on_connect {
                                         security_parts.push("SFTP".to_string());
                                     }
+                                    if form.ssh_tools.disabled_count() > 0 {
+                                        security_parts.push(
+                                            self.i18n
+                                                .t("ssh.form.ssh_tools_disabled_count")
+                                                .replace(
+                                                    "{{count}}",
+                                                    &form.ssh_tools.disabled_count().to_string(),
+                                                ),
+                                        );
+                                    }
                                     if form.legacy_ssh_compatibility {
                                         security_parts
                                             .push(self.i18n.t("ssh.form.ssh_algorithms_legacy"));
@@ -1580,7 +1688,7 @@ impl ConnectionFormView {
                                             .flex()
                                             .flex_col()
                                             .gap(px(2.0))
-                                            .child(self.form_hairline())
+                                            .when(!demo_ssh, |row| row.child(self.form_hairline())
                                             .child(self.render_connection_disclosure_row(
                                                 "ssh-summary-Route",
                                                 LucideIcon::Network,
@@ -1589,7 +1697,7 @@ impl ConnectionFormView {
                                                 route_highlighted,
                                                 ConnectionFormDrawer::Route,
                                                 cx,
-                                            ))
+                                            )))
                                             .child(self.form_hairline())
                                             .child(self.render_connection_disclosure_row(
                                                 "ssh-summary-SshSecurity",
@@ -1600,7 +1708,7 @@ impl ConnectionFormView {
                                                 ConnectionFormDrawer::SshSecurity,
                                                 cx,
                                             ))
-                                            .child(self.form_hairline())
+                                            .when(!demo_ssh, |row| row.child(self.form_hairline())
                                             .child(self.render_connection_disclosure_row(
                                                 "ssh-summary-Terminal",
                                                 LucideIcon::Terminal,
@@ -1609,7 +1717,7 @@ impl ConnectionFormView {
                                                 form.terminal_customized,
                                                 ConnectionFormDrawer::Terminal,
                                                 cx,
-                                            ))
+                                            )))
                                             .child(self.form_hairline())
                                             .child(self.render_connection_disclosure_row(
                                                 "ssh-summary-Notes",
@@ -1622,10 +1730,12 @@ impl ConnectionFormView {
                                             )),
                                     )
                                 })
-                                .when(mosh_mode && show_general_page, |content| {
+                                .when(bootstrap_mode && show_general_page, |content| {
                                     use crate::form_state::ConnectionFormDrawer;
-                                    let route_highlighted = form.proxy_hops_len > 0;
-                                    let route_summary = if form.proxy_hops_len > 0 {
+                                    let route_highlighted = form.proxy_hops_len > 0 || (et_mode && form.et_jumphost_enabled);
+                                    let route_summary = if et_mode && form.et_jumphost_enabled {
+                                        self.i18n.t("et.form.jumphost_enabled")
+                                    } else if form.proxy_hops_len > 0 {
                                         self.i18n
                                             .t("ssh.form.proxy_chain_count")
                                             .replace("{{count}}", &form.proxy_hops_len.to_string())
@@ -1634,15 +1744,22 @@ impl ConnectionFormView {
                                     } else {
                                         self.i18n.t("modals.upstream_proxy.direct")
                                     };
-                                    let mosh_custom = !form.mosh_udp_host.trim().is_empty()
+                                    let options_customized = if et_mode {
+                                        form.et_options_customized
+                                    } else {
+                                        !form.mosh_udp_host.trim().is_empty()
                                         || !form.mosh_udp_port.trim().is_empty()
                                         || !form.mosh_locale.trim().is_empty()
+                                        || !form.default_project_directory.trim().is_empty()
                                         || !form.pre_connect_command.trim().is_empty()
                                         || form.mosh_server_executable.trim() != "mosh-server"
-                                        || form.gssapi_enabled;
-                                    let mosh_summary = if form.gssapi_enabled {
+                                        || form.gssapi_enabled
+                                    };
+                                    let options_summary = if et_mode && form.gssapi_enabled {
+                                        self.i18n.t("ssh.form.kerberos_preferred")
+                                    } else if form.gssapi_enabled {
                                         "Kerberos".to_string()
-                                    } else if mosh_custom {
+                                    } else if options_customized {
                                         self.i18n.t("ssh.form.ssh_algorithms_custom")
                                     } else {
                                         self.i18n.t("ssh.form.ssh_algorithms_default")
@@ -1689,12 +1806,12 @@ impl ConnectionFormView {
                                             ))
                                             .child(self.form_hairline())
                                             .child(self.render_connection_disclosure_row(
-                                                "mosh-summary-MoshOptions",
+                                                if et_mode { "et-summary-EtOptions" } else { "mosh-summary-MoshOptions" },
                                                 LucideIcon::Settings,
-                                                self.i18n.t("mosh.form.advanced"),
-                                                mosh_summary,
-                                                mosh_custom,
-                                                ConnectionFormDrawer::MoshOptions,
+                                                self.i18n.t(if et_mode { "et.form.advanced" } else { "mosh.form.advanced" }),
+                                                options_summary,
+                                                options_customized,
+                                                if et_mode { ConnectionFormDrawer::EtOptions } else { ConnectionFormDrawer::MoshOptions },
                                                 cx,
                                             ))
                                             .child(self.form_hairline())
@@ -1722,7 +1839,7 @@ impl ConnectionFormView {
                                 .when(
                                     !prompt_mode
                                         && !drill_down_mode
-                                        && !mosh_mode
+                                        && !bootstrap_mode
                                         && !standalone_sftp_mode
                                         && form.active_drawer.is_some(),
                                     |content| {
@@ -1774,6 +1891,16 @@ impl ConnectionFormView {
                                                             .flex_col()
                                                             .gap(px(12.0))
                                                             .child(self.render_connection_field(
+                                                                self.i18n.t("ssh.form.default_project_directory"),
+                                                                &form.default_project_directory,
+                                                                self.i18n.t(
+                                                                    "ssh.form.default_project_directory_placeholder",
+                                                                ),
+                                                                NewConnectionField::DefaultProjectDirectory,
+                                                                false,
+                                                                cx,
+                                                            ))
+                                                            .child(self.render_connection_field(
                                                                 self.i18n.t("ssh.form.pre_connect_command"),
                                                                 &form.pre_connect_command,
                                                                 self.i18n.t(
@@ -1813,9 +1940,15 @@ impl ConnectionFormView {
                                         content.when_some(page_body, |c, body| c.child(body))
                                     },
                                 )
-                                .when(mosh_mode && form.active_drawer.is_some(), |content| {
+                                .when(bootstrap_mode && form.active_drawer.is_some(), |content| {
                                     use crate::form_state::ConnectionFormDrawer;
                                     let page_body = match form.active_drawer {
+                                        Some(ConnectionFormDrawer::Route) if et_mode => {
+                                            Some(self.render_et_route(studio_layout, cx))
+                                        }
+                                        Some(ConnectionFormDrawer::EtOptions) => {
+                                            Some(self.render_et_options(studio_layout, cx))
+                                        }
                                         Some(ConnectionFormDrawer::Route) => Some(
                                             div()
                                                 .flex()
@@ -1833,6 +1966,7 @@ impl ConnectionFormView {
                                                 &form.mosh_udp_host,
                                                 &form.mosh_udp_port,
                                                 &form.mosh_locale,
+                                                &form.default_project_directory,
                                                 studio_layout,
                                                 cx,
                                             ))
@@ -1871,7 +2005,7 @@ impl ConnectionFormView {
                         ),
                 )
                 .child({
-                    let show_test_button = !reauthentication_mode
+                    let show_test_button = self.environment.browser.is_none() && !form.discovery && !reauthentication_mode
                         && !edit_properties_mode
                         && self.connection_form_state(cx).saved_connection_prompt_action.is_none()
                         && !drill_down_mode
@@ -1943,7 +2077,7 @@ impl ConnectionFormView {
                             false,
                             cx,
                         ))
-                        .when(reauthentication_mode, |footer| {
+                        .when(reauthentication_mode || form.discovery, |footer| {
                             footer.child(self.render_connection_button(
                                 self.i18n.t("ssh.form.connect"),
                                 true,
@@ -1953,12 +2087,13 @@ impl ConnectionFormView {
                             ))
                         })
                         .when(
-                            !reauthentication_mode
+                            !reauthentication_mode && !form.discovery
                                 && !edit_properties_mode
                                 && !saved_profile_edit_mode
                                 && self.connection_form_state(cx).saved_connection_prompt_action.is_none()
                                 && !remote_desktop_mode
-                                && !wsl_graphics_mode,
+                                && !wsl_graphics_mode
+                                && !container_mode,
                             |footer| {
                                 let primary_label = if local_transport_mode || local_terminal_mode {
                                     self.i18n.t("modals.new_connection.local_save_and_open")
@@ -1979,6 +2114,30 @@ impl ConnectionFormView {
                                     ))
                                     .child(self.render_split_primary_action_button(
                                         primary_label,
+                                        primary_disabled,
+                                        cx,
+                                    ))
+                            },
+                        )
+                        .when(
+                            // Container profiles are addressed by name, so they
+                            // persist safely; Save and Open is the default and
+                            // the one-off Open lives in the split menu, matching
+                            // every other transport.
+                            container_mode
+                                && !reauthentication_mode
+                                && self.connection_form_state(cx).saved_connection_prompt_action.is_none(),
+                            |footer| {
+                                footer
+                                    .child(self.render_connection_button(
+                                        self.i18n.t("ssh.form.save"),
+                                        false,
+                                        ConnectionButtonAction::Save,
+                                        save_disabled,
+                                        cx,
+                                    ))
+                                    .child(self.render_split_primary_action_button(
+                                        self.i18n.t("modals.new_connection.local_save_and_open"),
                                         primary_disabled,
                                         cx,
                                     ))

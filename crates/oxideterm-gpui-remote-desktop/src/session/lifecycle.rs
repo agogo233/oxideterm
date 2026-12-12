@@ -117,7 +117,9 @@ impl RemoteDesktopSessionEntity {
     }
 
     pub(super) fn shutdown_worker(&mut self) {
-        self.last_clipboard_files = None;
+        self.audio_routing_lease.release();
+        self.interrupt_gesture();
+        self.last_synced_clipboard = None;
         self.reset_vnc_file_browser_connection();
         if let Some(mut worker) = self.worker.take() {
             worker.shutdown();
@@ -147,6 +149,13 @@ impl RemoteDesktopSessionEntity {
         if self.automatic_reconnect_worker_generation == Some(failed_generation) {
             return;
         }
+        tracing::info!(
+            protocol = ?self.profile.protocol,
+            host = %self.profile.endpoint.host,
+            port = self.profile.endpoint.port,
+            failed_generation,
+            "starting remote desktop automatic reconnect"
+        );
         if let Some(worker_wake) = self.worker_wake.take() {
             worker_wake.stop();
         }
@@ -160,6 +169,7 @@ impl RemoteDesktopSessionEntity {
         self.state.begin_transport_reconnect();
         let retired_images = self.state.take_retired_images();
         let retired_textures = self.state.take_retired_textures();
+        let _ = self.state.take_recycled_frame_buffers();
         self.drop_images(retired_images, window, cx);
         Self::drop_textures(retired_textures, window);
 
@@ -261,6 +271,8 @@ impl RemoteDesktopSessionEntity {
                     // Saturation breaks delta continuity, so the session asks
                     // its helper for one new base frame.
                     if let Some(worker) = self.worker.as_ref() {
+                        self.render_diagnostics.recovery_requests =
+                            self.render_diagnostics.recovery_requests.saturating_add(1);
                         worker.send(RemoteDesktopHelperRequest::RequestFrame);
                     }
                 }
@@ -278,6 +290,31 @@ impl RemoteDesktopSessionEntity {
                             self.handle_certificate(generation, certificate, cx);
                             changed = true;
                         }
+                        RemoteDesktopHelperEvent::CredentialsRequired { challenge_id } => {
+                            self.handle_credentials_required(generation, challenge_id);
+                        }
+                        RemoteDesktopHelperEvent::AudioPlaybackState {
+                            active,
+                            generation: audio_generation,
+                        } => {
+                            if active {
+                                if let Some(request_tx) = self
+                                    .worker
+                                    .as_ref()
+                                    .and_then(RemoteDesktopWorkerOwner::request_sender_cloned)
+                                {
+                                    self.audio_routing_lease.acquire(move || {
+                                        let _ = request_tx.send(
+                                            RemoteDesktopHelperRequest::AudioRoutingReady {
+                                                generation: audio_generation,
+                                            },
+                                        );
+                                    });
+                                }
+                            } else {
+                                self.audio_routing_lease.release();
+                            }
+                        }
                         RemoteDesktopHelperEvent::ClipboardText { text }
                             if self.profile.session_options.clipboard.text =>
                         {
@@ -289,12 +326,19 @@ impl RemoteDesktopSessionEntity {
                                 Some(text.len() as u64),
                             );
                             // Keep a session-scoped zeroizing copy for explicitly authorized
-                            // Public MCP reads; the platform clipboard remains the UI boundary.
+                            // Public MCP reads; only the active visible session may overwrite the OS clipboard.
                             self.public_mcp_clipboard = Some(RemoteDesktopPublicClipboard::Text(
                                 Zeroizing::new(text.clone()),
                             ));
-                            cx.write_to_clipboard(ClipboardItem::new_string(text));
-                            self.last_clipboard_files = None;
+                            if self.ui_frame_visible && window.is_window_active() {
+                                let text_hash = gpui::hash(&text);
+                                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                                self.last_synced_clipboard = Some((
+                                    CLIPBOARD_KIND_TEXT,
+                                    text_hash,
+                                    cx.clipboard_sequence_number(),
+                                ));
+                            }
                             changed = true;
                         }
                         RemoteDesktopHelperEvent::ClipboardData { data }
@@ -311,9 +355,16 @@ impl RemoteDesktopSessionEntity {
                                 format: data.format,
                                 bytes: Zeroizing::new(data.bytes.clone()),
                             });
-                            if let Some(item) = remote_desktop_clipboard_item_from_data(data) {
-                                cx.write_to_clipboard(item);
-                                self.last_clipboard_files = None;
+                            if self.ui_frame_visible && window.is_window_active() {
+                                let data_hash = gpui::hash(&(data.format, &data.bytes));
+                                if let Some(item) = remote_desktop_clipboard_item_from_data(data) {
+                                    cx.write_to_clipboard(item);
+                                    self.last_synced_clipboard = Some((
+                                        CLIPBOARD_KIND_IMAGE,
+                                        data_hash,
+                                        cx.clipboard_sequence_number(),
+                                    ));
+                                }
                             }
                             changed = true;
                         }
@@ -328,13 +379,18 @@ impl RemoteDesktopSessionEntity {
                                 oxideterm_audit::AuditOutcome::Sent,
                                 None,
                             );
-                            cx.write_to_clipboard(ClipboardItem {
-                                entries: vec![ClipboardEntry::ExternalPaths(gpui::ExternalPaths(
-                                    paths.into(),
-                                ))],
-                            });
-                            self.last_clipboard_files =
-                                Some((path_hash, cx.clipboard_sequence_number()));
+                            if self.ui_frame_visible && window.is_window_active() {
+                                cx.write_to_clipboard(ClipboardItem {
+                                    entries: vec![ClipboardEntry::ExternalPaths(
+                                        gpui::ExternalPaths(paths.into()),
+                                    )],
+                                });
+                                self.last_synced_clipboard = Some((
+                                    CLIPBOARD_KIND_FILES,
+                                    path_hash,
+                                    cx.clipboard_sequence_number(),
+                                ));
+                            }
                             changed = true;
                         }
                         RemoteDesktopHelperEvent::ClipboardTransferFailed {
@@ -352,6 +408,18 @@ impl RemoteDesktopSessionEntity {
                             // details. Only a typed, content-free failure crosses
                             // into the workspace notification adapter.
                             intents.push(RemoteDesktopDeliveryIntent::ClipboardTransferFailed);
+                            changed = true;
+                        }
+                        event @ (RemoteDesktopHelperEvent::SpiceIsoStateChanged { .. }
+                        | RemoteDesktopHelperEvent::SpiceUsbDevicesUpdated { .. }
+                        | RemoteDesktopHelperEvent::SpiceFileTransferProgress { .. }
+                        | RemoteDesktopHelperEvent::SpiceFileTransferCompleted {
+                            ..
+                        }
+                        | RemoteDesktopHelperEvent::SpiceFileTransferFailed { .. }) => {
+                            if let Some(intent) = self.handle_spice_event(event) {
+                                intents.push(intent);
+                            }
                             changed = true;
                         }
                         event @ (RemoteDesktopHelperEvent::VncRemoteFilesListed { .. }
@@ -389,6 +457,12 @@ impl RemoteDesktopSessionEntity {
                                     transfer_id,
                                     kind,
                                 } => {
+                                    tracing::warn!(
+                                        protocol = ?self.profile.protocol,
+                                        transfer_id = %transfer_id,
+                                        kind = ?kind,
+                                        "VNC file transfer failed"
+                                    );
                                     if let Some(audit) = self.file_audits.remove(transfer_id) {
                                         let bytes = self
                                             .vnc_files
@@ -418,6 +492,15 @@ impl RemoteDesktopSessionEntity {
                             changed = true;
                         }
                         RemoteDesktopHelperEvent::ConnectionFailure { message, category } => {
+                            tracing::warn!(
+                                protocol = ?self.profile.protocol,
+                                host = %self.profile.endpoint.host,
+                                port = self.profile.endpoint.port,
+                                category = ?category,
+                                message = %message,
+                                "Remote desktop connection failed"
+                            );
+                            self.audio_routing_lease.release();
                             self.finish_connection_audit(oxideterm_audit::AuditOutcome::Failed);
                             if self.has_connected
                                 && self.automatic_reconnect_worker_generation != Some(generation)
@@ -475,6 +558,7 @@ impl RemoteDesktopSessionEntity {
                                     None,
                                 );
                             }
+                            self.release_pointer();
                             self.state
                                 .apply_event(RemoteDesktopHelperEvent::Terminated { exit_code });
                             let retired_images = self.state.take_retired_images();
@@ -504,6 +588,8 @@ impl RemoteDesktopSessionEntity {
                                     }
                             );
                             if disconnected {
+                                self.release_pointer();
+                                self.audio_routing_lease.release();
                                 self.finish_connection_audit(oxideterm_audit::AuditOutcome::Failed);
                                 if self.state.snapshot().status
                                     == RemoteDesktopSessionStatus::Connected
@@ -517,11 +603,22 @@ impl RemoteDesktopSessionEntity {
                                     );
                                 }
                             }
+                            if matches!(
+                                &event,
+                                RemoteDesktopHelperEvent::PointerMode {
+                                    mode: RemoteDesktopPointerMode::Absolute
+                                }
+                            ) {
+                                self.release_pointer();
+                            }
+                            if matches!(&event, RemoteDesktopHelperEvent::Cursor { .. }) {
+                                self.relative_cursor_estimate = None;
+                            }
                             self.state.apply_event(event);
                             if connection_established {
                                 self.mark_connection_established();
                                 if window.is_window_active() {
-                                    self.sync_local_file_clipboard(cx);
+                                    self.sync_local_clipboard(cx);
                                 }
                             }
                             let retired_images = self.state.take_retired_images();
@@ -541,6 +638,13 @@ impl RemoteDesktopSessionEntity {
                     if self.worker_generation != generation {
                         continue;
                     }
+                    tracing::warn!(
+                        protocol = ?self.profile.protocol,
+                        host = %self.profile.endpoint.host,
+                        port = self.profile.endpoint.port,
+                        message = %message,
+                        "Remote desktop helper transport failed"
+                    );
                     self.finish_connection_audit(oxideterm_audit::AuditOutcome::Failed);
                     if self.has_connected
                         && self.automatic_reconnect_worker_generation != Some(generation)
@@ -636,17 +740,22 @@ impl RemoteDesktopSessionEntity {
         let apply_elapsed = apply_started_at.elapsed();
         let retired_images = self.state.take_retired_images();
         let retired_textures = self.state.take_retired_textures();
+        for buffer in self.state.take_recycled_frame_buffers() {
+            frame_slot.recycle_frame_buffer(buffer);
+        }
         let retired_image_count = retired_images.len();
+        let retired_texture_count = retired_textures.len();
         self.render_diagnostics.record_batch(
             drained_events,
             budget_hit,
             apply_elapsed,
             apply_stats,
             retired_image_count,
+            retired_texture_count,
         );
         if remote_desktop_diagnostics_enabled() {
             eprintln!(
-                "[oxideterm:remote-desktop-render] tab={:?} protocol={:?} provider={} resize={} clipboard_data={} gen={generation} trace={:?}->{:?} drained={drained_events} budget_hit={budget_hit} apply_us={} full={} updates={} dirty_applied={} dirty_rejected={} dirty_px={} dirty_frame_px={} pending_texture_updates={} pending_texture_bytes={} texture_updates={} textures_created={} retired={} full_update_recoveries={} totals={:?}",
+                "[oxideterm:remote-desktop-render] tab={:?} protocol={:?} provider={} resize={} clipboard_data={} gen={generation} trace={:?}->{:?} drained={drained_events} budget_hit={budget_hit} apply_us={} full={} updates={} dirty_applied={} dirty_rejected={} dirty_px={} dirty_frame_px={} pending_texture_updates={} pending_texture_bytes={} texture_updates={} textures_created={} textures_reused={} retired_images={} retired_textures={} recovery_requests={} full_update_recoveries={} totals={:?}",
                 self.tab_id,
                 self.profile.protocol,
                 self.provider.id,
@@ -665,7 +774,10 @@ impl RemoteDesktopSessionEntity {
                 apply_stats.pending_texture_upload_bytes,
                 apply_stats.dirty_tiles_refreshed,
                 apply_stats.frame_tiles_created,
+                apply_stats.frame_tiles_reused,
                 retired_image_count,
+                retired_texture_count,
+                self.render_diagnostics.recovery_requests,
                 apply_stats.full_update_recoveries,
                 self.render_diagnostics,
             );
@@ -1087,6 +1199,23 @@ impl RemoteDesktopSessionEntity {
             }
         })
         .detach();
+    }
+
+    /// Batch-opened tabs stay in the background until activation, but the
+    /// helper only launches once a viewport is measured. Seed the default
+    /// initial size so the layout probe can start the helper without a first
+    /// render; the first real canvas measurement overwrites the seed and the
+    /// session resizes to the actual viewport once connected.
+    pub fn seed_background_initial_viewport(&mut self, cx: &mut Context<Self>) {
+        if self.geometry.viewport_size().is_none()
+            && let Some(scale_factor) = self.last_viewport_scale_factor
+        {
+            self.geometry
+                .update(None, None, Some(default_remote_desktop_initial_size()), 1.0);
+            if self.schedule_viewport_resize(Some(scale_factor), cx) {
+                cx.notify();
+            }
+        }
     }
 
     pub(super) fn schedule_window_event(

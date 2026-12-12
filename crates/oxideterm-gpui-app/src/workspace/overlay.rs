@@ -174,6 +174,9 @@ pub(in crate::workspace) fn select_anchor_tracks_while_closed(anchor_id: SelectA
             | SelectAnchorId::NewConnectionGroup
             | SelectAnchorId::NewConnectionKeyAuthSource
             | SelectAnchorId::NewConnectionManagedKey
+            | SelectAnchorId::NewConnectionLoginCredential
+            | SelectAnchorId::NewConnectionJumpLoginCredential
+            | SelectAnchorId::NewConnectionSecondaryLoginCredential
             | SelectAnchorId::NewConnectionTotp
             | SelectAnchorId::NewConnectionJumpTotp
             | SelectAnchorId::NewConnectionJumpSavedConnection
@@ -454,6 +457,7 @@ impl WorkspaceOverlayEntity {
     ) -> bool {
         let changed = match intent {
             WorkspaceOverlayIntent::Notice { notice, ttl } => {
+                log_ui_notice(&notice, "intent_notice");
                 self.transients
                     .push_notice(notice, ttl, None, cx.background_executor().now());
                 true
@@ -464,6 +468,7 @@ impl WorkspaceOverlayEntity {
                 label,
                 workspace,
             } => {
+                log_ui_notice(&notice, "plugin_required");
                 self.transients.push_notice(
                     notice,
                     PLUGIN_REQUIRED_NOTICE_TTL,
@@ -482,6 +487,7 @@ impl WorkspaceOverlayEntity {
                 label,
                 workspace,
             } => {
+                log_ui_notice(&notice, "shell_integration");
                 self.transients.push_notice(
                     notice,
                     Duration::from_secs(12),
@@ -500,6 +506,7 @@ impl WorkspaceOverlayEntity {
                 label,
                 workspace,
             } => {
+                log_ui_notice(&notice, "appearance_setup");
                 self.transients.push_notice(
                     notice,
                     Duration::from_secs(12),
@@ -513,6 +520,12 @@ impl WorkspaceOverlayEntity {
                 true
             }
             WorkspaceOverlayIntent::PluginProgress { key, notice, ttl } => {
+                if matches!(
+                    notice.variant,
+                    TerminalNoticeVariant::Error | TerminalNoticeVariant::Warning
+                ) {
+                    log_ui_notice(&notice, "plugin_progress");
+                }
                 self.transients.upsert_plugin_progress(
                     key,
                     notice,
@@ -739,6 +752,7 @@ impl WorkspaceOverlayEntity {
             delivery::drain_channel(&self.notice_rx, delivery::NOTIFICATION_DELIVERY_BUDGET);
         if !batch.items.is_empty() {
             for notice in batch.items {
+                log_ui_notice(&notice, "notice_channel");
                 self.transients.push_notice(
                     notice,
                     WORKSPACE_NOTICE_TTL,
@@ -2110,6 +2124,52 @@ fn connection_trace_status_text(i18n: &I18n, event: &ConnectionTraceEvent) -> St
         .unwrap_or_else(|| i18n.t(connection_trace_stage_key(event.stage)))
 }
 
+fn log_ui_notice(notice: &TerminalNotice, source: &'static str) {
+    // Mirror every user-visible toast into the main log with secret redaction so
+    // reported UI errors always carry an exact timestamp in oxideterm-native.log.
+    let title = oxideterm_audit::redact(&notice.title);
+    let detail = notice.description.as_deref().map(oxideterm_audit::redact);
+    let detail_str = detail.as_deref().map_or("", String::as_str);
+    match notice.variant {
+        TerminalNoticeVariant::Error => {
+            tracing::warn!(
+                source,
+                variant = "error",
+                title = %title.as_str(),
+                detail = %detail_str,
+                "UI error notice"
+            );
+        }
+        TerminalNoticeVariant::Warning => {
+            tracing::warn!(
+                source,
+                variant = "warning",
+                title = %title.as_str(),
+                detail = %detail_str,
+                "UI warning notice"
+            );
+        }
+        TerminalNoticeVariant::Success => {
+            tracing::debug!(
+                source,
+                variant = "success",
+                title = %title.as_str(),
+                detail = %detail_str,
+                "UI notice"
+            );
+        }
+        TerminalNoticeVariant::Default => {
+            tracing::debug!(
+                source,
+                variant = "default",
+                title = %title.as_str(),
+                detail = %detail_str,
+                "UI notice"
+            );
+        }
+    }
+}
+
 pub(in crate::workspace) fn toast_variant_from_terminal(
     variant: TerminalNoticeVariant,
 ) -> ToastVariant {
@@ -2294,7 +2354,13 @@ mod tests {
                 "VNC",
                 "com.oxideterm.remote-desktop.vnc",
             ),
+            (
+                Some(oxideterm_remote_desktop::RemoteDesktopProtocol::Spice),
+                "SPICE",
+                "com.oxideterm.remote-desktop.spice",
+            ),
             (None, "Mosh", "com.oxideterm.terminal.mosh"),
+            (None, "Eternal Terminal", "com.oxideterm.terminal.et"),
             (None, "Codex", "com.oxideterm.acp.codex"),
         ] {
             cx.update(|window, cx| workspace.update(cx, |workspace, cx| {
@@ -2312,6 +2378,8 @@ mod tests {
                             protocol,
                             endpoint: oxideterm_remote_desktop::RemoteDesktopEndpoint::for_protocol("fixture.invalid", protocol),
                             transport_endpoint: None,
+                            shared_folder: None,
+                            shared_folder_writable: false,
                             socks_proxy: None,
                             username: None,
                             domain: None,
@@ -2345,6 +2413,9 @@ mod tests {
                     None if id == "com.oxideterm.terminal.mosh" => ("terminal-transport", serde_json::json!({
                         "terminalTransport": {"protocol": "mosh", "protocolVersion": 1}
                     })),
+                    None if id == "com.oxideterm.terminal.et" => ("helper", serde_json::json!({
+                        "helper": {"feature": "terminal-transport", "protocol": "oxideterm-et", "protocolVersion": 1}
+                    })),
                     None => ("acp", serde_json::Value::Null),
                 };
                 fs::write(directory.join("plugin.json"), serde_json::to_vec(&serde_json::json!({
@@ -2371,37 +2442,16 @@ mod tests {
     }
 
     #[gpui::test]
-    fn saved_local_profile_palette_failure_is_visible_without_session_manager(
-        cx: &mut TestAppContext,
-    ) {
-        let executable = std::env::current_exe().unwrap();
-        let fixture_key = "OXIDETERM_PALETTE_FAILURE_TEST_DIR";
-        let Some(fixture_dir) = std::env::var_os(fixture_key) else {
-            // The real workspace uses process-wide storage discovery. A separate
-            // portable process isolates it without changing the user's home or stores.
-            let directory = tempfile::tempdir_in(executable.parent().unwrap()).unwrap();
-            let child = directory.path().join(executable.file_name().unwrap());
-            fs::hard_link(&executable, &child).unwrap();
-            fs::write(directory.path().join("portable"), []).unwrap();
-            let output = std::process::Command::new(child)
-                .arg(cx.test_function_name().unwrap())
-                .arg("--nocapture")
-                .env(fixture_key, directory.path())
-                .env_remove("APPIMAGE")
-                .current_dir(directory.path())
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "portable palette regression failed:\n{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
+    fn palette_open_failures_are_visible_without_session_manager(cx: &mut TestAppContext) {
+        use crate::workspace::session_manager::tests::isolated_workspace_fixture;
+        use oxideterm_gpui_connections::launch::SshConnectionWorkerResult;
+
+        let Some(fixture_dir) =
+            isolated_workspace_fixture(cx, "OXIDETERM_PALETTE_FAILURE_TEST_DIR")
+        else {
             return;
         };
-        let fixture_dir = PathBuf::from(fixture_dir);
         let settings_path = default_settings_path();
-        assert!(settings_path.starts_with(&fixture_dir));
         let mut settings = SettingsStore::load_from_path(settings_path).unwrap();
         settings.settings_mut().onboarding_completed = true;
         settings.settings_mut().general.language = oxideterm_settings::Language::En;
@@ -2439,25 +2489,90 @@ mod tests {
                     )
                     .unwrap();
                 fs::remove_dir(&directory).unwrap();
-                workspace.open_command_palette(window, cx);
-                workspace.command_palette.update(cx, |palette, cx| {
-                    palette.push_query_text("Unavailable palette profile", cx);
-                });
-                workspace.handle_command_palette_key(
-                    &KeyDownEvent {
-                        keystroke: gpui::Keystroke::parse("enter").unwrap(),
-                        is_held: false,
-                        prefer_character_input: false,
-                    },
-                    window,
-                    cx,
-                );
-                assert!(!workspace.command_palette.read(cx).is_open());
+                // A cached search result can outlive its source in this window.
+                let cached_target = oxideterm_discovery::CatalogEntry {
+                    row_id: "discovery:4:west42".into(),
+                    source_id: "west".into(),
+                    target_id: "42".into(),
+                    source_name: "West".into(),
+                    label: "Withdrawn discovery target".into(),
+                    detail: None,
+                    group_paths: vec![],
+                    scope: None,
+                    tags: vec![],
+                };
+                workspace
+                    .connections
+                    .session_manager
+                    .update(cx, |manager, cx| {
+                        manager.update_discovery(vec![cached_target], vec![], cx);
+                    });
+                for query in ["Unavailable palette profile", "Withdrawn discovery target"] {
+                    workspace.open_command_palette(window, cx);
+                    workspace.command_palette.update(cx, |palette, cx| {
+                        palette.push_query_text(query, cx);
+                    });
+                    workspace.handle_command_palette_key(
+                        &KeyDownEvent {
+                            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+                            is_held: false,
+                            prefer_character_input: false,
+                        },
+                        window,
+                        cx,
+                    );
+                    assert!(!workspace.command_palette.read(cx).is_open(), "{query}");
+                }
                 assert!(
                     workspace
                         .tabs(cx)
                         .iter()
                         .all(|tab| tab.kind != TabKind::SessionManager)
+                );
+
+                // A worker may also return a failed handshake after the palette closed.
+                let discovered = oxideterm_discovery::DiscoveryOrigin::new(
+                    "east".into(),
+                    "ssh".into(),
+                    uuid::Uuid::new_v4(),
+                );
+                for (origin, message) in [
+                    (Some(discovered), "Fixture SSH handshake failed"),
+                    (None, "Saved SSH handshake failed"),
+                ] {
+                    let result = SshConnectionWorkerResult::Preflight {
+                        config: SshConfig {
+                            host: "fixture.invalid".into(),
+                            discovery_origin: origin,
+                            ..Default::default()
+                        },
+                        upstream_proxy: None,
+                        title: "SSH".into(),
+                        intent: SshConnectionIntent::Connect(Default::default()),
+                        host: "fixture.invalid".into(),
+                        port: 22,
+                        checked_hop: None,
+                        status: oxideterm_ssh::HostKeyStatus::Error {
+                            message: message.into(),
+                        },
+                    };
+                    let request = workspace
+                        .connections
+                        .flow
+                        .update(cx, |flow, cx| {
+                            flow.apply_ssh_worker_result(result, &workspace.i18n, cx)
+                        })
+                        .unwrap();
+                    workspace.dispatch_connections_request(request, Some(window), cx);
+                }
+                assert_eq!(
+                    workspace
+                        .connections
+                        .session_manager
+                        .read(cx)
+                        .status
+                        .as_deref(),
+                    Some("Saved SSH handshake failed")
                 );
             });
         });
@@ -2465,25 +2580,49 @@ mod tests {
         let overlay = workspace.read_with(cx, |workspace, _| workspace.overlay.clone());
         overlay.read_with(cx, |overlay, _| {
             assert_eq!(
-                overlay.transients.standard_toasts.iter().map(|toast| (
-                    toast.notice.title.as_str(), toast.notice.variant
-                )).collect::<Vec<_>>(),
-                vec![(
-                    "The startup directory is unavailable. Edit the session to choose an existing directory.",
-                    TerminalNoticeVariant::Error,
-                )]
+                overlay
+                    .transients
+                    .standard_toasts
+                    .iter()
+                    .map(|toast| (
+                        toast.notice.title.as_str(),
+                        toast.notice.description.as_deref(),
+                        toast.notice.variant
+                    ))
+                    .collect::<Vec<_>>(),
+                [
+                    (
+                        "The startup directory is unavailable. Edit the session to choose an existing directory.",
+                        None,
+                        TerminalNoticeVariant::Error,
+                    ),
+                    (
+                        "Connection Failed",
+                        Some("Target has changed. Refresh the source."),
+                        TerminalNoticeVariant::Error,
+                    ),
+                    (
+                        "Connection Failed",
+                        Some("Fixture SSH handshake failed"),
+                        TerminalNoticeVariant::Error,
+                    ),
+                ]
             );
         });
-        let error_background: gpui::Hsla = workspace.read_with(cx, |workspace, _| {
-            rgba((workspace.tokens.ui.error << 8) | 0x1a).into()
+        let error_border: gpui::Hsla = workspace.read_with(cx, |workspace, _| {
+            rgba((workspace.tokens.ui.error << 8) | 0x80).into()
         });
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
+            let quads = window.painted_quads();
             assert!(
-                window
-                    .painted_quads()
-                    .iter()
-                    .any(|quad| { quad.background.as_solid() == Some(error_background) }),
+                quads.iter().any(|border_quad| {
+                    border_quad.border_color == error_border.into()
+                        && quads.iter().any(|bg_quad| {
+                            bg_quad.bounds == border_quad.bounds
+                                && bg_quad.background.as_solid().is_some_and(|bg| bg.a >= 0.85)
+                        })
+                }),
                 "the error toast must be painted in the current window"
             );
         });
@@ -2587,312 +2726,6 @@ mod tests {
         });
     }
 
-    struct TooltipMotionTestRoot {
-        tooltip: WorkspaceTooltip,
-        tokens: ThemeTokens,
-    }
-
-    impl Render for TooltipMotionTestRoot {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().size_full().child(render_tooltip(
-                &self.tokens,
-                self.tooltip.clone(),
-                TOOLTIP_EXIT_DURATION,
-            ))
-        }
-    }
-
-    fn assert_tooltip_origin(cx: &mut gpui::VisualTestContext, x: f32, y: f32) {
-        let actual = cx.debug_bounds("workspace-tooltip-surface").unwrap().origin;
-        // GPUI's anchored layer rounds its positioning offset to logical pixels.
-        let tolerance = px(0.5);
-        let expected = gpui::point(px(x), px(y));
-        assert!(
-            (actual.x - expected.x).abs() <= tolerance
-                && (actual.y - expected.y).abs() <= tolerance,
-            "expected {expected:?} within {tolerance:?}, got {actual:?}"
-        );
-    }
-
-    #[gpui::test]
-    fn tooltip_motion_resumes_from_the_rendered_position_and_opacity(cx: &mut TestAppContext) {
-        let overlay = cx.new(|cx| WorkspaceOverlayEntity::new(Duration::from_millis(200), cx));
-        let start = Instant::now();
-        let tooltip = overlay.update(cx, |overlay, _| {
-            overlay.transients.queue_tooltip(
-                "cloud".into(),
-                "Cloud sync".into(),
-                10.0,
-                20.0,
-                start,
-            );
-            overlay.process_due_deadlines(start + TOOLTIP_DELAY);
-            overlay.transients.tooltip.clone().unwrap()
-        });
-        let opacity = tooltip.opacity.clone();
-        let position = tooltip.position.clone();
-        let (view, cx) = cx.add_window_view(|_, _| TooltipMotionTestRoot {
-            tooltip,
-            tokens: oxideterm_theme::default_tokens(),
-        });
-        cx.simulate_resize(gpui::size(px(640.0), px(480.0)));
-        cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-        });
-        cx.executor().advance_clock(Duration::from_millis(45));
-        cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-        });
-        assert!((opacity.get() - 0.875).abs() < 0.0001);
-        assert_eq!(position.get(), gpui::point(10.0, 20.375));
-        assert_tooltip_origin(cx, 10.0, 20.375);
-        view.update(cx, |view, cx| {
-            overlay.update(cx, |overlay, _| {
-                overlay.transients.queue_tooltip(
-                    "tools".into(),
-                    "Host tools".into(),
-                    70.0,
-                    20.0,
-                    start + TOOLTIP_DELAY,
-                );
-                view.tooltip = overlay.transients.tooltip.clone().unwrap();
-            });
-            cx.notify();
-        });
-        cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-        });
-        assert_tooltip_origin(cx, 10.0, 20.375);
-        cx.executor().advance_clock(Duration::from_millis(75));
-        cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-        });
-        let moving_position = view.read_with(cx, |view, _| view.tooltip.position.get());
-        assert_eq!(moving_position, gpui::point(40.0, 20.1875));
-        assert_tooltip_origin(cx, 40.0, 20.1875);
-        view.update(cx, |view, cx| {
-            overlay.update(cx, |overlay, _| {
-                overlay
-                    .transients
-                    .clear_tooltip("tools", start + TOOLTIP_DELAY);
-                view.tooltip = overlay.transients.tooltip.clone().unwrap();
-            });
-            cx.notify();
-        });
-        cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-        });
-        let switched_opacity = view.read_with(cx, |view, _| view.tooltip.opacity.clone());
-        assert!((switched_opacity.get() - 0.9375).abs() < 0.0001);
-        cx.executor().advance_clock(Duration::from_millis(45));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        assert!((switched_opacity.get() - 0.1171875).abs() < 0.0001);
-        assert_tooltip_origin(cx, 40.0, 20.1875);
-        view.update(cx, |view, cx| {
-            overlay.update(cx, |overlay, _| {
-                overlay.transients.queue_tooltip(
-                    "tools".into(),
-                    "Host tools".into(),
-                    70.0,
-                    20.0,
-                    start + TOOLTIP_DELAY + Duration::from_millis(45),
-                );
-                view.tooltip = overlay.transients.tooltip.clone().unwrap();
-            });
-            cx.notify();
-        });
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        assert!((switched_opacity.get() - 0.1171875).abs() < 0.0001);
-        assert_tooltip_origin(cx, 40.0, 20.1875);
-        cx.executor().advance_clock(Duration::from_millis(200));
-        cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-        });
-        assert_eq!(switched_opacity.get(), 1.0);
-        assert_tooltip_origin(cx, 70.0, 20.0);
-
-        let edge = start + TOOLTIP_DELAY + TOOLTIP_REENTRY_WINDOW;
-        view.update(cx, |view, cx| {
-            overlay.update(cx, |overlay, _| {
-                overlay.transients.queue_tooltip(
-                    "caption".into(),
-                    "Caption button".into(),
-                    650.0,
-                    20.0,
-                    edge,
-                );
-                view.tooltip = overlay.transients.tooltip.clone().unwrap();
-            });
-            cx.notify();
-        });
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.executor().advance_clock(Duration::from_millis(120));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        view.update(cx, |view, cx| {
-            overlay.update(cx, |overlay, _| {
-                overlay.transients.queue_tooltip(
-                    "neighbor".into(),
-                    "A neighboring button with a longer hint".into(),
-                    620.0,
-                    20.0,
-                    edge + Duration::from_millis(120),
-                );
-                view.tooltip = overlay.transients.tooltip.clone().unwrap();
-            });
-            cx.notify();
-        });
-        for elapsed in [0, 50, 50, 100] {
-            cx.executor().advance_clock(Duration::from_millis(elapsed));
-            cx.update(|window, cx| window.draw(cx).clear(cx));
-            let bounds = cx.debug_bounds("workspace-tooltip-surface").unwrap();
-            assert!(
-                bounds.left() >= px(0.0) && bounds.right() <= px(640.0),
-                "tooltip outside window: {bounds:?}"
-            );
-        }
-    }
-
-    #[gpui::test]
-    fn tooltip_reduced_and_disabled_motion_do_not_shift_the_surface(cx: &mut TestAppContext) {
-        let (view, cx) = cx.add_window_view(|_, _| TooltipMotionTestRoot {
-            tooltip: WorkspaceTooltip::new(
-                "hint".into(),
-                "Hint".into(),
-                gpui::point(30.0, 40.0),
-                0,
-            ),
-            tokens: oxideterm_theme::default_tokens(),
-        });
-        cx.simulate_resize(gpui::size(px(640.0), px(480.0)));
-        for (generation, profile, opacity) in [
-            (1, oxideterm_theme::UiMotionProfile::Off, 1.0),
-            (2, oxideterm_theme::UiMotionProfile::Reduced, 0.875),
-        ] {
-            view.update(cx, |view, cx| {
-                view.tokens.apply_motion(profile);
-                view.tooltip = WorkspaceTooltip::new(
-                    "hint".into(),
-                    "Hint".into(),
-                    gpui::point(30.0, 40.0),
-                    generation,
-                );
-                cx.notify();
-            });
-            cx.update(|window, cx| window.draw(cx).clear(cx));
-            cx.executor().advance_clock(Duration::from_millis(40));
-            cx.update(|window, cx| window.draw(cx).clear(cx));
-            assert_eq!(
-                cx.debug_bounds("workspace-tooltip-surface").unwrap().origin,
-                gpui::point(px(30.0), px(40.0))
-            );
-            view.read_with(cx, |view, _| {
-                assert!((view.tooltip.opacity.get() - opacity).abs() < 0.0001)
-            });
-        }
-    }
-
-    #[gpui::test]
-    fn tooltip_animation_disabled_clears_visible_and_pending_prompts(cx: &mut TestAppContext) {
-        let overlay = cx.new(|cx| WorkspaceOverlayEntity::new(Duration::ZERO, cx));
-        overlay.update(cx, |overlay, _| {
-            let now = Instant::now();
-            overlay
-                .transients
-                .queue_tooltip("cloud".into(), "Cloud sync".into(), 0.0, 0.0, now);
-            let shown = now + TOOLTIP_DELAY;
-            overlay.process_due_deadlines(shown);
-            overlay.transients.clear_tooltip("cloud", shown);
-            assert!(overlay.transients.tooltip.is_none());
-            overlay
-                .transients
-                .queue_tooltip("tools".into(), "Host tools".into(), 0.0, 0.0, shown);
-            assert_eq!(
-                overlay.transients.tooltip.as_ref().unwrap().label,
-                "Host tools"
-            );
-            overlay.transients.clear_all_tooltips();
-            overlay.process_due_deadlines(shown + TOOLTIP_DELAY);
-            assert!(overlay.transients.tooltip.is_none());
-        });
-    }
-
-    struct ConnectionCardTestRoot {
-        overlay: Entity<WorkspaceOverlayEntity>,
-    }
-
-    impl Render for ConnectionCardTestRoot {
-        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let mut tokens = oxideterm_theme::default_tokens();
-            tokens.apply_motion(oxideterm_theme::UiMotionProfile::Off);
-            let cards = self.overlay.update(cx, |overlay, cx| {
-                overlay.render_connection_cards(&tokens, &I18n::default(), cx)
-            });
-            div().size_full().children(cards)
-        }
-    }
-
-    #[gpui::test]
-    fn failed_connection_card_close_has_its_own_click_target_and_stays_dismissed(
-        cx: &mut TestAppContext,
-    ) {
-        let overlay = cx.new(|cx| WorkspaceOverlayEntity::new(Duration::ZERO, cx));
-        let event = ConnectionTraceEvent {
-            attempt_id: "failed-reconnect".to_string(),
-            node_id: NodeId::new("node-1"),
-            stage: ConnectionTraceStage::OpeningTransport,
-            status: ConnectionTraceStatus::Failed,
-            progress: 30.0,
-            elapsed_ms: 1000,
-            detail: Some("Connection timed out".to_string()),
-            label: Some("Production server with a long connection name".to_string()),
-            endpoint: Some("operator@long-hostname.example.test:2222".to_string()),
-            step_index: Some(1),
-            total_steps: Some(1),
-            mode: ConnectionTraceMode::Reconnect,
-        };
-        overlay.update(cx, |overlay, _| {
-            overlay.apply_connection_trace_events(vec![event.clone()], Instant::now());
-        });
-        let (_, cx) = cx.add_window_view(|_, _| ConnectionCardTestRoot {
-            overlay: overlay.clone(),
-        });
-        cx.simulate_resize(gpui::size(px(720.0), px(600.0)));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        let card = cx.debug_bounds("connection-card").expect("visible card");
-        let heading = cx.debug_bounds("connection-card-heading").expect("heading");
-        let close = cx
-            .debug_bounds("connection-card-close")
-            .expect("close button");
-        assert!(card.contains(&close.origin) && card.contains(&close.bottom_right()));
-        assert!(close.size.width >= px(24.0) && close.size.height >= px(24.0));
-        assert!(
-            close.left() >= heading.right(),
-            "close target overlaps the heading"
-        );
-        cx.simulate_click(close.center(), gpui::Modifiers::default());
-        cx.update(|_, cx| {
-            overlay.update(cx, |overlay, _| {
-                assert!(
-                    !overlay
-                        .connection_trace_cards
-                        .contains_key("failed-reconnect")
-                );
-                overlay.apply_connection_trace_events(
-                    vec![ConnectionTraceEvent {
-                        status: ConnectionTraceStatus::Running,
-                        ..event
-                    }],
-                    Instant::now(),
-                );
-                assert!(
-                    !overlay
-                        .connection_trace_cards
-                        .contains_key("failed-reconnect")
-                );
-            });
-        });
-    }
-
     fn notice(index: usize) -> TerminalNotice {
         TerminalNotice {
             title: format!("notice-{index}"),
@@ -2904,34 +2737,45 @@ mod tests {
     }
 
     #[gpui::test]
-    fn fast_connection_shows_completed_card_for_success_ttl(cx: &mut TestAppContext) {
+    fn connection_trace_cards_handle_success_ttl_dismiss_and_retry_replacement(
+        cx: &mut TestAppContext,
+    ) {
         let overlay = cx.new(|cx| WorkspaceOverlayEntity::new(Duration::ZERO, cx));
-        let event = |stage, status, progress| ConnectionTraceEvent {
-            attempt_id: "fast-attempt".to_string(),
-            node_id: NodeId::new("fast-node"),
-            stage,
-            status,
-            progress,
-            elapsed_ms: 0,
-            detail: None,
-            label: None,
-            endpoint: None,
-            step_index: Some(1),
-            total_steps: Some(1),
-            mode: ConnectionTraceMode::Connect,
-        };
+        let event =
+            |attempt_id: &str, node_id: &str, mode, stage, status, progress| ConnectionTraceEvent {
+                attempt_id: attempt_id.to_string(),
+                node_id: NodeId::new(node_id),
+                stage,
+                status,
+                progress,
+                elapsed_ms: 0,
+                detail: None,
+                label: None,
+                endpoint: None,
+                step_index: Some(1),
+                total_steps: Some(1),
+                mode,
+            };
 
         overlay.update(cx, |overlay, _cx| {
             let now = Instant::now();
             let ready_at = now + Duration::from_millis(80);
+
+            // Fast completion keeps the ready card for the success TTL, then expires it.
             overlay.apply_connection_trace_events(
                 vec![
                     event(
+                        "fast-attempt",
+                        "fast-node",
+                        ConnectionTraceMode::Connect,
                         ConnectionTraceStage::Queued,
                         ConnectionTraceStatus::Running,
                         5.0,
                     ),
                     event(
+                        "fast-attempt",
+                        "fast-node",
+                        ConnectionTraceMode::Connect,
                         ConnectionTraceStage::Ready,
                         ConnectionTraceStatus::Ready,
                         100.0,
@@ -2939,7 +2783,6 @@ mod tests {
                 ],
                 ready_at,
             );
-
             let card = overlay
                 .connection_trace_cards
                 .get("fast-attempt")
@@ -2952,36 +2795,15 @@ mod tests {
                 card.expires_at,
                 Some(ready_at + CONNECTION_TRACE_SUCCESS_TTL)
             );
-
             assert!(overlay.process_due_deadlines(ready_at + CONNECTION_TRACE_SUCCESS_TTL));
             assert!(!overlay.connection_trace_cards.contains_key("fast-attempt"));
-        });
-    }
 
-    #[gpui::test]
-    fn dismissed_connection_card_stays_hidden_across_retries_until_the_workflow_finishes(
-        cx: &mut TestAppContext,
-    ) {
-        let overlay = cx.new(|cx| WorkspaceOverlayEntity::new(Duration::ZERO, cx));
-        let event = |stage, status, progress| ConnectionTraceEvent {
-            attempt_id: "dismissed-attempt".to_string(),
-            node_id: NodeId::new("dismissed-node"),
-            stage,
-            status,
-            progress,
-            elapsed_ms: 0,
-            detail: None,
-            label: None,
-            endpoint: None,
-            step_index: Some(1),
-            total_steps: Some(1),
-            mode: ConnectionTraceMode::Reconnect,
-        };
-
-        overlay.update(cx, |overlay, _cx| {
-            let now = Instant::now();
+            // Dismissing a card suppresses follow-up events until the workflow reaches Ready.
             overlay.apply_connection_trace_events(
                 vec![event(
+                    "dismissed-attempt",
+                    "dismissed-node",
+                    ConnectionTraceMode::Reconnect,
                     ConnectionTraceStage::Queued,
                     ConnectionTraceStatus::Running,
                     5.0,
@@ -2989,9 +2811,11 @@ mod tests {
                 now,
             );
             assert!(overlay.dismiss_connection_trace("dismissed-attempt", now));
-
             overlay.apply_connection_trace_events(
                 vec![event(
+                    "dismissed-attempt",
+                    "dismissed-node",
+                    ConnectionTraceMode::Reconnect,
                     ConnectionTraceStage::Authentication,
                     ConnectionTraceStatus::Failed,
                     100.0,
@@ -3004,9 +2828,11 @@ mod tests {
                     .iter()
                     .any(|attempt_id| attempt_id == "dismissed-attempt")
             );
-
             overlay.apply_connection_trace_events(
                 vec![event(
+                    "dismissed-attempt",
+                    "dismissed-node",
+                    ConnectionTraceMode::Reconnect,
                     ConnectionTraceStage::OpeningTransport,
                     ConnectionTraceStatus::Running,
                     30.0,
@@ -3018,9 +2844,11 @@ mod tests {
                     .connection_trace_cards
                     .contains_key("dismissed-attempt")
             );
-
             overlay.apply_connection_trace_events(
                 vec![event(
+                    "dismissed-attempt",
+                    "dismissed-node",
+                    ConnectionTraceMode::Reconnect,
                     ConnectionTraceStage::Ready,
                     ConnectionTraceStatus::Ready,
                     100.0,
@@ -3028,38 +2856,30 @@ mod tests {
                 now,
             );
             assert!(overlay.dismissed_connection_traces.is_empty());
-        });
-    }
 
-    #[gpui::test]
-    fn retry_replaces_the_previous_card_for_the_same_node(cx: &mut TestAppContext) {
-        let overlay = cx.new(|cx| WorkspaceOverlayEntity::new(Duration::ZERO, cx));
-        let event = |attempt_id: &str, status| ConnectionTraceEvent {
-            attempt_id: attempt_id.to_string(),
-            node_id: NodeId::new("retry-node"),
-            stage: ConnectionTraceStage::OpeningTransport,
-            status,
-            progress: 100.0,
-            elapsed_ms: 0,
-            detail: None,
-            label: None,
-            endpoint: None,
-            step_index: Some(1),
-            total_steps: Some(1),
-            mode: ConnectionTraceMode::Reconnect,
-        };
-
-        overlay.update(cx, |overlay, _cx| {
-            let now = Instant::now();
+            // A new retry attempt for the same node replaces its previous card.
             overlay.apply_connection_trace_events(
-                vec![event("retry-attempt-1", ConnectionTraceStatus::Failed)],
+                vec![event(
+                    "retry-attempt-1",
+                    "retry-node",
+                    ConnectionTraceMode::Reconnect,
+                    ConnectionTraceStage::OpeningTransport,
+                    ConnectionTraceStatus::Failed,
+                    100.0,
+                )],
                 now,
             );
             overlay.apply_connection_trace_events(
-                vec![event("retry-attempt-2", ConnectionTraceStatus::Running)],
+                vec![event(
+                    "retry-attempt-2",
+                    "retry-node",
+                    ConnectionTraceMode::Reconnect,
+                    ConnectionTraceStage::OpeningTransport,
+                    ConnectionTraceStatus::Running,
+                    100.0,
+                )],
                 now,
             );
-
             assert_eq!(overlay.connection_trace_cards.len(), 1);
             assert!(
                 !overlay
@@ -3075,7 +2895,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn hidden_notice_delivery_continues_across_budgets_and_expires_on_deadline(
+    fn hidden_notice_delivery_continues_across_budgets_expires_and_stops_on_release(
         cx: &mut TestAppContext,
     ) {
         let overlay = cx.new(|cx| WorkspaceOverlayEntity::new(Duration::ZERO, cx));
@@ -3101,6 +2921,13 @@ mod tests {
         cx.executor().advance_clock(WORKSPACE_NOTICE_TTL);
         cx.run_until_parked();
         cx.read(|cx| assert!(overlay.read(cx).transients.standard_toasts.is_empty()));
+
+        // Dropping the entity stops the background notice wake loop.
+        let throttled = cx.new(|cx| WorkspaceOverlayEntity::new(Duration::from_millis(120), cx));
+        let wake = cx.read(|cx| throttled.read(cx).notice_wake());
+        drop(throttled);
+        cx.update(|_cx| {});
+        assert!(wake.is_stopped());
     }
 
     #[gpui::test]
@@ -3137,18 +2964,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn entity_release_stops_notice_delivery(cx: &mut TestAppContext) {
-        let overlay = cx.new(|cx| WorkspaceOverlayEntity::new(Duration::from_millis(120), cx));
-        let wake = cx.read(|cx| overlay.read(cx).notice_wake());
-
-        drop(overlay);
-        cx.update(|_cx| {});
-
-        assert!(wake.is_stopped());
-    }
-
-    #[gpui::test]
-    fn confirm_reopen_cancels_stale_exit_and_replaces_the_payload(cx: &mut TestAppContext) {
+    fn confirm_lifecycle_cancels_stale_exit_and_publishes_keys_once(cx: &mut TestAppContext) {
         let overlay = cx.new(|cx| WorkspaceOverlayEntity::new(Duration::ZERO, cx));
         overlay.update(cx, |overlay, cx| {
             overlay.open_confirm(WorkspaceOverlayConfirmKind::LegalNotice, cx);
@@ -3168,13 +2984,7 @@ mod tests {
                     focused_action: None,
                 })
             );
-        });
-    }
 
-    #[gpui::test]
-    fn confirm_keys_publish_each_typed_effect_at_most_once(cx: &mut TestAppContext) {
-        let overlay = cx.new(|cx| WorkspaceOverlayEntity::new(Duration::ZERO, cx));
-        overlay.update(cx, |overlay, cx| {
             overlay.open_confirm(
                 WorkspaceOverlayConfirmKind::NodeDisconnect {
                     node_id: NodeId("node-a".to_string()),

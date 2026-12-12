@@ -44,7 +44,7 @@ static HYPERLINK_ID_SUFFIX: AtomicU32 = AtomicU32::new(0);
 
 // Combining input does not advance the cursor, so neither screen size nor the
 // scrollback limit bounds its allocation. Retain the first 1 KiB of scalars.
-const MAX_ZEROWIDTH_CHARS: usize = 256;
+pub(crate) const MAX_ZEROWIDTH_CHARS: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -270,7 +270,13 @@ impl GridCell for Cell {
 
     #[inline]
     fn reset(&mut self, template: &Self) {
-        *self = Cell { bg: template.bg, ..Cell::default() };
+        self.c = ' ';
+        self.fg = Color::Named(NamedColor::Foreground);
+        self.bg = template.bg;
+        self.flags = Flags::empty();
+        if self.extra.is_some() {
+            self.extra = None;
+        }
     }
 }
 

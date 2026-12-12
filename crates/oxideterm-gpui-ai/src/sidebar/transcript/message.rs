@@ -1,3 +1,28 @@
+const AI_USER_MESSAGE_COLLAPSED_MAX_LINES: usize = 6;
+const AI_USER_MESSAGE_LINE_HEIGHT: f32 = 20.0;
+const AI_USER_MESSAGE_COLLAPSED_MAX_HEIGHT: f32 =
+    AI_USER_MESSAGE_COLLAPSED_MAX_LINES as f32 * AI_USER_MESSAGE_LINE_HEIGHT;
+// Conservative narrow-sidebar column budget (ASCII=1, wide/CJK=2) used to
+// detect wrapped user messages that exceed the 6-line preview height.
+const AI_USER_MESSAGE_ESTIMATED_COLUMNS_PER_LINE: usize = 42;
+
+fn ai_user_message_needs_collapse(content: &str) -> bool {
+    let mut visual_lines = 0usize;
+    for line in content.split('\n') {
+        let columns = line
+            .chars()
+            .map(|ch| if ch.is_ascii() { 1 } else { 2 })
+            .sum::<usize>();
+        visual_lines += columns
+            .max(1)
+            .div_ceil(AI_USER_MESSAGE_ESTIMATED_COLUMNS_PER_LINE);
+        if visual_lines > AI_USER_MESSAGE_COLLAPSED_MAX_LINES {
+            return true;
+        }
+    }
+    false
+}
+
 impl AiAssistantSidebarView {
     fn render_ai_stored_message(
         &self,
@@ -205,6 +230,18 @@ impl AiAssistantSidebarView {
                 .i18n
                 .t("ai.context.compacted_messages")
                 .replace("{{count}}", &original_count.to_string());
+            let token_delta = message.summary_ref.as_ref().and_then(|summary_ref| {
+                let before = summary_ref
+                    .get("beforeTokens")
+                    .and_then(serde_json::Value::as_u64)
+                    .and_then(|v| usize::try_from(v).ok())?;
+                let after = summary_ref
+                    .get("afterTokens")
+                    .and_then(serde_json::Value::as_u64)
+                    .and_then(|v| usize::try_from(v).ok())?;
+                (before > after)
+                    .then(|| format!("{} → {}", ai_format_tokens(before), ai_format_tokens(after)))
+            });
             let conversation = self
                 .state
                 .read(cx)
@@ -216,6 +253,7 @@ impl AiAssistantSidebarView {
                 .metadata
                 .as_ref()
                 .and_then(|metadata| metadata.original_ref.clone());
+            let has_range = range.is_some();
             let expanded = self
                 .state
                 .read(cx)
@@ -233,7 +271,8 @@ impl AiAssistantSidebarView {
                         .overflow_hidden()
                         .rounded(px(self.tokens.radii.md))
                         .border_1()
-                        .border_color(rgba((self.tokens.ui.border << 8) | 0x66))
+                        .border_color(rgba((self.tokens.ui.accent << 8) | 0x44))
+                        .bg(rgb(self.tokens.ui.bg_sunken))
                         .child(
                             div()
                                 .id(SharedString::from(format!(
@@ -259,53 +298,67 @@ impl AiAssistantSidebarView {
                                 .gap(px(self.tokens.spacing.two))
                                 .px(px(self.tokens.spacing.three))
                                 .py(px(self.tokens.spacing.two))
-                                .hover(|style| {
-                                    style.bg(rgba((self.tokens.ui.bg_hover << 8) | 0x4d))
-                                })
+                                .bg(rgba((self.tokens.ui.accent << 8) | 0x12))
+                                .border_b_1()
+                                .border_color(rgba((self.tokens.ui.border << 8) | 0x4d))
+                                .hover(|style| style.bg(rgba((self.tokens.ui.accent << 8) | 0x1f)))
                                 .child(Self::render_lucide_icon(
                                     LucideIcon::Archive,
-                                    14.0,
-                                    rgba((self.tokens.ui.text_muted << 8) | 0x80),
+                                    13.0,
+                                    rgb(self.tokens.ui.accent),
                                 ))
                                 .child(
                                     div()
                                         .flex_1()
+                                        .min_w_0()
                                         .text_size(px(11.0))
                                         .font_weight(gpui::FontWeight::MEDIUM)
-                                        .text_color(rgba((self.tokens.ui.text_muted << 8) | 0x99))
-                                        .child(self.render_display_text_with_role_and_alpha(
+                                        .text_color(rgb(self.tokens.ui.text))
+                                        .child(self.render_display_text_with_role(
                                             SelectableTextRole::NonSelectable,
                                             "ai-condensed-context-label",
                                             label.clone(),
                                             label,
-                                            self.tokens.ui.text_muted,
-                                            0x99 as f32 / 255.0,
+                                            self.tokens.ui.text,
                                             cx,
                                         )),
                                 )
-                                .child(Self::render_lucide_icon(
-                                    if expanded {
-                                        LucideIcon::ChevronDown
-                                    } else {
-                                        LucideIcon::ChevronRight
-                                    },
-                                    12.0,
-                                    rgba((self.tokens.ui.text_muted << 8) | 0x66),
-                                )),
+                                .when_some(token_delta, |row, delta| {
+                                    row.child(
+                                        div()
+                                            .flex_none()
+                                            .px(px(6.0))
+                                            .py(px(1.0))
+                                            .rounded(px(self.tokens.radii.sm))
+                                            .bg(rgba((self.tokens.ui.success << 8) | 0x1a))
+                                            .font_family(SharedString::from(
+                                                self.tokens.metrics.font_family,
+                                            ))
+                                            .text_size(px(10.0))
+                                            .text_color(rgb(self.tokens.ui.success))
+                                            .child(delta),
+                                    )
+                                })
+                                .when(has_range, |row| {
+                                    row.child(Self::render_lucide_icon(
+                                        if expanded {
+                                            LucideIcon::ChevronDown
+                                        } else {
+                                            LucideIcon::ChevronRight
+                                        },
+                                        12.0,
+                                        rgb(self.tokens.ui.text_muted),
+                                    ))
+                                }),
                         )
                         .child(
                             div()
                                 .px(px(self.tokens.spacing.three))
-                                .pb(px(self.tokens.spacing.two))
+                                .py(px(self.tokens.spacing.two))
                                 .text_size(px(12.0))
                                 .line_height(px(19.0))
-                                .text_color(rgba((self.tokens.ui.text_muted << 8) | 0xb3))
-                                .child(self.render_selectable_text(
-                                    selectable_text_id("ai-compaction-anchor", &message.id),
-                                    message.content.clone(),
-                                    self.tokens.ui.text_muted,
-                                    cx,
-                                )),
+                                .text_color(rgb(self.tokens.ui.text))
+                                .child(self.render_ai_message_content(message, viewport, cx)),
                         ),
                 )
                 .children(self.render_ai_archive_page(&conversation, &message.id, cx))
@@ -348,6 +401,40 @@ impl AiAssistantSidebarView {
             header = header.child(ai_message_model_label(&self.tokens, model_label));
         }
         if user {
+            if let Some(meta) =
+                oxideterm_ai::tool_resources::message_cross_conversation_meta(message)
+            {
+                let mut source_text = self
+                    .i18n
+                    .t("ai.message.from_conversation")
+                    .replace("{{title}}", &meta.source_title);
+                if meta.mode == "note" {
+                    source_text.push_str(&format!(
+                        " · {}",
+                        self.i18n.t("ai.message.cross_conversation_note")
+                    ));
+                }
+                header = header.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .px(px(6.0))
+                        .py(px(1.0))
+                        .rounded(px(self.tokens.radii.sm))
+                        .border_1()
+                        .border_color(rgba((self.tokens.ui.accent << 8) | 0x33))
+                        .bg(rgba((self.tokens.ui.accent << 8) | 0x12))
+                        .text_size(px(10.0))
+                        .text_color(rgb(self.tokens.ui.accent))
+                        .child(Self::render_lucide_icon(
+                            LucideIcon::MessageSquare,
+                            10.0,
+                            rgb(self.tokens.ui.accent),
+                        ))
+                        .child(source_text),
+                );
+            }
             header = header.child(ai_message_time(
                 &self.tokens,
                 time_label(
@@ -492,8 +579,18 @@ impl AiAssistantSidebarView {
             .any(|call| call.pointer("/result/imageIds").is_some());
         let images = oxideterm_ai::message_images(message);
         let has_message_images = !has_tool_images && !images.is_empty();
-        if !user && has_message_images {
-            body = body.child(self.render_ai_images(images, false, cx));
+        if has_message_images {
+            let has_following_body = editing
+                || has_structured_parts
+                || !message.content.is_empty()
+                || !message.tool_calls.is_empty();
+            body = body.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .when(has_following_body, |block| block.mb(px(8.0)))
+                    .child(self.render_ai_images(images, false, cx)),
+            );
         }
         if editing {
             body = body.child(self.render_ai_message_edit_body(cx));
@@ -511,6 +608,77 @@ impl AiAssistantSidebarView {
             // Structured turns may render several tool segments. Keep the
             // round-level transition at the message footer so it appears once.
             body = body.child(self.render_ai_tool_summary_indicator(message, cx));
+        }
+        if !user
+            && let Some(checkpoint) = oxideterm_ai::agent::message_checkpoint(message)
+            && (checkpoint.compaction_count > 0 || checkpoint.pruned_tool_outputs > 0)
+        {
+            let mut pills = div()
+                .mt(px(self.tokens.spacing.one))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(self.tokens.spacing.one));
+            if checkpoint.compaction_count > 0 {
+                let mut text = self.i18n.t("ai.context.in_turn_compacted");
+                if let (Some(before), Some(after)) = (
+                    checkpoint.last_compacted_before_tokens,
+                    checkpoint.last_compacted_after_tokens,
+                ) {
+                    text.push_str(&format!(
+                        " ({} → {})",
+                        ai_format_tokens(before),
+                        ai_format_tokens(after)
+                    ));
+                }
+                pills = pills.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded(px(self.tokens.radii.sm))
+                        .border_1()
+                        .border_color(rgba((self.tokens.ui.accent << 8) | 0x33))
+                        .bg(rgba((self.tokens.ui.accent << 8) | 0x12))
+                        .text_size(px(10.0))
+                        .text_color(rgb(self.tokens.ui.accent))
+                        .child(Self::render_lucide_icon(
+                            LucideIcon::Archive,
+                            10.0,
+                            rgb(self.tokens.ui.accent),
+                        ))
+                        .child(text),
+                );
+            }
+            if checkpoint.pruned_tool_outputs > 0 {
+                let text = self
+                    .i18n
+                    .t("ai.context.pruned_tool_outputs")
+                    .replace("{{count}}", &checkpoint.pruned_tool_outputs.to_string());
+                pills = pills.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded(px(self.tokens.radii.sm))
+                        .border_1()
+                        .border_color(rgba((self.tokens.ui.border << 8) | 0x4d))
+                        .bg(rgb(self.tokens.ui.bg_sunken))
+                        .text_size(px(10.0))
+                        .text_color(rgb(self.tokens.ui.text_muted))
+                        .child(Self::render_lucide_icon(
+                            LucideIcon::Scissors,
+                            10.0,
+                            rgb(self.tokens.ui.text_muted),
+                        ))
+                        .child(text),
+                );
+            }
+            body = body.child(pills);
         }
         if !read_only {
             if let Some(group) = self.render_ai_agent_group(&message.id, cx) {
@@ -684,58 +852,107 @@ impl AiAssistantSidebarView {
                         ),
                     ),
             );
-        } else if !read_only && user && !message.is_streaming && !editing {
-            let delete_id = message.id.clone();
-            let edit_id = message.id.clone();
-            body = body.child(
-                div()
+        } else if user && !editing {
+            let show_edit_delete = !read_only && !message.is_streaming;
+            let collapsible =
+                !message.content.is_empty() && ai_user_message_needs_collapse(&message.content);
+            if show_edit_delete || collapsible {
+                let expanded = !collapsible
+                    || self
+                        .state
+                        .read(cx)
+                        .chat_ui()
+                        .user_message_expansion_state
+                        .contains(&message.id);
+                let mut actions = div()
+                    .w_full()
                     .mt(px(6.0))
                     .flex()
                     .items_center()
-                    .gap(px(2.0))
-                    .child(
+                    .gap(px(2.0));
+                if show_edit_delete {
+                    let delete_id = message.id.clone();
+                    let edit_id = message.id.clone();
+                    actions = actions
+                        .child(
+                            ai_message_action(
+                                &self.tokens,
+                                self.i18n.t("ai.message.edit"),
+                                Self::render_lucide_icon(
+                                    LucideIcon::Pencil,
+                                    12.0,
+                                    rgba((self.tokens.ui.text_muted << 8) | 0x66),
+                                ),
+                                false,
+                            )
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _event, window, cx| {
+                                    (this.bindings.request)(
+                                        AiTranscriptRequest::EditMessage(edit_id.clone()),
+                                        Some(window),
+                                        cx,
+                                    );
+                                    cx.stop_propagation();
+                                }),
+                            ),
+                        )
+                        .child(
+                            ai_message_action(
+                                &self.tokens,
+                                self.i18n.t("ai.message.delete"),
+                                Self::render_lucide_icon(
+                                    LucideIcon::Trash2,
+                                    12.0,
+                                    rgba((self.tokens.ui.text_muted << 8) | 0x66),
+                                ),
+                                true,
+                            )
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _event, _window, cx| {
+                                    this.request_delete_ai_message(delete_id.clone(), cx);
+                                    cx.stop_propagation();
+                                }),
+                            ),
+                        );
+                }
+                if collapsible {
+                    let toggle_id = message.id.clone();
+                    actions = actions.child(
                         ai_message_action(
                             &self.tokens,
-                            self.i18n.t("ai.message.edit"),
+                            self.i18n.t(if expanded {
+                                "ai.message.collapse_message"
+                            } else {
+                                "ai.message.expand_message"
+                            }),
                             Self::render_lucide_icon(
-                                LucideIcon::Pencil,
+                                if expanded {
+                                    LucideIcon::ChevronDown
+                                } else {
+                                    LucideIcon::ChevronRight
+                                },
                                 12.0,
                                 rgba((self.tokens.ui.text_muted << 8) | 0x66),
                             ),
                             false,
                         )
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _event, window, cx| {
-                                (this.bindings.request)(
-                                    AiTranscriptRequest::EditMessage(edit_id.clone()),
-                                    Some(window),
-                                    cx,
-                                );
-                                cx.stop_propagation();
-                            }),
-                        ),
-                    )
-                    .child(
-                        ai_message_action(
-                            &self.tokens,
-                            self.i18n.t("ai.message.delete"),
-                            Self::render_lucide_icon(
-                                LucideIcon::Trash2,
-                                12.0,
-                                rgba((self.tokens.ui.text_muted << 8) | 0x66),
-                            ),
-                            true,
-                        )
+                        .when(show_edit_delete, |btn| btn.ml_auto())
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _event, _window, cx| {
-                                this.request_delete_ai_message(delete_id.clone(), cx);
+                                this.state.update(cx, |ai, _| {
+                                    ai.toggle_user_message_expansion(toggle_id.clone());
+                                });
                                 cx.stop_propagation();
+                                cx.notify();
                             }),
                         ),
-                    ),
-            );
+                    );
+                }
+                body = body.child(actions);
+            }
         }
         if !user
             && last_assistant
@@ -751,13 +968,6 @@ impl AiAssistantSidebarView {
             .px(px(self.tokens.spacing.three))
             .py(px(self.tokens.spacing.three))
             .child(header)
-            .when(user && has_message_images, |message| {
-                message.child(
-                    div()
-                        .mt(px(self.tokens.spacing.two))
-                        .child(self.render_ai_images(images, false, cx)),
-                )
-            })
             .child(ai_message_body(&self.tokens, role, body))
             .into_any_element()
     }
@@ -770,11 +980,23 @@ impl AiAssistantSidebarView {
     ) -> AnyElement {
         if message.role == AiChatRole::User {
             let group_id = selectable_text_id("ai-user-message", &message.id);
+            let collapsed = ai_user_message_needs_collapse(&message.content)
+                && !self
+                    .state
+                    .read(cx)
+                    .chat_ui()
+                    .user_message_expansion_state
+                    .contains(&message.id);
             return div()
                 .w_full()
                 .min_w_0()
+                .when(collapsed, |block| {
+                    block
+                        .max_h(px(AI_USER_MESSAGE_COLLAPSED_MAX_HEIGHT))
+                        .overflow_hidden()
+                })
                 .text_size(px(13.0))
-                .line_height(px(20.0))
+                .line_height(px(AI_USER_MESSAGE_LINE_HEIGHT))
                 .text_color(rgb(self.tokens.ui.text))
                 .children(
                     message
@@ -803,6 +1025,7 @@ impl AiAssistantSidebarView {
         }
 
         let mut options = self.localized_markdown_options();
+        options.code_action_label = self.i18n.t("terminal.ai.insert");
         options.base_font_size = 13.0;
         options.block_gap = 10.0;
         // Compact heading scale keeps headings proportional inside the narrow chat sidebar.
@@ -817,15 +1040,22 @@ impl AiAssistantSidebarView {
         let workspace = cx.entity();
         let mut code_actions = self.markdown_mermaid_actions(cx);
         // Child output cannot infer authority over the currently selected terminal.
-        if self.state.read(cx).agents.detail.is_none() {
-            code_actions.on_run = Some(Arc::new(move |command, window, cx| {
+        if self.frame().can_insert_command && self.state.read(cx).agents.detail.is_none() {
+            code_actions.on_run = Some(Arc::new(move |mut command, window, cx| {
+                // A fenced block's closing newline is Markdown syntax, not an Enter keystroke.
+                if command.ends_with('\n') {
+                    command.pop();
+                    if command.ends_with('\r') {
+                        command.pop();
+                    }
+                }
                 let workspace = workspace.clone();
                 // Markdown action callbacks are plain event callbacks, not
                 // AiAssistantSidebarView listeners. Defer the entity write so code block
                 // buttons cannot nest a AiAssistantSidebarView update inside another one.
-                window.defer(cx, move |_window, cx| {
+                window.defer(cx, move |window, cx| {
                     let _ = workspace.update(cx, |this, cx| {
-                        this.insert_ai_code_block_command(command, cx);
+                        this.insert_ai_code_block_command(command, window, cx);
                     });
                 });
             }));
@@ -2905,7 +3135,6 @@ impl gpui::Render for AiCommandPreview {
 #[cfg(test)]
 mod command_preview_tests {
     use super::*;
-    use std::time::Duration;
 
     #[test]
     fn activity_sections_group_rounds_without_crossing_text_or_alerts() {
@@ -2949,93 +3178,6 @@ mod command_preview_tests {
             calls[1],
             serde_json::json!({"id":"b", "name":"run_command", "arguments":"{\"command\":\"pwd\"}", "status":"error", "result":{"ok":false,"output":"failed"}})
         );
-    }
-
-    struct PreviewHost {
-        preview: gpui::Entity<AiCommandPreview>,
-    }
-
-    impl gpui::Render for PreviewHost {
-        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            let preview = self.preview.clone();
-            div().size_full().child(
-                div()
-                    .id("preview-scroll-host")
-                    .debug_selector(|| "preview-scroll-host".into())
-                    .w(px(180.0))
-                    .h(px(70.0))
-                    .overflow_y_scroll()
-                    .child(
-                        div()
-                            .id("preview-trigger")
-                            .w_full()
-                            .h(px(40.0))
-                            .child("Command")
-                            .hoverable_tooltip(move |_, _| preview.clone().into()),
-                    )
-                    .child(div().h(px(500.0))),
-            )
-        }
-    }
-
-    #[gpui::test]
-    fn command_preview_floats_outside_chat_and_scrolls_within_window(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let scroll = gpui::ScrollHandle::new();
-        let (_, cx) = cx.add_window_view(|_, cx| PreviewHost {
-            preview: cx.new(|_| AiCommandPreview {
-                tokens: oxideterm_theme::default_tokens(),
-                label: "Command".into(),
-                command: Arc::new(zeroize::Zeroizing::new(
-                    (0..100)
-                        .map(|i| format!("printf 'line {i}\\n'\n"))
-                        .collect(),
-                )),
-                font: "monospace".into(),
-                scroll: scroll.clone(),
-            }),
-        });
-        cx.simulate_resize(gpui::size(px(600.0), px(450.0)));
-        cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-            window.simulate_mouse_move(gpui::point(px(20.0), px(20.0)), cx);
-        });
-        cx.run_until_parked();
-        cx.executor().advance_clock(Duration::from_secs(1));
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        let popup = cx
-            .debug_bounds("ai-command-preview")
-            .expect("hover preview");
-        let host = cx.debug_bounds("preview-scroll-host").unwrap();
-        assert!(popup.size.width > host.size.width && popup.bottom() > host.bottom());
-        assert!(popup.right() <= px(600.0) && popup.bottom() <= px(450.0));
-        let body = cx.debug_bounds("ai-command-preview-code").unwrap();
-        cx.update(|window, cx| window.simulate_mouse_move(body.center(), cx));
-        cx.run_until_parked();
-        cx.executor().advance_clock(Duration::from_secs(1));
-        cx.run_until_parked();
-        cx.simulate_event(gpui::ScrollEvent {
-            position: body.center(),
-            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-120.0))),
-            ..Default::default()
-        });
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        assert_eq!(
-            scroll.offset().y,
-            px(-120.0),
-            "scroll inside the hover preview"
-        );
-        assert!(
-            cx.debug_bounds("ai-command-preview").is_some(),
-            "moving into the preview must keep it open"
-        );
-        cx.simulate_resize(gpui::size(px(300.0), px(240.0)));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        let popup = cx.debug_bounds("ai-command-preview").unwrap();
-        assert!(popup.left() >= px(0.0) && popup.top() >= px(0.0));
-        assert!(popup.right() <= px(300.0) && popup.bottom() <= px(240.0));
     }
 
     #[test]

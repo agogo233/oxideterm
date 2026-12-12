@@ -120,6 +120,16 @@ impl<T: GridCell> Storage<T> {
         self.inner.truncate(self.len);
     }
 
+    /// Release excess outer row-slot capacity after an explicit history purge or
+    /// scrollback limit reduction without reallocating during normal scrolling.
+    #[inline]
+    pub fn shrink_capacity(&mut self) {
+        self.truncate();
+        if self.inner.capacity() > self.len.saturating_add(MAX_CACHE_SIZE) {
+            self.inner.shrink_to_fit();
+        }
+    }
+
     /// Dynamically grow the storage buffer at runtime.
     #[inline]
     pub fn initialize(&mut self, additional_rows: usize, columns: usize)
@@ -148,13 +158,14 @@ impl<T: GridCell> Storage<T> {
         self.inner.swap(a, b);
     }
 
-    pub fn compact_history<D>(&mut self, history: Line, screen: Line, template: &T)
+    pub fn compact_history<D>(&mut self, history: Line, screen: Line, template: &T,
+        pack: impl FnOnce(&mut Row<T>, Option<T::History>) -> Option<(Vec<T>, usize)>)
     where T: crate::term::cell::ResetDiscriminant<D>, D: PartialEq {
         let indices = [self.compute_index(history), self.compute_index(screen)];
         let [history, screen] = self.inner.get_disjoint_mut(indices)
             .expect("retained history and exposed screen rows are distinct");
         let reuse = screen.take_history();
-        if let Some((buffer, occ)) = history.compact_reusing(reuse) {
+        if let Some((buffer, occ)) = pack(history, reuse) {
             screen.recycle(buffer, occ, template);
         } else {
             screen.reset(template);
@@ -228,6 +239,13 @@ impl<T: GridCell> Storage<T> {
 
         self.inner.rotate_left(self.zero);
         self.zero = 0;
+    }
+
+    /// Approximate total bytes allocated for this ring buffer and its stored rows.
+    pub(super) fn memory_bytes(&self) -> usize {
+        let row_slots = self.inner.capacity() * mem::size_of::<Row<T>>();
+        let row_heaps: usize = self.inner.iter().map(Row::heap_bytes).sum();
+        row_slots.saturating_add(row_heaps)
     }
 }
 
@@ -748,6 +766,19 @@ mod tests {
         storage.rotate(2);
 
         assert!(storage.zero < storage.inner.len());
+    }
+
+    #[test]
+    fn shrink_capacity_releases_excess_outer_slots() {
+        let mut storage: Storage<char> = Storage::with_capacity(24, 4);
+        storage.initialize(4_000, 4);
+        assert!(storage.inner.capacity() >= 4_024);
+
+        storage.shrink_lines(4_000);
+        storage.shrink_capacity();
+
+        assert_eq!(storage.len(), 24);
+        assert!(storage.inner.capacity() <= 24 + MAX_CACHE_SIZE);
     }
 
     fn filled_row(content: char) -> Row<char> {

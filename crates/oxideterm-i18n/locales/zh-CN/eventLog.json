@@ -219,6 +219,8 @@
       "telnet_control": "Telnet 控制",
       "mosh_connect": "连接 Mosh",
       "mosh_disconnect": "断开 Mosh",
+      "et_connect": "连接 Eternal Terminal",
+      "et_disconnect": "断开 Eternal Terminal",
       "serial_connect": "连接串口",
       "serial_disconnect": "断开串口",
       "serial_send": "串口发送",
@@ -279,6 +281,7 @@
       "host_trust_add": "信任主机密钥",
       "host_trust_remove": "移除受信任的主机密钥",
       "connection_dispatch_receive": "接收连接请求",
+      "show_target": "在工作台中查看",
       "audit_view": "查看审计",
       "credential_delete": "删除凭据",
       "ssh_node_state": "更改 SSH 节点状态",
@@ -353,6 +356,7 @@
       "rdp": "RDP",
       "vnc": "VNC",
       "mosh": "Mosh",
+      "et": "Eternal Terminal",
       "telnet": "Telnet"
     },
     "objects": {
@@ -369,6 +373,7 @@
       "serial_profiles": "串口配置",
       "telnet_profiles": "Telnet 配置",
       "mosh_profiles": "Mosh 配置",
+      "et_profiles": "Eternal Terminal 配置",
       "sftp_profiles": "SFTP 配置",
       "remote_desktop_profiles": "远程桌面配置",
       "ftp_profiles": "FTP 配置"

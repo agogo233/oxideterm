@@ -5,9 +5,9 @@ workspace = true
 name = "oxideterm-gpui-settings-view"
 edition.workspace = true
 license.workspace = true
-version.workspace = true
-
+version = "0.1.0"
 [dependencies]
+oxideterm-environment = { path = "../oxideterm-environment" }
 anyhow.workspace = true
 chrono.workspace = true
 gpui.workspace = true
@@ -18,6 +18,7 @@ oxideterm-gpui-editor = { path = "../oxideterm-gpui-editor" }
 oxideterm-gpui-markdown = { path = "../oxideterm-gpui-markdown" }
 oxideterm-gpui-platform = { path = "../oxideterm-gpui-platform" }
 oxideterm-gpui-ui = { path = "../oxideterm-gpui-ui" }
+oxideterm-gpui-terminal-view = { path = "../oxideterm-gpui-terminal-view" }
 oxideterm-i18n = { path = "../oxideterm-i18n" }
 oxideterm-render-policy = { path = "../oxideterm-render-policy" }
 oxideterm-settings = { path = "../oxideterm-settings" }
@@ -31,12 +32,16 @@ sha2.workspace = true
 zeroize.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+oxideterm-atomic-file = { path = "../oxideterm-atomic-file" }
+tracing.workspace = true
 oxideterm-audit = { path = "../oxideterm-audit" }
 oxideterm-background-media = { path = "../oxideterm-background-media" }
 oxideterm-connections = { path = "../oxideterm-connections" }
 oxideterm-gpui-background = { path = "../oxideterm-gpui-background" }
 oxideterm-gpui-terminal = { path = "../oxideterm-gpui-terminal" }
+oxideterm-plugin-manifest = { path = "../oxideterm-plugin-manifest" }
 oxideterm-portable-runtime = { path = "../oxideterm-portable-runtime" }
+oxideterm-secret-store = { path = "../oxideterm-secret-store" }
 oxideterm-public-mcp = { path = "../oxideterm-public-mcp" }
 oxideterm-skills = { path = "../oxideterm-skills" }
 oxideterm-ssh = { path = "../oxideterm-ssh" }
@@ -44,6 +49,7 @@ oxideterm-terminal = { path = "../oxideterm-terminal" }
 oxideterm-terminal-triggers = { path = "../oxideterm-terminal-triggers" }
 oxideterm-workspace = { path = "../oxideterm-workspace" }
 tokio.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

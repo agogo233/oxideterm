@@ -351,7 +351,11 @@ impl<S: KeybindingOwner> KeybindingPageView<'_, S> {
 
     pub fn settings_keybindings_section(&self, section: SettingsSectionId, cx: &App) -> AnyElement {
         let settings = self.settings;
-        let modified = settings.keybindings.overrides.len();
+        let modified = self
+            .catalog
+            .iter()
+            .filter(|a| settings.keybindings.overrides.contains_key(a.id.as_ref()))
+            .count();
         let section_index = match section {
             SettingsSectionId::KeybindingsToolbar => return self.keybinding_toolbar(modified, cx),
             SettingsSectionId::KeybindingsScope(scope_index) => scope_index + 1,
@@ -459,6 +463,14 @@ impl<S: KeybindingOwner> KeybindingPageView<'_, S> {
         let selected = self.state.read(cx).shortcuts().keybinding_scope_filter();
         let mut filters = div().flex().flex_wrap().gap(px(4.0)).max_w_full();
         for filter in SettingsKeybindingScopeFilter::all().iter().copied() {
+            if filter != SettingsKeybindingScopeFilter::All
+                && !self
+                    .catalog
+                    .iter()
+                    .any(|a| settings_keybinding_scope_matches(filter, a.scope))
+            {
+                continue;
+            }
             let active = filter == selected;
             let item = oxideterm_gpui_ui::segmented_control_item(
                 self.tokens,
@@ -1040,25 +1052,10 @@ impl<S: KeybindingOwner> KeybindingPageView<'_, S> {
                     .into_any_element(),
                 description: None,
                 cancel_label: div()
-                    // Dialog action labels mirror browser select-none buttons.
-                    .child(self.render_display_text_with_role(
-                        KeybindingTextRole::NonSelectable,
-                        "settings-keybindings-reset-dialog",
-                        "cancel",
-                        self.i18n.t("common.actions.cancel"),
-                        self.tokens.ui.text,
-                        cx,
-                    ))
+                    .child(self.i18n.t("common.actions.cancel"))
                     .into_any_element(),
                 confirm_label: div()
-                    .child(self.render_display_text_with_role(
-                        KeybindingTextRole::NonSelectable,
-                        "settings-keybindings-reset-dialog",
-                        "confirm",
-                        self.i18n.t("settings_view.keybindings.reset_all"),
-                        self.tokens.ui.text,
-                        cx,
-                    ))
+                    .child(self.i18n.t("settings_view.keybindings.reset_all"))
                     .into_any_element(),
             },
             confirm.focused_action,

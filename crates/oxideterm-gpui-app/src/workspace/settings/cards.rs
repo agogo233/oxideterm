@@ -300,7 +300,10 @@ impl WorkspaceApp {
             }
             SettingsInput::PortableCurrentPassword
             | SettingsInput::PortableNewPassword
-            | SettingsInput::PortableConfirmPassword => {}
+            | SettingsInput::PortableConfirmPassword
+            | SettingsInput::VaultCurrentPassword
+            | SettingsInput::VaultNewPassword
+            | SettingsInput::VaultConfirmPassword => {}
             SettingsInput::AppLockCurrentPassword
             | SettingsInput::AppLockNewPassword
             | SettingsInput::AppLockConfirmPassword => {}
@@ -311,8 +314,14 @@ impl WorkspaceApp {
             | SettingsInput::ManagedKeyPastePrivateKey
             | SettingsInput::ManagedKeyPastePassphrase
             | SettingsInput::ManagedKeyRenameName
-            | SettingsInput::ConnectionImportTargetGroup => {}
+            | SettingsInput::ConnectionImportTargetGroup
+            | SettingsInput::ConnectionImportMasterPassword => {}
             SettingsInput::LocalPrivilegeLabel
+            | SettingsInput::LoginName
+            | SettingsInput::LoginKey
+            | SettingsInput::LoginAgentEndpoint
+            | SettingsInput::LoginCertificate
+            | SettingsInput::LoginSecret
             | SettingsInput::TotpName
             | SettingsInput::TotpSecret
             | SettingsInput::TotpPattern

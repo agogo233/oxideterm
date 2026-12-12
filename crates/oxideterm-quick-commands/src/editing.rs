@@ -24,6 +24,7 @@ pub struct QuickCommandDraft {
     pub host_patterns: Option<Vec<String>>,
     pub match_field: Option<QuickCommandMatchField>,
     pub confirmation: Option<QuickCommandConfirmationPolicy>,
+    pub send_enter: Option<bool>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -124,6 +125,7 @@ pub fn upsert_quick_command(
     let existing_confirmation = existing
         .map(|command| command.confirmation)
         .unwrap_or_default();
+    let existing_send_enter = existing.map(|command| command.send_enter).unwrap_or(true);
     let existing_sort_order = existing
         .map(|command| command.sort_order)
         .unwrap_or_else(|| next_command_sort_order(commands));
@@ -162,6 +164,7 @@ pub fn upsert_quick_command(
                 }),
         },
         confirmation: draft.confirmation.unwrap_or(existing_confirmation),
+        send_enter: draft.send_enter.unwrap_or(existing_send_enter),
         sort_order: existing_sort_order,
         created_at: existing_created_at.unwrap_or(now),
         updated_at: now,
@@ -290,7 +293,9 @@ pub fn quick_command_available_for_target(
     target: &QuickCommandTargetContext,
 ) -> bool {
     let protocol_matches = command.availability.protocols.is_empty()
-        || command.availability.protocols.contains(&target.protocol);
+        || target
+            .protocol
+            .is_some_and(|protocol| command.availability.protocols.contains(&protocol));
     let target_fields = match command.availability.match_field {
         QuickCommandMatchField::All => crate::quick_command_target_match_fields(target),
         QuickCommandMatchField::Host => target
@@ -373,6 +378,7 @@ mod tests {
             parameters: Vec::new(),
             availability: QuickCommandAvailability::default(),
             confirmation: QuickCommandConfirmationPolicy::Inherit,
+            send_enter: true,
             sort_order: 0,
             created_at: 7,
             updated_at: 7,
@@ -391,6 +397,7 @@ mod tests {
                 host_patterns: Some(vec![" *.example.com ".to_string()]),
                 match_field: None,
                 confirmation: None,
+                send_enter: None,
             },
             11,
         ));
@@ -422,6 +429,7 @@ mod tests {
                 match_field: QuickCommandMatchField::ConnectionName,
             },
             confirmation: QuickCommandConfirmationPolicy::Always,
+            send_enter: false,
             sort_order: 0,
             created_at: 7,
             updated_at: 7,
@@ -441,6 +449,7 @@ mod tests {
                 host_patterns: None,
                 match_field: None,
                 confirmation: None,
+                send_enter: None,
             },
             11,
         ));
@@ -461,6 +470,7 @@ mod tests {
             commands[0].confirmation,
             QuickCommandConfirmationPolicy::Always
         );
+        assert!(!commands[0].send_enter);
     }
 
     #[test]

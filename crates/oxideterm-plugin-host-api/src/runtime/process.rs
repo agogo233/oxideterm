@@ -8,6 +8,7 @@ use super::*;
 use tokio::sync::{Notify, mpsc};
 
 const PROCESS_OUTPUT_QUEUE_CAPACITY: usize = 32;
+const EXECUTABLE_BUSY_RETRY_DELAYS_MS: [u64; 5] = [5, 10, 20, 40, 80];
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -19,11 +20,38 @@ fn build_process_command(executable: &Path) -> Result<tokio::process::Command, P
     Ok(tokio::process::Command::new(executable.as_os_str()))
 }
 
+pub(super) async fn retry_on_executable_file_busy<T>(
+    mut spawn: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    let mut retries = EXECUTABLE_BUSY_RETRY_DELAYS_MS.into_iter();
+    loop {
+        match spawn() {
+            Ok(value) => return Ok(value),
+            // On Linux, a concurrent fork() in another thread can temporarily inherit
+            // a just-closed write fd for a newly unpacked or written executable,
+            // causing execve() to fail transiently with ETXTBSY until the child execs.
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                let Some(delay_ms) = retries.next() else {
+                    return Err(error);
+                };
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 pub struct NativeProcessPluginRuntime {
+    pub(super) discovery_resources: super::discovery_resources::DiscoveryResources,
+    pub(super) discovery_invalidation_sink: Option<Arc<dyn Fn(PluginEvent) + Send + Sync>>,
+    pub(super) discovery_providers:
+        Vec<oxideterm_plugin_manifest::discovery::NativePluginDiscoveryProviderDef>,
+    pub(super) next_discovery_request: u64,
     plugin_dir: PathBuf,
     entry: String,
     pub(super) supervisor: PluginRuntimeSupervisorState,
     pub(super) generation: u64,
+    pub(super) last_completed_discovery_request: u64,
     pub(super) child: Option<Child>,
     stdin: Option<ChildStdin>,
     output: Option<mpsc::Receiver<Result<Zeroizing<String>, PluginError>>>,
@@ -60,9 +88,14 @@ impl NativeProcessPluginRuntime {
     ) -> Self {
         Self {
             plugin_dir: plugin_dir.into(),
+            discovery_resources: Default::default(),
+            discovery_invalidation_sink: None,
+            discovery_providers: Vec::new(),
+            next_discovery_request: 0,
             entry: entry.into(),
             supervisor: PluginRuntimeSupervisorState::new(plugin_id, lifecycle_timeout),
             generation: 0,
+            last_completed_discovery_request: 0,
             child: None,
             stdin: None,
             output: None,
@@ -121,12 +154,32 @@ impl NativeProcessPluginRuntime {
                 // process-backed plugins; stdio remains captured via pipes.
                 command.creation_flags(CREATE_NO_WINDOW);
             }
-            let mut child = command.spawn().map_err(|error| {
-                PluginError::runtime(
-                    "process_spawn_failed",
-                    format!("Cannot start native plugin process: {error}"),
-                )
-            })?;
+            let plugin_label = self
+                .plugin_dir
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("<plugin>")
+                .to_owned();
+            let mut child = retry_on_executable_file_busy(|| command.spawn())
+                .await
+                .map_err(|error| {
+                    tracing::error!(
+                        plugin = %plugin_label,
+                        entry = %self.entry,
+                        error = %error,
+                        "Failed to start native plugin process"
+                    );
+                    PluginError::runtime(
+                        "process_spawn_failed",
+                        format!("Cannot start native plugin process: {error}"),
+                    )
+                })?;
+            tracing::info!(
+                plugin = %plugin_label,
+                entry = %self.entry,
+                pid = child.id(),
+                "Started native plugin process"
+            );
             let stdin = child.stdin.take().ok_or_else(|| {
                 PluginError::runtime(
                     "process_stdin_unavailable",
@@ -168,10 +221,52 @@ impl NativeProcessPluginRuntime {
                     }
                 }
             }));
-            if let Some(mut stderr) = child.stderr.take() {
-                // Drain diagnostics without retaining potentially sensitive plugin text.
+            if let Some(stderr) = child.stderr.take() {
+                let stderr_plugin = plugin_label.clone();
+                // Forward bounded, redacted plugin stderr lines into tracing so crashes
+                // and protocol errors appear in oxideterm-native.log without retaining secrets
+                // or letting verbose plugins block on a full pipe.
                 self.stderr_reader = Some(tokio::spawn(async move {
-                    let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
+                    const MAX_LOGGED_LINES: usize = 200;
+                    const MAX_LINE_BYTES: usize = 1024;
+                    let mut reader = BufReader::new(stderr);
+                    let mut logged = 0usize;
+                    let mut buf = Vec::new();
+                    loop {
+                        buf.clear();
+                        match tokio::io::AsyncBufReadExt::read_until(&mut reader, b'\n', &mut buf)
+                            .await
+                        {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => {
+                                if logged < MAX_LOGGED_LINES {
+                                    let truncated = if buf.len() > MAX_LINE_BYTES {
+                                        &buf[..MAX_LINE_BYTES]
+                                    } else {
+                                        &buf[..]
+                                    };
+                                    let raw = String::from_utf8_lossy(truncated);
+                                    let trimmed = raw.trim();
+                                    if !trimmed.is_empty() {
+                                        let redacted = oxideterm_audit::redact(trimmed);
+                                        tracing::warn!(
+                                            plugin = %stderr_plugin,
+                                            stderr = %redacted.as_str(),
+                                            "Native plugin stderr"
+                                        );
+                                        logged += 1;
+                                        if logged == MAX_LOGGED_LINES {
+                                            tracing::warn!(
+                                                plugin = %stderr_plugin,
+                                                max_lines = MAX_LOGGED_LINES,
+                                                "Native plugin stderr logging capped; draining remaining output"
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }));
             }
             self.child = Some(child);
@@ -212,8 +307,16 @@ impl NativeProcessPluginRuntime {
             };
             match decode_process_output_frame(&frame)? {
                 PluginProcessFrame::Outbound(message) => self.accept_outbound(message).await?,
-                PluginProcessFrame::Response { response, .. } => {
+                PluginProcessFrame::Response {
+                    envelope_request_id,
+                    response,
+                } => {
+                    let duplicate = self
+                        .is_completed_discovery_ready(envelope_request_id.as_deref(), &response);
                     let _owner = PluginHostResponseOwner(response);
+                    if duplicate {
+                        continue;
+                    }
                     return Err(PluginError::protocol(
                         "process_response_request_mismatch",
                         "Unexpected native plugin response while idle",
@@ -355,7 +458,14 @@ impl NativeProcessPluginRuntime {
                     if envelope_request_id.as_deref() != Some(request_id)
                         || response.request_id != request_id
                     {
+                        let duplicate = self.is_completed_discovery_ready(
+                            envelope_request_id.as_deref(),
+                            &response,
+                        );
                         let _owner = PluginHostResponseOwner(response);
+                        if duplicate {
+                            continue;
+                        }
                         return Err(PluginError::protocol(
                             "process_response_request_mismatch",
                             format!(
@@ -372,7 +482,41 @@ impl NativeProcessPluginRuntime {
         }
     }
 
+    fn is_completed_discovery_ready(
+        &self,
+        envelope_id: Option<&str>,
+        response: &PluginResponse,
+    ) -> bool {
+        if envelope_id != Some(response.request_id.as_str())
+            || !matches!(&response.result, PluginResponseResult::Ok { value } if value.get("kind").and_then(Value::as_str) == Some("ready"))
+        {
+            return false;
+        }
+        // The process has one in-flight RPC. Its generation and completed sequence
+        // distinguish obsolete deliveries without retaining one ID per opened session.
+        let Some((generation, sequence)) = response
+            .request_id
+            .strip_prefix("discovery:")
+            .and_then(|id| id.split_once(':'))
+        else {
+            return false;
+        };
+        generation == self.generation.to_string()
+            && sequence.parse::<u64>().is_ok_and(|n| {
+                n > 0 && n <= self.last_completed_discovery_request && sequence == n.to_string()
+            })
+    }
+
     async fn accept_outbound(&mut self, message: PluginOutboundMessage) -> Result<(), PluginError> {
+        // Sessions must see revocation even while another source is waiting on an RPC.
+        // Keeping it in ordered output also prevents a ready response overtaking it.
+        if let PluginOutboundMessage::EmitEvent { event } = &message
+            && event.name == permissions::DISCOVERY_INSTANCE_INVALIDATED
+            && let Some(sink) = &self.discovery_invalidation_sink
+        {
+            permissions::validate_discovery_invalidation(event, &self.discovery_providers)?;
+            sink(event.clone());
+        }
         if message.host_call_sensitivity().is_sensitive() {
             // Credentials never enter the public message/effect queues, even while idle.
             if let Some(response) = self.returnable_sensitive_host_call_response(message) {

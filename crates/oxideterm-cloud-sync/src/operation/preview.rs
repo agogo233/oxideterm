@@ -123,18 +123,22 @@ impl CloudSyncOperationService {
             forwards_snapshot: None,
             quick_commands_snapshot_json: None,
             serial_profiles_snapshot: None,
+            container_profiles_snapshot: None,
             ble_profiles_snapshot: None,
             telnet_profiles_snapshot: None,
             mosh_profiles_snapshot: None,
+            et_profiles_snapshot: None,
             standalone_sftp_profiles_snapshot: None,
             remote_desktop_profiles_snapshot: None,
             base_connections_snapshot: None,
             base_forwards_snapshot: None,
             base_quick_commands_snapshot_json: None,
             base_serial_profiles_snapshot: None,
+            base_container_profiles_snapshot: None,
             base_ble_profiles_snapshot: None,
             base_telnet_profiles_snapshot: None,
             base_mosh_profiles_snapshot: None,
+            base_et_profiles_snapshot: None,
             base_standalone_sftp_profiles_snapshot: None,
             base_remote_desktop_profiles_snapshot: None,
             sensitive_credentials_entry: None,
@@ -172,6 +176,12 @@ impl CloudSyncOperationService {
                 .await?;
             preview.serial_profiles_snapshot = Some(serde_json::from_slice(&object.bytes)?);
         }
+        if let Some(entry) = preview.manifest.sections.container_profiles.as_ref() {
+            let object = self
+                .read_required_object(settings, &metadata_secrets, entry)
+                .await?;
+            preview.container_profiles_snapshot = Some(serde_json::from_slice(&object.bytes)?);
+        }
         if let Some(entry) = preview.manifest.sections.ble_profiles.as_ref() {
             let object = self
                 .read_required_object(settings, &metadata_secrets, entry)
@@ -189,6 +199,12 @@ impl CloudSyncOperationService {
                 .read_required_object(settings, &metadata_secrets, entry)
                 .await?;
             preview.mosh_profiles_snapshot = Some(serde_json::from_slice(&object.bytes)?);
+        }
+        if let Some(entry) = preview.manifest.sections.et_profiles.as_ref() {
+            let object = self
+                .read_required_object(settings, &metadata_secrets, entry)
+                .await?;
+            preview.et_profiles_snapshot = Some(serde_json::from_slice(&object.bytes)?);
         }
         if let Some(entry) = preview.manifest.sections.standalone_sftp_profiles.as_ref() {
             let object = self
@@ -238,6 +254,14 @@ impl CloudSyncOperationService {
                 serial_profiles_object_path,
             )
             .await?;
+            preview.base_container_profiles_snapshot = read_optional_snapshot_at_revision(
+                self,
+                settings,
+                &metadata_secrets,
+                previous.container_profiles.as_deref(),
+                container_profiles_object_path,
+            )
+            .await?;
             preview.base_ble_profiles_snapshot = read_optional_snapshot_at_revision(
                 self,
                 settings,
@@ -260,6 +284,14 @@ impl CloudSyncOperationService {
                 &metadata_secrets,
                 previous.mosh_profiles.as_deref(),
                 mosh_profiles_object_path,
+            )
+            .await?;
+            preview.base_et_profiles_snapshot = read_optional_snapshot_at_revision(
+                self,
+                settings,
+                &metadata_secrets,
+                previous.et_profiles.as_deref(),
+                et_profiles_object_path,
             )
             .await?;
             preview.base_standalone_sftp_profiles_snapshot = read_optional_snapshot_at_revision(

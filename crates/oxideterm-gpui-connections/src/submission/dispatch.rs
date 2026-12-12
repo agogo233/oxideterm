@@ -17,7 +17,9 @@ pub enum ConnectionSubmissionEffect {
     LocalTerminal(LocalFormSubmission),
     Console(ConsoleFormOpen),
     Ble(BleOpenRequest),
+    Container(crate::submission::ContainerOpenRequest),
     Mosh(Box<PreparedMoshConnect>, Option<String>),
+    Et(Box<PreparedEtConnect>, Option<String>),
     Desktop(DesktopFormOpen),
     WslGraphics,
     SavedAuthentication(SavedPromptLaunch),
@@ -201,6 +203,18 @@ impl ConnectionFlowEntity {
         cx: &mut Context<Self>,
     ) -> Option<ConnectionSubmission> {
         use ConnectionSubmissionEffect::*;
+        if let Some(expected) = self.form.form.as_ref().and_then(|form| form.saved_identity)
+            && let Some(id) = &self.form.editing_saved_connection_id
+            && (store.refresh_if_changed().is_err()
+                || store.saved_ssh_identity(id) != Some(expected))
+        {
+            self.set_form_feedback(
+                None,
+                Some(i18n.t("modals.new_connection.saved_identity_changed")),
+                cx,
+            );
+            return None;
+        }
         Some(match self.plan_submission(action, i18n, cx)? {
             FormSubmission::Ftp => effect(Ftp),
             FormSubmission::LocalTerminal => {
@@ -213,9 +227,13 @@ impl ConnectionFlowEntity {
                 .submit_telnet(store, i18n, action, cx)?
                 .into_effect(|open| Console(ConsoleFormOpen::Telnet(open))),
             FormSubmission::Ble => self.submit_ble(store, i18n, action, cx)?.into_effect(Ble),
+            FormSubmission::Container => self.submit_container(store, i18n, action, cx)?,
             FormSubmission::Mosh => self
                 .submit_mosh(store, i18n, action, cx)?
                 .into_effect(|open| Mosh(Box::new(open), self.reconnect_id().map(str::to_owned))),
+            FormSubmission::Et => self
+                .submit_et(store, i18n, action, cx)?
+                .into_effect(|open| Et(Box::new(open), self.reconnect_id().map(str::to_owned))),
             FormSubmission::RemoteDesktop => {
                 let restored = self.reconnect_id().and_then(reconnect_profile);
                 self.submit_desktop(store, settings, i18n, action, restored, cx)?
@@ -256,7 +274,9 @@ impl ConnectionFlowEntity {
                                 node,
                                 config,
                                 title: connection.name.clone(),
-                                open_sftp: connection.options.open_sftp_on_connect,
+                                open_sftp: connection.options.resolves_open_sftp_on_connect(
+                                    settings.sftp.auto_open_on_connect,
+                                ),
                             })
                         })
                         .unwrap_or_else(|| AfterSshEdit::Prompt {
@@ -326,7 +346,8 @@ impl ConnectionFlowEntity {
 
     pub fn enable_prompt_sftp(&mut self, cx: &mut Context<Self>) {
         if let Some(form) = self.form.form.as_mut() {
-            form.open_sftp_on_connect = true;
+            form.sftp_on_connect_policy =
+                oxideterm_connections::ConnectionSftpOnConnectPolicy::Enabled;
             cx.notify();
         }
     }

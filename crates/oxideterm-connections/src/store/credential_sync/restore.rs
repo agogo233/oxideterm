@@ -123,6 +123,18 @@ fn update_reference(
                 .context("Plugin credential field is unavailable")?;
             *slot = reference;
         }
+        CredentialOwner::SshLogin(id) => {
+            anyhow::ensure!(
+                target.slot == CredentialSlot::Primary,
+                "Invalid SSH login credential slot"
+            );
+            let item = data
+                .ssh_login_credentials
+                .iter_mut()
+                .find(|p| &p.id == id && p.revision == target.identity)
+                .context("SSH login credential revision is unavailable")?;
+            set_auth_reference(&mut item.auth, reference)?;
+        }
         CredentialOwner::Totp(id) => {
             let credential = data
                 .totp_credentials
@@ -171,6 +183,14 @@ fn update_reference(
                 _ => bail!("Invalid Mosh credential slot"),
             };
             set_auth_reference(auth, reference)?;
+        }
+        CredentialOwner::Et(id) => {
+            let p = data
+                .et_profiles
+                .iter_mut()
+                .find(|p| &p.id == id)
+                .context("ET profile is unavailable")?;
+            set_auth_reference(p.et_credential_auth_mut(&target.slot)?, reference)?;
         }
         CredentialOwner::StandaloneSftp(id) => {
             let p = data
@@ -381,6 +401,9 @@ impl ConnectionStore {
                     prepared.stale.push(old);
                 }
                 update_reference(&mut next_data, &target, reference, &mut next_global)?;
+                if let CredentialOwner::Connection(id) = &target.owner {
+                    next_data.rotate_ssh_identity(id);
+                }
                 next_data
                     .cleared_credentials
                     .retain(|entry| entry != &target);
@@ -426,13 +449,10 @@ impl ConnectionStore {
         &mut self,
         prepared: &mut PreparedProfileCredentials,
     ) -> Result<()> {
+        let active = self.credential_reference_ids();
         for reference in &prepared.stale {
             // Retain a shared slot if another profile still owns it.
-            if !self
-                .credential_bindings(None)
-                .iter()
-                .any(|binding| binding.reference == Some(reference.as_str()))
-            {
+            if !active.contains(reference) {
                 self.delete_or_queue_connection_keychain_entry(reference.clone())?;
             }
         }

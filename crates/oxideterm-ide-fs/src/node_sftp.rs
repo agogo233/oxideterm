@@ -259,6 +259,7 @@ impl NodeSftpIdeFileSystem {
     }
 
     async fn acquire_sftp(&self, node_id: &NodeId) -> Result<SharedSftp, IdeFileError> {
+        check_node_ide_policy(&self.router, node_id).map_err(map_route_error)?;
         self.router
             .acquire_sftp(node_id)
             .await
@@ -266,6 +267,7 @@ impl NodeSftpIdeFileSystem {
     }
 
     async fn rebuild_sftp(&self, node_id: &NodeId) -> Result<SharedSftp, IdeFileError> {
+        check_node_ide_policy(&self.router, node_id).map_err(map_route_error)?;
         self.router
             .invalidate_and_reacquire_sftp(node_id)
             .await
@@ -542,6 +544,7 @@ fn file_tree_entry(node_id: &NodeId, entry: FileInfo) -> FileTreeEntry {
     let version = version_from_remote(&entry);
     FileTreeEntry {
         location: IdeLocation::remote(node_id.0.clone(), entry.path.clone()),
+        is_symlink: entry.is_symlink,
         kind: match entry.file_type {
             FileType::File => FileKind::File,
             FileType::Directory => FileKind::Directory,
@@ -575,6 +578,21 @@ fn remote_versions_conflict(expected: &SavedFileVersion, current: &SavedFileVers
         && expected.modified_millis != current.modified_millis
 }
 
+pub(crate) fn check_node_ide_policy(
+    router: &NodeRouter,
+    node_id: &NodeId,
+) -> Result<(), RouteError> {
+    if router
+        .available_node_ssh_tools(node_id)
+        .is_some_and(|tools| !tools.ide)
+    {
+        return Err(RouteError::CapabilityUnavailable(
+            "Remote IDE is disabled for this SSH node".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn map_route_error(error: RouteError) -> IdeFileError {
     let message = error.to_string();
     let kind = match error {
@@ -605,7 +623,7 @@ pub(crate) fn map_route_error(error: RouteError) -> IdeFileError {
     IdeFileError::new(kind, message)
 }
 
-fn map_sftp_error(error: SftpError) -> IdeFileError {
+pub(crate) fn map_sftp_error(error: SftpError) -> IdeFileError {
     let recoverable = error.is_channel_recoverable();
     let message = error.to_string();
     let kind = match &error {
@@ -628,7 +646,8 @@ fn map_sftp_error(error: SftpError) -> IdeFileError {
         }
         SftpError::SubsystemNotAvailable(_) => IdeFileErrorKind::Unsupported,
         SftpError::InvalidPath(_) => IdeFileErrorKind::NotFound,
-        SftpError::TransferCancelled | SftpError::TransferShutdown => IdeFileErrorKind::Other,
+        SftpError::TransferCancelled => IdeFileErrorKind::Cancelled,
+        SftpError::TransferShutdown => IdeFileErrorKind::Disconnected,
         SftpError::TransferInterrupted(_) => IdeFileErrorKind::Disconnected,
         SftpError::NotInitialized(_) => IdeFileErrorKind::Disconnected,
         SftpError::TransferError(_) | SftpError::WriteError(_) | SftpError::StorageError(_) => {

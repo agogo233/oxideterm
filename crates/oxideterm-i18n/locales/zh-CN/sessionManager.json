@@ -1,5 +1,8 @@
 {
   "sessionManager": {
+    "browser_load_failed": "无法读取已保存的连接。更改将只保留在当前标签页。",
+    "browser_not_saved": "连接更改只保留在当前标签页。请允许网站存储后重新保存。",
+    "browser_conflict": "其他标签页已修改连接，本次更改未保存。刷新可查看已保存的版本。",
     "title": "会话管理器",
     "toolbar": {
       "search_placeholder": "搜索连接...",
@@ -25,6 +28,7 @@
       "no_groups": "尚未创建任何分组。",
       "delete_group": "删除分组",
       "new_subgroup": "新建子分组",
+      "connect_group": "连接分组",
       "confirm_delete_group": "删除分组 \"{{name}}\"？此分组及其嵌套分组中的已保存会话将移至未分组。"
     },
     "table": {
@@ -67,7 +71,10 @@
       "title": "批量操作",
       "delete": "删除选中",
       "move_to_group": "移动到分组",
-      "add_tags": "添加标签"
+      "add_tags": "添加标签",
+      "select": "多选",
+      "done": "完成",
+      "selected_of_total": "已选 {{selected}} / {{total}} 项"
     },
     "tags": {
       "add_tag": "添加标签...",
@@ -78,6 +85,8 @@
       "connections_deleted": "已删除 {{count}} 个连接",
       "connection_duplicated": "连接已复制",
       "connection_not_found": "未找到该已保存连接",
+      "connect_group_skipped": "{{count}} 个配置在连接前需要凭据或需要处理",
+      "connect_group_skipped_more": "等 {{count}} 个",
       "group_created": "分组已创建",
       "create_group_failed": "创建分组失败",
       "group_renamed": "分组已重命名",
@@ -334,6 +343,13 @@
       "preset_aws_name": "预设模板-aws",
       "apply_blocked_issues": "请先修正列出的问题再添加",
       "templates_load_failed": "无法读取已保存的模板"
+    },
+    "container_profiles": {
+      "delete": "删除",
+      "open_failed": "打开容器配置失败",
+      "container_not_found": "没有与已保存名称匹配的容器，可能已被移除或重命名。",
+      "confirm_delete": "删除容器配置“{{name}}”？",
+      "delete_failed": "删除容器配置失败"
     }
   }
 }

@@ -20,25 +20,69 @@ import verify_background_package
 
 
 class RuntimeResourceTests(unittest.TestCase):
-    def test_remote_desktop_helpers_are_not_bundled_even_when_stale_resources_exist(self):
+    def test_remote_desktop_helpers_and_non_target_icons_are_not_bundled(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             resources = root / "resources"
-            target = "aarch64-apple-darwin"
+            mac_target = "aarch64-apple-darwin"
+            win_target = "x86_64-pc-windows-msvc"
             for relative in [
-                "agents/oxideterm-agent-linux", "icons/app.png",
-                f"cli-bin/{target}/oxideterm", f"helpers/{target}/oxideterm-vnc-helper",
-                f"helpers/{target}/oxideterm-rdp-helper",
+                "agents/oxideterm-agent-linux",
+                "icons/variants/default.png",
+                "icons/variants/default.ico",
+                "icons/icon.ico",
+                "icons/icon.icns",
+                "icons/Square150x150Logo.png",
+                "icons/.DS_Store",
+                "icons/android/mipmap-hdpi/ic_launcher.png",
+                "icons/ios/AppIcon.png",
+                f"cli-bin/{mac_target}/oxideterm",
+                f"cli-bin/{win_target}/oxideterm.exe",
+                f"helpers/{mac_target}/oxideterm-vnc-helper",
+                f"helpers/{mac_target}/oxideterm-rdp-helper",
             ]:
                 file = resources / relative
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_bytes(relative.encode())
-            destination = root / "bundle"
+
+            mac_destination = root / "bundle-macos"
             with patch.object(package_native, "RESOURCE_DIR", resources):
-                package_native.copy_runtime_resources(destination, target)
-            self.assertFalse((destination / "helpers").exists())
-            for relative in ["agents/oxideterm-agent-linux", "icons/app.png", f"cli-bin/{target}/oxideterm"]:
-                self.assertEqual((destination / relative).read_bytes(), relative.encode())
+                package_native.copy_runtime_resources(mac_destination, mac_target)
+            self.assertFalse((mac_destination / "helpers").exists())
+            self.assertFalse((mac_destination / "agents").exists())
+            for relative in [
+                "icons/variants/default.png",
+                f"cli-bin/{mac_target}/oxideterm",
+            ]:
+                self.assertEqual((mac_destination / relative).read_bytes(), relative.encode())
+            for excluded in [
+                "icons/android",
+                "icons/ios",
+                "icons/icon.icns",
+                "icons/icon.ico",
+                "icons/variants/default.ico",
+                "icons/Square150x150Logo.png",
+                "icons/.DS_Store",
+            ]:
+                self.assertFalse((mac_destination / excluded).exists(), f"unexpected {excluded}")
+
+            win_destination = root / "bundle-windows"
+            with patch.object(package_native, "RESOURCE_DIR", resources):
+                package_native.copy_runtime_resources(win_destination, win_target)
+            for relative in [
+                "icons/icon.ico",
+                "icons/variants/default.png",
+                "icons/variants/default.ico",
+            ]:
+                self.assertEqual((win_destination / relative).read_bytes(), relative.encode())
+            for excluded in [
+                "icons/android",
+                "icons/ios",
+                "icons/icon.icns",
+                "icons/Square150x150Logo.png",
+                "icons/.DS_Store",
+            ]:
+                self.assertFalse((win_destination / excluded).exists(), f"unexpected {excluded}")
 
 
 class WindowsInstallerScriptTests(unittest.TestCase):
@@ -276,6 +320,11 @@ class MacosConnectionUriTests(unittest.TestCase):
             plist["CFBundleURLTypes"][0]["CFBundleURLSchemes"],
             list(package_native.CONNECTION_URI_SCHEMES),
         )
+        self.assertEqual(
+            plist["CFBundleLocalizations"],
+            list(package_native.MACOS_BUNDLE_LOCALIZATIONS),
+        )
+        self.assertTrue(plist["CFBundleAllowMixedLocalizations"])
 
 
 class NativeBuildEnvironmentTests(unittest.TestCase):
@@ -459,14 +508,57 @@ class ReleaseDocumentTests(unittest.TestCase):
 
         notice = (package_native.THIRD_PARTY_LICENSE_DIR / "DISTRO-ICONS-NOTICE.md").read_text()
         assets = re.findall(r"Bundled file: `([^`]+)`\.\n- SHA-256: `([0-9a-f]+)`", notice)
-        self.assertEqual([Path(path).stem for path, _ in assets], ["ubuntu", "archlinux", "debian", "gentoo", "nixos", "rocky", "linuxmint"])
+        self.assertEqual(
+            [Path(path).stem for path, _ in assets],
+            [
+                "ubuntu",
+                "archlinux",
+                "debian",
+                "gentoo",
+                "nixos",
+                "rocky",
+                "linuxmint",
+                "almalinux",
+                "opensuse",
+                "alpine",
+                "fedora",
+                "centos",
+                "kali",
+                "manjaro",
+                "endeavouros",
+                "cachyos",
+                "void",
+                "deepin",
+                "popos",
+                "elementary",
+                "zorin",
+                "artix",
+                "freebsd",
+                "openbsd",
+                "openwrt",
+                "proxmox",
+                "truenas",
+                "unraid",
+                "raspberrypi",
+                "netbsd",
+                "opnsense",
+                "talos",
+                "parrot",
+                "qubesos",
+                "solus",
+                "kubuntu",
+                "xubuntu",
+                "lubuntu",
+                "android",
+            ],
+        )
         asset_directory = package_native.ROOT_DIR / "crates/oxideterm-gpui-app/resources/distro-icons"
         self.assertEqual({Path(path).name for path, _ in assets}, {path.name for path in asset_directory.glob("*.svg")})
         for path, expected_hash in assets:
             with self.subTest(asset=path):
                 self.assertEqual(hashlib.sha256((package_native.ROOT_DIR / path).read_bytes()).hexdigest(), expected_hash)
 
-    def test_release_documents_include_native_and_agent_notices(self) -> None:
+    def test_release_documents_include_native_notices(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             destination = Path(directory)
             package_native.copy_release_documents(destination)
@@ -484,10 +576,10 @@ class ReleaseDocumentTests(unittest.TestCase):
                     "CC-BY-SA-3.0.txt",
                     "CC-BY-SA-4.0.txt",
                     "CC-BY-SA-2.5.txt",
+                    "CC-BY-3.0.txt",
                     "CC-BY-4.0.txt",
                     "README.md",
                     "THIRD_PARTY_NOTICES.md",
-                    "AGENT_THIRD_PARTY_NOTICES.md",
                 },
             )
             self.assertGreater((destination / "THIRD_PARTY_NOTICES.md").stat().st_size, 0)
@@ -497,10 +589,7 @@ class ReleaseDocumentTests(unittest.TestCase):
             self.assertIn("oxide-nocturne-v1.webp", background_license)
             self.assertIn("CC-BY-4.0", background_license)
             self.assertIn("does not grant rights", background_license)
-            self.assertGreater(
-                (destination / "AGENT_THIRD_PARTY_NOTICES.md").stat().st_size,
-                0,
-            )
+            self.assertFalse((destination / "AGENT_THIRD_PARTY_NOTICES.md").exists())
 
 
 class ReleaseVersionTests(unittest.TestCase):
@@ -534,7 +623,7 @@ class ReleaseVersionTests(unittest.TestCase):
 
 
 class LinuxDesktopEntryTests(unittest.TestCase):
-    def test_desktop_entry_exposes_matching_startup_window_class(self) -> None:
+    def test_desktop_entry_registers_safe_render_action_and_window_class(self) -> None:
         identity = package_native.release_identity("v2.0.0", "2.0.0")
         with tempfile.TemporaryDirectory() as directory:
             desktop_file = Path(directory) / "com.oxideterm.app.desktop"
@@ -547,6 +636,18 @@ class LinuxDesktopEntryTests(unittest.TestCase):
             self.assertIn("StartupWMClass=com.oxideterm.app", desktop_entry)
             for scheme in package_native.CONNECTION_URI_SCHEMES:
                 self.assertIn(f"x-scheme-handler/{scheme}", desktop_entry)
+            main_entry, safe_render_action = desktop_entry.split("\n\n")
+            self.assertIn("Actions=safe-render;", main_entry.splitlines())
+            self.assertEqual(
+                safe_render_action.splitlines(),
+                [
+                    "[Desktop Action safe-render]",
+                    "Name=Launch in Safe Render Mode (OpenGL / X11)",
+                    "Name[zh_CN]=以安全渲染模式启动（OpenGL / X11）",
+                    "Name[zh_TW]=以安全渲染模式啟動（OpenGL / X11）",
+                    "Exec=/opt/oxideterm/oxideterm-native --safe-render %u",
+                ],
+            )
 
 
 class PlatformSigningTests(unittest.TestCase):
@@ -717,23 +818,61 @@ class LinuxPackagingTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     verify_background_package.verify_frames(output(broken))
 
-    def test_dynamic_graphics_loaders_are_declared_as_recommendations(self) -> None:
-        # Vulkan and EGL are loaded with dlopen, so ELF dependency discovery
-        # cannot add these runtime packages automatically.
-        self.assertEqual(
-            package_native.linux_deb_graphics_recommends(),
-            "libegl1, libvulkan1",
-        )
-        self.assertEqual(
-            package_native.linux_rpm_graphics_recommends(),
-            "Recommends: libglvnd-egl\nRecommends: vulkan-loader",
-        )
+    def test_optional_graphics_and_media_packages_are_declared_as_recommendations(self) -> None:
+        # Vulkan/EGL loaders and optional GStreamer plugins must not block
+        # installation on offline or domestic Linux distributions.
+        deb_recommends = package_native.linux_deb_recommends()
+        for pkg in (
+            *package_native.LINUX_DEB_GRAPHICS_RECOMMENDS,
+            *package_native.LINUX_DEB_MEDIA_RECOMMENDS,
+        ):
+            self.assertIn(pkg, deb_recommends)
+        rpm_recommends = package_native.linux_rpm_recommends()
+        for pkg in (
+            *package_native.LINUX_RPM_GRAPHICS_RECOMMENDS,
+            *package_native.LINUX_RPM_MEDIA_RECOMMENDS,
+        ):
+            self.assertIn(f"Recommends: {pkg}", rpm_recommends)
 
     def test_rpm_arch_and_prerelease_version_are_normalized(self) -> None:
         self.assertEqual(
             package_native.linux_rpm_arch("aarch64-unknown-linux-gnu"),
             "aarch64",
         )
+        self.assertEqual(
+            package_native.linux_rpm_arch("loongarch64-unknown-linux-gnu"),
+            "loongarch64",
+        )
+        self.assertEqual(
+            package_native.linux_deb_arch("loongarch64-unknown-linux-gnu"),
+            "loong64",
+        )
+        self.assertEqual(
+            package_native.target_label("loongarch64-unknown-linux-gnu"),
+            "linux_loong64",
+        )
+        self.assertFalse(
+            package_native.linux_supports_appimage("loongarch64-unknown-linux-gnu")
+        )
+        for host_lib in (
+            "libstdc++.so.6",
+            "libgcc_s.so.1",
+            "libvulkan.so.1",
+            "libGL.so.1",
+            "libEGL.so.1",
+            "libdrm.so.2",
+            "libdrm_amdgpu.so.1",
+            "libxkbcommon.so.0",
+        ):
+            self.assertTrue(
+                host_lib.startswith(package_native.LINUX_APPIMAGE_SYSTEM_LIBRARY_PREFIXES),
+                f"{host_lib} must not be bundled into AppImage usr/lib",
+            )
+        for bundled_lib in ("libgssapi_krb5.so.2", "libgstreamer-1.0.so.0"):
+            self.assertFalse(
+                bundled_lib.startswith(package_native.LINUX_APPIMAGE_SYSTEM_LIBRARY_PREFIXES),
+                f"{bundled_lib} must remain bundled in AppImage usr/lib",
+            )
         self.assertEqual(
             package_native.linux_rpm_version_release("2.0.0-gpui-preview.16"),
             ("2.0.0", "0.gpui.preview.16"),
@@ -781,11 +920,9 @@ class LinuxPackagingTests(unittest.TestCase):
                 "x86_64-unknown-linux-musl",
                 "aarch64-unknown-linux-musl",
             ):
-                # Follow the production resource contract so a directory rename
-                # cannot leave the RPM fixture silently testing a stale layout.
                 agent_path = (
                     resource_dir
-                    / package_native.AGENT_RESOURCE_DIR
+                    / "agents"
                     / agent_target
                     / "oxideterm-agent"
                 )
@@ -800,7 +937,6 @@ class LinuxPackagingTests(unittest.TestCase):
                 "NOTICE",
                 "README.md",
                 "THIRD_PARTY_NOTICES.md",
-                "AGENT_THIRD_PARTY_NOTICES.md",
             ):
                 document = root / name
                 document.write_text(f"{name}\n", encoding="utf-8")
@@ -832,25 +968,21 @@ class LinuxPackagingTests(unittest.TestCase):
             )
             self.assertIn("/opt/oxideterm/PACKAGE_KIND", package_listing)
             self.assertIn("/opt/oxideterm/oxideterm-native", package_listing)
-            self.assertIn(
-                "/opt/oxideterm/resources/agents/x86_64-unknown-linux-musl/oxideterm-agent",
-                package_listing,
-            )
-            self.assertIn(
-                "/opt/oxideterm/resources/agents/aarch64-unknown-linux-musl/oxideterm-agent",
-                package_listing,
-            )
+            self.assertNotIn("/opt/oxideterm/resources/agents", package_listing)
             recommendations = subprocess.check_output(
                 ["rpm", "-qp", "--recommends", str(artifact)],
                 text=True,
             )
-            for package_name in package_native.LINUX_RPM_GRAPHICS_RECOMMENDS:
+            for package_name in (
+                *package_native.LINUX_RPM_GRAPHICS_RECOMMENDS,
+                *package_native.LINUX_RPM_MEDIA_RECOMMENDS,
+            ):
                 self.assertIn(package_name, recommendations)
             dependencies = subprocess.check_output(
                 ["rpm", "-qp", "--requires", str(artifact)], text=True,
             ).splitlines()
-            self.assertIn("gstreamer1-plugin-openh264", dependencies)
-            self.assertIn("openh264", dependencies)
+            self.assertNotIn("gstreamer1-plugin-openh264", dependencies)
+            self.assertNotIn("openh264", dependencies)
 
     def test_dpkg_shlibdeps_output_requires_dependency_expression(self) -> None:
         dependencies = package_native.parse_dpkg_shlibdeps_output(
@@ -860,6 +992,33 @@ class LinuxPackagingTests(unittest.TestCase):
 
         with self.assertRaisesRegex(RuntimeError, "shlibs:Depends"):
             package_native.parse_dpkg_shlibdeps_output("shlibs:Recommends=libx11-6")
+
+    def test_linux_deb_dependencies_passes_all_packaged_binaries_to_dpkg_shlibdeps(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            gui = root / "oxideterm-native"
+            cli = root / "oxideterm"
+            scratch = root / "shlibdeps"
+            recorded: dict[str, object] = {}
+
+            def fake_check_output(command, cwd, env, text):
+                recorded["command"] = command
+                recorded["deb_host_arch"] = env.get("DEB_HOST_ARCH")
+                return "shlibs:Depends=libc6 (>= 2.38), libglib2.0-0 (>= 2.54.0)\n"
+
+            with (
+                patch.object(package_native, "require_tool", return_value="/usr/bin/dpkg-shlibdeps"),
+                patch.object(package_native, "host_triple", return_value="x86_64-unknown-linux-gnu"),
+                patch.object(package_native.subprocess, "check_output", side_effect=fake_check_output),
+            ):
+                deps = package_native.linux_deb_dependencies(
+                    [gui, cli], scratch, "loongarch64-unknown-linux-gnu"
+                )
+
+            self.assertEqual(deps, "libc6 (>= 2.38), libglib2.0-0 (>= 2.54.0)")
+            self.assertEqual(recorded["deb_host_arch"], "loong64")
+            command = recorded["command"]
+            self.assertEqual(command[-4:], ["-e", str(gui), "-e", str(cli)])
 
 
 if __name__ == "__main__":

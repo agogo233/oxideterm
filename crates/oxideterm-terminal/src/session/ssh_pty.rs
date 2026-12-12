@@ -27,6 +27,7 @@ pub(crate) struct SshPtyCore {
     runtime: Option<Arc<Runtime>>,
     connect_task: Option<tokio::task::JoinHandle<()>>,
     consumed_sequence: u64,
+    worker_control_pending: bool,
     last_parse_completed: Option<Instant>,
     connect_rx: Receiver<Result<SshPtyHandle, String>>,
     handle: Option<SshPtyHandle>,
@@ -66,8 +67,16 @@ impl SshPtyCore {
         encoding: TerminalEncoding,
         scrollback_lines: usize,
     ) -> Self {
-        Self::new_inner(config, audit, cols, rows, graphics_options, encoding,
-            scrollback_lines, true)
+        Self::new_inner(
+            config,
+            audit,
+            cols,
+            rows,
+            graphics_options,
+            encoding,
+            scrollback_lines,
+            true,
+        )
     }
 
     #[cfg(test)]
@@ -133,6 +142,7 @@ impl SshPtyCore {
             runtime,
             connect_task: None,
             consumed_sequence: 0,
+            worker_control_pending: false,
             last_parse_completed: None,
             connect_rx,
             handle: None,
@@ -165,6 +175,8 @@ impl SshPtyCore {
         if let Some(runtime_handle) = runtime_handle {
             let connection = config.connection.take();
             let registry = config.registry.take();
+            let admission = config.route_lease.take();
+            let pending_route = config.pending_route.take();
             let consumer = config.consumer.take();
             let prompt_handler = config.prompt_handler.take();
             let managed_key_resolver = config.managed_key_resolver.take();
@@ -179,7 +191,16 @@ impl SshPtyCore {
                 if let Some(task) = previous_task {
                     let _ = task.await;
                 }
-                let result = match connection {
+                let result = async {
+                let admission = match (admission, pending_route, registry.as_ref()) {
+                    (None, Some(id), Some(registry)) => {
+                        let admitted = registry.admit_terminal(&id)
+                            .ok_or(oxideterm_ssh::SshTransportError::CommandChannelUnavailable)?;
+                        Some(admitted)
+                    }
+                    (admission, _, _) => admission,
+                };
+                match connection {
                     Some(SshSessionConnection::New(mut ssh_config)) => {
                         ssh_config.cols = cols;
                         ssh_config.rows = rows;
@@ -203,26 +224,18 @@ impl SshPtyCore {
                         x11_forwarding_override,
                     }) => {
                         match (registry, consumer) {
-                            (Some(registry), Some(consumer)) => match x11_forwarding_override {
-                                Some(x11_forwarding) => {
-                                    SshTransportClient::connect_shell_on_existing_connection_with_x11_forwarding(
-                                        registry,
-                                        connection_id,
-                                        consumer,
-                                        cols,
-                                        rows,
-                                        x11_forwarding,
-                                    )
-                                    .await
+                            (Some(registry), Some(consumer)) => match admission {
+                                Some(admission) => SshTransportClient::connect_admitted_terminal(
+                                    registry, connection_id, consumer, cols, rows, x11_forwarding_override, admission
+                                ).await,
+                                None => match x11_forwarding_override {
+                                    Some(x11) => SshTransportClient::connect_shell_on_existing_connection_with_x11_forwarding(
+                                        registry, connection_id, consumer, cols, rows, x11
+                                    ).await,
+                                    None => SshTransportClient::connect_shell_on_existing_connection(
+                                        registry, connection_id, consumer, cols, rows
+                                    ).await,
                                 }
-                                None => SshTransportClient::connect_shell_on_existing_connection(
-                                    registry,
-                                    connection_id,
-                                    consumer,
-                                    cols,
-                                    rows,
-                                )
-                                .await,
                             },
                             _ => Err(oxideterm_ssh::SshTransportError::ConnectionFailed(
                                 "existing SSH terminal requires a connection registry".to_string(),
@@ -245,15 +258,14 @@ impl SshPtyCore {
                         }
                         match (registry, consumer) {
                             (Some(registry), Some(consumer)) => {
-                                // Dedicated terminals still use the registry so
-                                // their physical connection has one clear owner.
-                                client
-                                    .connect_shell_with_dedicated_registry(
-                                        registry,
-                                        consumer,
-                                        parent_connection_id,
-                                    )
-                                    .await
+                                match admission {
+                                    Some(admission) => client.connect_admitted_dedicated_terminal(
+                                        registry, consumer, parent_connection_id, admission,
+                                    ).await,
+                                    None => client.connect_shell_with_dedicated_registry(
+                                        registry, consumer, parent_connection_id,
+                                    ).await,
+                                }
                             }
                             _ => Err(oxideterm_ssh::SshTransportError::ConnectionFailed(
                                 "dedicated SSH terminal requires a connection registry".to_string(),
@@ -264,7 +276,7 @@ impl SshPtyCore {
                         "SSH terminal connection ownership was already transferred".to_string(),
                     )),
                 }
-                .map_err(|error| error.to_string());
+                }.await.map_err(|error| error.to_string());
                 let _ = connect_tx.send(result);
                 connect_activity.notify();
             }));
@@ -312,7 +324,10 @@ impl SshPtyCore {
                 // The established transport supplies the recording identity; keep this pane's consumer ID.
                 let mut audit = handle.audit_context().or_else(|| self.audit.clone());
                 if let Some(context) = &mut audit {
-                    context.consumer_id = self.audit.as_ref().and_then(|owner| owner.consumer_id.clone());
+                    context.consumer_id = self
+                        .audit
+                        .as_ref()
+                        .and_then(|owner| owner.consumer_id.clone());
                 }
                 self.audit = audit;
                 self.parser_state.set_recording_context(self.audit.as_ref());
@@ -370,6 +385,9 @@ impl SshPtyCore {
         }
 
         self.post_connect_input_sent = true;
+        if !self.allows_shell_automation() {
+            return;
+        }
         match self.config.post_connect_input() {
             Ok(Some(payload)) => {
                 let _ = self.send_command(SshTransportCommand::Data(payload));
@@ -380,6 +398,26 @@ impl SshPtyCore {
                     .feed_utf8_terminal_output(format!("\r\n{error}\r\n").as_bytes());
             }
         }
+    }
+
+    fn allows_shell_automation(&self) -> bool {
+        self.handle.as_ref().is_some_and(|pty| {
+            pty.ssh_connection_handle()
+                .is_none_or(|connection| connection.allows_target_operations())
+        })
+    }
+
+    fn acquire_ide_shell_channel(&mut self) -> Result<crate::ShellChannel> {
+        if !self.allows_shell_automation()
+            || self
+                .handle
+                .as_ref()
+                .and_then(SshPtyHandle::ssh_connection_handle)
+                .is_some_and(|connection| !connection.allows_additional_channels())
+        {
+            return Err(oxideterm_ssh::SshTransportError::CommandChannelUnavailable.into());
+        }
+        self.parser_state.acquire_shell_channel()
     }
 
     fn drain_transport_output(&mut self) -> TerminalDrainReport {
@@ -471,7 +509,11 @@ impl SshPtyCore {
                         if !self.parser_state.flush_recording() {
                             break;
                         }
-                        if self.handle.as_ref().is_some_and(SshPtyHandle::shell_started) {
+                        if self
+                            .handle
+                            .as_ref()
+                            .is_some_and(SshPtyHandle::shell_started)
+                        {
                             self.parser_state.close_recording();
                         } else {
                             self.parser_state.interrupt_recording();
@@ -526,6 +568,13 @@ impl TerminalSessionBackend for SshPtyCore {
 
     fn is_interactive(&self) -> bool {
         self.lifecycle.is_running() && self.handle.is_some()
+    }
+    fn ssh_shell_started(&self) -> bool {
+        self.lifecycle.is_running()
+            && self
+                .handle
+                .as_ref()
+                .is_some_and(SshPtyHandle::shell_started)
     }
 
     fn process_info(&self) -> TerminalProcessInfo {
@@ -613,7 +662,7 @@ impl TerminalSessionBackend for SshPtyCore {
 
     fn acquire_shell_channel(&mut self) -> Result<crate::ShellChannelAcquisition> {
         let (tx, rx) = tokio::sync::oneshot::channel();
-        let mut result = self.parser_state.acquire_shell_channel();
+        let mut result = self.acquire_ide_shell_channel();
         if let Ok(channel) = &mut result {
             channel.set_audit_context(self.audit_context());
         }
@@ -643,6 +692,10 @@ impl TerminalSessionBackend for SshPtyCore {
 
     fn set_palette(&mut self, palette: TerminalPalette) {
         self.parser_state.set_palette(palette)
+    }
+
+    fn set_unicode_width_policy(&mut self, policy: crate::UnicodeWidthPolicy) {
+        self.parser_state.set_unicode_width_policy(policy)
     }
 
     fn set_output_processor(&mut self, processor: Option<TerminalOutputProcessor>) {
@@ -711,7 +764,11 @@ impl TerminalSessionBackend for SshPtyCore {
         self.parser_state.tmux_state()
     }
 
-    fn tmux_action(&mut self, action: crate::TmuxAction, audit: oxideterm_audit::AuditOperation) -> Result<bool> {
+    fn tmux_action(
+        &mut self,
+        action: crate::TmuxAction,
+        audit: oxideterm_audit::AuditOperation,
+    ) -> Result<bool> {
         self.parser_state.tmux_action(action, audit)
     }
 
@@ -851,6 +908,13 @@ impl TerminalSessionBackend for SshPtyCore {
             self.parser_state.display_term(),
             self.parser_state.resize.cols,
         ))
+    }
+
+    fn try_memory_bytes_into(
+        &self,
+        seen_image_buffers: &mut std::collections::HashSet<usize>,
+    ) -> Option<usize> {
+        self.parser_state.try_memory_bytes_into(seen_image_buffers)
     }
 
     fn set_selection(&self, selection: Option<crate::TerminalSelectionRange>) {
@@ -1099,36 +1163,48 @@ mod ssh_output_protocol_tests {
     #[test]
     fn ssh_parser_records_display_output_after_trzsz_filter_without_ui_events() {
         use oxideterm_audit::{
-            AuditContext, AuditKeyProvider, AuditPolicy, AuditService, AuditSource,
-            RecordingState, StoredRecordingFrameKind,
+            AuditContext, AuditKeyProvider, AuditPolicy, AuditService, AuditSource, RecordingState,
+            StoredRecordingFrameKind,
         };
         use zeroize::Zeroizing;
 
         struct Keys;
         impl AuditKeyProvider for Keys {
-            fn load(&self, _: &str) -> std::result::Result<Zeroizing<Vec<u8>>, oxideterm_audit::AuditError> {
+            fn load(
+                &self,
+                _: &str,
+            ) -> std::result::Result<Zeroizing<Vec<u8>>, oxideterm_audit::AuditError> {
                 Ok(Zeroizing::new(vec![13; 32]))
             }
-            fn create(&self, id: &str) -> std::result::Result<Zeroizing<Vec<u8>>, oxideterm_audit::AuditError> {
+            fn create(
+                &self,
+                id: &str,
+            ) -> std::result::Result<Zeroizing<Vec<u8>>, oxideterm_audit::AuditError> {
                 self.load(id)
             }
         }
 
         let directory = tempfile::tempdir().unwrap();
-        let service = AuditService::with_key_provider(directory.path().join("audit.db"), Keys).unwrap();
+        let service =
+            AuditService::with_key_provider(directory.path().join("audit.db"), Keys).unwrap();
         let client = service.client();
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        runtime.block_on(client.set_policy(AuditPolicy {
-            enabled: true,
-            record_output: true,
-            ..Default::default()
-        })).unwrap();
+        runtime
+            .block_on(client.set_policy(AuditPolicy {
+                enabled: true,
+                record_output: true,
+                ..Default::default()
+            }))
+            .unwrap();
         let context = AuditContext::new(client.clone(), AuditSource::User)
-            .session("ssh", "test@example.invalid:22").consumer();
+            .session("ssh", "test@example.invalid:22")
+            .consumer();
         let mut session = session();
         session.set_output_events_enabled(false);
         session.parser_state.set_recording_context(Some(&context));
-        session.parser_state.feed_transport_output(b"visible-shell-output\r\n");
+        session
+            .parser_state
+            .feed_transport_output(b"visible-shell-output\r\n");
         let handshake = b"::TRZSZ:TRANSFER:R:1.1.6:9\n";
         let config = b"#CFG:eJyrVkrKzEssqlSySkvMKU7VUUrJLEpNLsmHi9QCANctDJE=\n";
         session.parser_state.feed_transport_output(handshake);
@@ -1144,19 +1220,38 @@ mod ssh_output_protocol_tests {
             {
                 break recording.id.clone();
             }
-            assert!(Instant::now() < deadline, "SSH parser recording should close");
+            assert!(
+                Instant::now() < deadline,
+                "SSH parser recording should close"
+            );
             std::thread::sleep(Duration::from_millis(20));
         };
-        let page = runtime.block_on(client.read_recording_page(recording_id, None, None, 10)).unwrap();
-        let output: Vec<u8> = page.chunks.iter().flat_map(|chunk| &chunk.frames)
+        let page = runtime
+            .block_on(client.read_recording_page(recording_id, None, None, 10))
+            .unwrap();
+        let output: Vec<u8> = page
+            .chunks
+            .iter()
+            .flat_map(|chunk| &chunk.frames)
             .filter_map(|frame| match &frame.kind {
                 StoredRecordingFrameKind::Output(bytes) => Some(bytes.as_slice()),
                 _ => None,
-            }).flatten().copied().collect();
-        assert!(output.windows(b"VISIBLE-SHELL-OUTPUT".len())
-            .any(|window| window == b"VISIBLE-SHELL-OUTPUT"));
+            })
+            .flatten()
+            .copied()
+            .collect();
+        assert!(
+            output
+                .windows(b"VISIBLE-SHELL-OUTPUT".len())
+                .any(|window| window == b"VISIBLE-SHELL-OUTPUT")
+        );
         assert!(!output.windows(config.len()).any(|window| window == config));
-        assert!(session.take_events().into_iter().all(|event| !matches!(event, TerminalEvent::Output(_))));
+        assert!(
+            session
+                .take_events()
+                .into_iter()
+                .all(|event| !matches!(event, TerminalEvent::Output(_)))
+        );
     }
 
     #[test]

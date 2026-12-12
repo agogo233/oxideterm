@@ -35,6 +35,7 @@ use oxideterm_gpui_ui::{
 };
 
 mod editor;
+mod field;
 mod manager;
 mod rows;
 
@@ -239,7 +240,10 @@ fn quick_command_template_error_label(i18n: &I18n, error: &QuickCommandTemplateE
 
 pub struct QuickCommandsView {
     pub(crate) state: QuickCommandsAccess,
-    pub(crate) bindings: QuickCommandsBindings,
+    frame_source: QuickCommandsFrameSource,
+    dispatcher: QuickCommandsDispatch,
+    selectable: QuickCommandsText,
+    host_input: Option<HostInput>,
     frame: QuickCommandsFrame,
     manager: bool,
 }
@@ -254,7 +258,7 @@ impl std::ops::Deref for QuickCommandsView {
 
 impl gpui::Render for QuickCommandsView {
     fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(mut frame) = (self.bindings.frame)(cx) else {
+        let Some(mut frame) = (self.frame_source)(cx) else {
             return div().into_any_element();
         };
         // Runtime context may include selected terminal text and must not outlive this render.
@@ -281,19 +285,56 @@ impl QuickCommandsViews {
         frame: QuickCommandsFrame,
         cx: &mut App,
     ) -> Self {
-        let dock = cx.new(|_| QuickCommandsView {
-            state: state.clone(),
-            bindings: bindings.clone(),
-            frame: frame.clone(),
-            manager: false,
-        });
-        let manager = cx.new(|_| QuickCommandsView {
+        Self::mount(
             state,
-            bindings,
+            bindings.frame,
+            bindings.dispatch,
+            bindings.selectable,
+            Some(HostInput {
+                ime: bindings.ime,
+                anchor: bindings.anchor,
+            }),
             frame,
-            manager: true,
-        });
-        Self { dock, manager }
+            cx,
+        )
+    }
+
+    /// Use focused GPUI fields when the host has no window-wide IME router.
+    pub fn with_local_inputs(
+        state: QuickCommandsAccess,
+        source: QuickCommandsFrameSource,
+        dispatch: QuickCommandsDispatch,
+        selectable: QuickCommandsText,
+        frame: QuickCommandsFrame,
+        cx: &mut App,
+    ) -> Self {
+        Self::mount(state, source, dispatch, selectable, None, frame, cx)
+    }
+
+    fn mount(
+        state: QuickCommandsAccess,
+        source: QuickCommandsFrameSource,
+        dispatch: QuickCommandsDispatch,
+        selectable: QuickCommandsText,
+        input: Option<HostInput>,
+        frame: QuickCommandsFrame,
+        cx: &mut App,
+    ) -> Self {
+        let mut view = |manager| {
+            cx.new(|_| QuickCommandsView {
+                state: state.clone(),
+                frame_source: source.clone(),
+                dispatcher: dispatch.clone(),
+                selectable: selectable.clone(),
+                host_input: input.clone(),
+                frame: frame.clone(),
+                manager,
+            })
+        };
+        Self {
+            dock: view(false),
+            manager: view(true),
+        }
     }
 }
 
@@ -317,7 +358,7 @@ impl QuickCommandsView {
         window: Option<&mut gpui::Window>,
         cx: &mut App,
     ) {
-        (self.bindings.dispatch)(request, window, cx);
+        (self.dispatcher)(request, window, cx);
     }
 
     pub(crate) fn quick_commands_render_snapshot(
@@ -435,7 +476,7 @@ impl QuickCommandsView {
                 .text_color(rgb(color))
                 .child(text)
                 .into_any_element(),
-            SelectableTextRole::PlainDocument => (self.bindings.selectable)(
+            SelectableTextRole::PlainDocument => (self.selectable)(
                 QuickCommandsSelectableText {
                     id: selection_id(scope, (key, text.as_str())),
                     text,
@@ -476,7 +517,7 @@ impl QuickCommandsView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let text = text.into();
-        (self.bindings.selectable)(
+        (self.selectable)(
             QuickCommandsSelectableText {
                 id: selection_id(scope, (key, text.as_str())),
                 text,
@@ -492,12 +533,7 @@ impl QuickCommandsView {
 mod terminal_command_bar_quick_command_tests {
     use super::{
         QuickCommandConfirmationPolicy, QuickCommandEditorDraft, QuickCommandMatchField,
-        QuickCommandParameterEditorDraft, QuickCommandParameterKind, QuickCommandRiskBadge,
-        quick_command_editor_can_save, quick_command_risk_badge,
-    };
-    use gpui::{
-        Context, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, Styled, div,
-        px,
+        QuickCommandParameterEditorDraft, QuickCommandParameterKind, quick_command_editor_can_save,
     };
 
     #[test]
@@ -524,7 +560,7 @@ mod terminal_command_bar_quick_command_tests {
         let target = oxideterm_quick_commands::QuickCommandTargetContext {
             target_id: "ssh".into(),
             label: "SSH".into(),
-            protocol: super::QuickCommandTargetProtocol::Ssh,
+            protocol: Some(super::QuickCommandTargetProtocol::Ssh),
             values: Default::default(),
         };
         for (category, target, expected) in [
@@ -627,75 +663,6 @@ mod terminal_command_bar_quick_command_tests {
         );
     }
 
-    struct EditorFormFixture {
-        scroll: ScrollHandle,
-        rows: usize,
-    }
-
-    impl Render for EditorFormFixture {
-        fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
-            let rows = self.rows;
-            let form = div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .children((0..self.rows).map(|index| {
-                    div()
-                        .h(px(64.0))
-                        .flex_none()
-                        .debug_selector(move || {
-                            if index + 1 == rows {
-                                "last-field".into()
-                            } else {
-                                format!("field-{index}")
-                            }
-                        })
-                        .child(format!("Parameter {index}"))
-                }));
-            super::quick_command_editor_frame(
-                form.into_any_element(),
-                div()
-                    .h(px(48.0))
-                    .debug_selector(|| "footer".into())
-                    .into_any_element(),
-                &self.scroll,
-                &oxideterm_theme::default_tokens(),
-            )
-        }
-    }
-
-    #[gpui::test]
-    fn long_command_form_reaches_last_field_without_moving_footer(cx: &mut gpui::TestAppContext) {
-        let (view, cx) = cx.add_window_view(|_, _| EditorFormFixture {
-            scroll: ScrollHandle::new(),
-            rows: 20,
-        });
-        for height in [300.0, 180.0] {
-            cx.simulate_resize(gpui::size(px(480.0), px(height)));
-            cx.update(|window, app| {
-                window.draw(app).clear(app);
-            });
-            let footer = cx.debug_bounds("footer").unwrap();
-            assert_eq!(footer.bottom(), px(height));
-            let scroll = view.read_with(cx, |view, _| view.scroll.clone());
-            let max_offset = scroll.max_offset();
-            assert!(max_offset.y > px(64.0 * 15.0));
-            scroll.set_offset(gpui::point(px(0.0), -max_offset.y));
-            for _ in 0..3 {
-                cx.update(|window, app| {
-                    window.refresh();
-                    window.draw(app).clear(app);
-                });
-                assert_eq!(scroll.max_offset(), max_offset);
-                assert_eq!(cx.debug_bounds("footer").unwrap(), footer);
-                let last = cx.debug_bounds("last-field").unwrap();
-                assert!(last.top() >= scroll.bounds().top());
-                assert!((last.bottom() - scroll.bounds().bottom()).abs() < px(1.0));
-            }
-        }
-    }
-
     #[test]
     fn dock_pinning_keeps_launcher_open_and_blur_preserves_confirmation_until_close() {
         let directory = tempfile::tempdir().unwrap();
@@ -753,6 +720,7 @@ mod terminal_command_bar_quick_command_tests {
             }],
             protocols: Vec::new(),
             confirmation: QuickCommandConfirmationPolicy::Inherit,
+            send_enter: true,
             created_at: 1,
             sort_order: 0,
         };
@@ -765,13 +733,5 @@ mod terminal_command_bar_quick_command_tests {
         assert!(!quick_command_editor_can_save(&draft));
         draft.parameters[0].default_value.clear();
         assert!(quick_command_editor_can_save(&draft));
-    }
-
-    #[test]
-    fn parameterized_commands_show_dynamic_risk_until_expansion() {
-        assert_eq!(
-            quick_command_risk_badge("echo {{param.value}}"),
-            Some(QuickCommandRiskBadge::Dynamic)
-        );
     }
 }

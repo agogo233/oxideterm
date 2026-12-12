@@ -7,11 +7,12 @@ use super::{
     },
     *,
 };
-use crate::views::{ConnectionsEnvironment, ConnectionsEnvironmentSource, line_edit::LineEdit};
+use crate::views::{ConnectionsEnvironment, ConnectionsEnvironmentSource};
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
     MouseButton, Render, Window, div, prelude::*,
 };
+use oxideterm_gpui_editor::line_edit::LineEdit;
 use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
@@ -27,15 +28,86 @@ pub struct PortableCatalogData {
     pub tunnel_status: HashMap<String, TunnelDisplayStatus>,
 }
 
-impl From<PortableCatalogData> for DisplayFrame {
-    fn from(data: PortableCatalogData) -> Self {
+impl PortableCatalogData {
+    pub fn group_paths(&self) -> HashSet<String> {
         let mut paths = HashSet::new();
-        let mut counts = HashMap::new();
-        for group in &data.groups {
+        for group in self
+            .groups
+            .iter()
+            .chain(self.items.iter().filter_map(|r| r.group.as_ref()))
+        {
             add_group_path_segments(group, &mut paths);
         }
+        paths
+    }
+
+    pub fn ensure_group(&mut self, group: &str) {
+        if !self.groups.iter().any(|g| g == group) {
+            self.groups.push(group.to_owned());
+        }
+    }
+
+    pub fn upsert_row(&mut self, mut row: CatalogRow) {
+        if let Some(group) = &row.group {
+            self.ensure_group(group);
+        }
+        if let Some(existing) = self.items.iter_mut().find(|r| r.target == row.target) {
+            row.last_used = existing.last_used.take();
+            *existing = row;
+        } else {
+            self.items.push(row);
+        }
+    }
+
+    pub fn rename_group(&mut self, old: &str, new: &str) -> bool {
+        let paths = self.group_paths();
+        if !paths.contains(old) || paths.contains(new) || session_group_path_is_within(new, old) {
+            return false;
+        }
+        for group in self
+            .groups
+            .iter_mut()
+            .chain(self.items.iter_mut().filter_map(|r| r.group.as_mut()))
+        {
+            if let Some(path) = renamed_session_group_path(group, old, new) {
+                *group = path;
+            }
+        }
+        true
+    }
+
+    pub fn delete_group(&mut self, group: &str) {
+        self.groups
+            .retain(|path| !session_group_path_is_within(path, group));
+        for row in &mut self.items {
+            if row.in_group(Some(group)) {
+                row.group = None;
+            }
+        }
+    }
+
+    pub fn move_to_group(
+        &mut self,
+        targets: &[SessionManagerSelectionTarget],
+        group: Option<&str>,
+    ) {
+        let selected: HashSet<_> = targets.iter().collect();
+        for row in &mut self.items {
+            if row
+                .selection_target()
+                .is_some_and(|target| selected.contains(&target))
+            {
+                row.group = group.map(str::to_owned);
+            }
+        }
+    }
+}
+
+impl From<PortableCatalogData> for DisplayFrame {
+    fn from(data: PortableCatalogData) -> Self {
+        let paths = data.group_paths();
+        let mut counts = HashMap::new();
         for group in data.items.iter().filter_map(|item| item.group.as_deref()) {
-            add_group_path_segments(group, &mut paths);
             let mut ancestor = Some(group);
             while let Some(path) = ancestor {
                 *counts.entry(path.to_owned()).or_default() += 1;
@@ -44,11 +116,13 @@ impl From<PortableCatalogData> for DisplayFrame {
         }
         let mut stored_groups: Vec<_> = paths.iter().cloned().collect();
         stored_groups.sort();
+        let connectable_groups = catalog::connectable_group_paths(&data.items);
         Self {
             items: data.items,
             tunnel_status: data.tunnel_status,
             groups: catalog::group_tree_from_paths(paths),
             group_counts: counts,
+            connectable_groups,
             stored_groups,
             ..Default::default()
         }
@@ -88,6 +162,7 @@ impl PortableCatalogView {
             items,
             groups,
             group_counts: self.data.group_counts.clone(),
+            connectable_groups: self.data.connectable_groups.clone(),
             stored_groups: self.data.stored_groups.clone(),
             tunnel_status: self.data.tunnel_status.clone(),
             ui_font: self.environment.tokens.metrics.font_family.into(),
@@ -97,22 +172,17 @@ impl PortableCatalogView {
     }
 }
 
-impl CatalogRow {
-    fn in_group(&self, group: Option<&str>) -> bool {
-        group.is_none_or(|g| {
-            self.group
-                .as_ref()
-                .is_some_and(|p| session_group_path_is_within(p, g))
-        })
-    }
-}
-
 #[derive(Clone, Debug)]
 pub enum PortableCatalogEvent {
     Connect {
         target: SessionManagerOpenTarget,
         open_sftp: bool,
     },
+    /// One event for a whole Connect Group click. The host applies its batch
+    /// policy instead of racing per-row `Connect` events (for example the web
+    /// host pairs BLE only with already paired devices, because a second
+    /// `requestDevice` call would dismiss the first browser chooser).
+    ConnectGroup(Vec<SessionManagerOpenTarget>),
     Edit(SessionManagerOpenTarget),
     Delete(Vec<SessionManagerSelectionTarget>),
     Duplicate(String),
@@ -135,6 +205,9 @@ pub enum PortableCatalogEvent {
     BatchAdd,
     ImportSshConfig(String),
     OpenSshConfigImporter,
+    LoadDiscovery(String),
+    RefreshDiscovery(String),
+    EditDiscoverySource(String),
     OpenImporters,
 }
 
@@ -165,6 +238,23 @@ impl PortableCatalogView {
         env: ConnectionsEnvironment,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::mount(data, env, true, cx)
+    }
+
+    pub fn browser_workspace(
+        data: PortableCatalogData,
+        env: ConnectionsEnvironment,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::mount(data, env, false, cx)
+    }
+
+    fn mount(
+        data: PortableCatalogData,
+        env: ConnectionsEnvironment,
+        host_tools: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
         // Default only creates interaction state; the desktop constructor also starts delivery.
         let manager = cx.new(|_| SessionManagerState::default());
         let owner = cx.weak_entity();
@@ -183,7 +273,7 @@ impl PortableCatalogView {
             Rc::new(move |field, cx| owner.upgrade()?.read(cx).ime_frame(field, cx));
         let mut mount = |kind| {
             cx.new(|cx| {
-                CatalogView::mount(
+                let mut view = CatalogView::mount(
                     kind,
                     manager.clone(),
                     theme.clone(),
@@ -191,7 +281,9 @@ impl PortableCatalogView {
                     ime.clone(),
                     dispatch.clone(),
                     cx,
-                )
+                );
+                view.host_tools = host_tools;
+                view
             })
         };
         let body = mount(CatalogMount::Main);
@@ -218,6 +310,7 @@ impl PortableCatalogView {
         self.manager.update(cx, |s, cx| {
             let has_group = |path: &String| self.data.stored_groups.binary_search(path).is_ok();
             s.expanded_groups.retain(has_group);
+            s.collapsed_groups.retain(has_group);
             if s.selected_group
                 .as_ref()
                 .is_some_and(|group| !has_group(group))
@@ -245,11 +338,38 @@ impl PortableCatalogView {
         self.environment = env;
         self.refresh(cx);
     }
+    pub fn set_renamed_catalog_data(
+        &mut self,
+        data: PortableCatalogData,
+        old: &str,
+        new: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.manager.update(cx, |state, _| {
+            if let Some(group) = &mut state.selected_group
+                && let Some(path) = renamed_session_group_path(group, old, new)
+            {
+                *group = path;
+            }
+            state.expanded_groups = state
+                .expanded_groups
+                .drain()
+                .map(|g| renamed_session_group_path(&g, old, new).unwrap_or(g))
+                .collect();
+            state.collapsed_groups = state
+                .collapsed_groups
+                .drain()
+                .map(|g| renamed_session_group_path(&g, old, new).unwrap_or(g))
+                .collect();
+            state.expand_group_path_in_state(new);
+        });
+        self.set_catalog_data(data, cx);
+    }
     /// Restrict the catalog to a group and its descendants, or show all groups with None.
     pub fn set_group_filter(&mut self, group: Option<String>, cx: &mut Context<Self>) {
         self.manager.update(cx, |state, cx| {
             if let Some(path) = &group {
-                add_group_path_segments(path, &mut state.expanded_groups);
+                state.expand_group_path_in_state(path);
             }
             state.selected_group = group;
             cx.notify();
@@ -364,6 +484,9 @@ impl PortableCatalogView {
             },
             A::OpenSshConfigImporter => E::OpenSshConfigImporter,
             A::ImportSshConfig(alias) => E::ImportSshConfig(alias),
+            A::LoadDiscovery(source) => E::LoadDiscovery(source),
+            A::RefreshDiscovery(source) => E::RefreshDiscovery(source),
+            A::EditDiscoverySource(source) => E::EditDiscoverySource(source),
             A::OpenImporters => E::OpenImporters,
             A::ShowBatchAdd => E::BatchAdd,
             A::StopTunnel(id) => E::StopTunnel(id),
@@ -379,6 +502,19 @@ impl PortableCatalogView {
                     }
                 }
                 return;
+            }
+            A::ConnectGroup(group) => {
+                let targets: Vec<SessionManagerOpenTarget> = self
+                    .data
+                    .items
+                    .iter()
+                    .filter(|row| row.is_group_connect_member(&group))
+                    .map(|row| row.target.clone())
+                    .collect();
+                if targets.is_empty() {
+                    return;
+                }
+                E::ConnectGroup(targets)
             }
             A::Move { targets, group } => E::MoveToGroup { targets, group },
             A::MoveSelected(group) => {

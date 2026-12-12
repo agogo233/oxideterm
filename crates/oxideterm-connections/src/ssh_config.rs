@@ -5,11 +5,13 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
+use oxideterm_ssh_launch::config::host_patterns_match;
+pub(crate) use oxideterm_ssh_launch::config::{split_ssh_words, strip_comment};
 
 use crate::ssh_paths::{default_ssh_dir, expand_home_path, user_ssh_dir};
 use crate::{
     ConnectionStore, ConnectionX11ForwardingMode, ConnectionX11ForwardingOptions, SecretString,
-    saved_connection_from_ssh_host,
+    SshAlgorithmPreferences, saved_connection_from_ssh_host,
 };
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -22,6 +24,8 @@ pub struct SshConfigHost {
     pub keep_alive_interval_seconds: Option<u32>,
     pub keep_alive_count_max: Option<u32>,
     pub compression: Option<bool>,
+    /// Explicit algorithm lists from this host's OpenSSH directives.
+    pub ssh_algorithms: SshAlgorithmPreferences,
     pub identity_file: Option<String>,
     pub certificate_file: Option<String>,
     pub gssapi_authentication: bool,
@@ -50,6 +54,8 @@ pub struct SshConfigProxyHop {
     pub identity_agent: Option<String>,
     pub agent_forwarding: bool,
     pub agent_forwarding_socket: Option<String>,
+    /// Explicit algorithm lists for this hop, independent of the destination.
+    pub ssh_algorithms: SshAlgorithmPreferences,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -80,6 +86,7 @@ struct SshHostOptions {
     keep_alive_interval_seconds: Option<u32>,
     keep_alive_count_max: Option<u32>,
     compression: Option<String>,
+    ssh_algorithms: SshAlgorithmPreferences,
     identity_file: Option<String>,
     certificate_file: Option<String>,
     gssapi_authentication: Option<String>,
@@ -325,6 +332,19 @@ fn apply_option(options: &mut SshHostOptions, key: &str, values: &[String]) {
     let Some(value) = values.first() else {
         return;
     };
+    let algorithm_list = match key {
+        "kexalgorithms" => Some(&mut options.ssh_algorithms.kex),
+        "hostkeyalgorithms" => Some(&mut options.ssh_algorithms.host_key),
+        "ciphers" => Some(&mut options.ssh_algorithms.cipher),
+        "macs" => Some(&mut options.ssh_algorithms.mac),
+        _ => None,
+    };
+    if let Some(algorithms) = algorithm_list {
+        if algorithms.is_empty() {
+            *algorithms = value.split(',').map(str::to_string).collect();
+        }
+        return;
+    }
     match key {
         // OpenSSH keeps the first obtained value for these scalar options.
         "hostname" if options.hostname.is_none() => options.hostname = Some(value.clone()),
@@ -401,6 +421,22 @@ fn merge_first_options(base: &mut SshHostOptions, update: &SshHostOptions) {
         .compression
         .clone()
         .or_else(|| update.compression.clone());
+    for (base, update) in [
+        (&mut base.ssh_algorithms.kex, &update.ssh_algorithms.kex),
+        (
+            &mut base.ssh_algorithms.host_key,
+            &update.ssh_algorithms.host_key,
+        ),
+        (
+            &mut base.ssh_algorithms.cipher,
+            &update.ssh_algorithms.cipher,
+        ),
+        (&mut base.ssh_algorithms.mac, &update.ssh_algorithms.mac),
+    ] {
+        if base.is_empty() {
+            base.clone_from(update);
+        }
+    }
     base.identity_file = base
         .identity_file
         .clone()
@@ -588,6 +624,7 @@ fn resolve_ssh_config_host(alias: &str, blocks: &[SshHostBlock]) -> Result<SshCo
         keep_alive_interval_seconds: options.keep_alive_interval_seconds,
         keep_alive_count_max: options.keep_alive_count_max,
         compression,
+        ssh_algorithms: options.ssh_algorithms,
         identity_file,
         certificate_file,
         gssapi_authentication,
@@ -824,6 +861,7 @@ fn resolved_proxy_jump_hop(
         identity_agent: jump_identity_agent,
         agent_forwarding: jump_agent_forwarding,
         agent_forwarding_socket: jump_agent_forwarding_socket,
+        ssh_algorithms: jump_options.ssh_algorithms,
     })
 }
 
@@ -834,53 +872,29 @@ fn resolve_options(alias: &str, blocks: &[SshHostBlock]) -> SshHostOptions {
             merge_first_options(&mut resolved, &block.options);
         }
     }
+    // OpenSSH list modifiers and patterns don't map to explicit OxideTerm
+    // preferences. Keep their first-value precedence without importing them as names.
+    let algorithms = &mut resolved.ssh_algorithms;
+    for list in [
+        &mut algorithms.kex,
+        &mut algorithms.host_key,
+        &mut algorithms.cipher,
+        &mut algorithms.mac,
+    ] {
+        if !list.iter().all(|name| is_literal_ssh_algorithm(name)) {
+            list.clear();
+        }
+    }
     resolved
 }
 
-fn host_patterns_match(patterns: &[String], alias: &str) -> bool {
-    let mut positive_match = false;
-    for pattern in patterns {
-        let (negated, pattern) = pattern
-            .strip_prefix('!')
-            .map(|pattern| (true, pattern))
-            .unwrap_or((false, pattern.as_str()));
-        if wildcard_match(pattern, alias) {
-            if negated {
-                return false;
-            }
-            positive_match = true;
-        }
-    }
-    positive_match
-}
-
-fn wildcard_match(pattern: &str, value: &str) -> bool {
-    let pattern = pattern.to_ascii_lowercase().into_bytes();
-    let value = value.to_ascii_lowercase().into_bytes();
-    let mut pattern_index = 0;
-    let mut value_index = 0;
-    let mut star_index = None;
-    let mut star_value_index = 0;
-
-    while value_index < value.len() {
-        if pattern_index < pattern.len()
-            && (pattern[pattern_index] == b'?' || pattern[pattern_index] == value[value_index])
-        {
-            pattern_index += 1;
-            value_index += 1;
-        } else if pattern_index < pattern.len() && pattern[pattern_index] == b'*' {
-            star_index = Some(pattern_index);
-            pattern_index += 1;
-            star_value_index = value_index;
-        } else if let Some(star) = star_index {
-            pattern_index = star + 1;
-            star_value_index += 1;
-            value_index = star_value_index;
-        } else {
-            return false;
-        }
-    }
-    pattern[pattern_index..].iter().all(|byte| *byte == b'*')
+pub(crate) fn is_literal_ssh_algorithm(name: &str) -> bool {
+    name.as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
+        && name.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'@' | b'+')
+        })
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1172,73 +1186,6 @@ fn remote_command_value(line: &str) -> Option<&str> {
     let value = line[keyword_end..].trim_start();
     let value = value.strip_prefix('=').unwrap_or(value).trim();
     (!value.is_empty()).then_some(value)
-}
-
-pub(crate) fn strip_comment(line: &str) -> &str {
-    let mut in_quotes = false;
-    for (index, ch) in line.char_indices() {
-        match ch {
-            '"' => in_quotes = !in_quotes,
-            '#' if !in_quotes => return &line[..index],
-            _ => {}
-        }
-    }
-    line
-}
-
-pub(crate) fn split_ssh_words(line: &str) -> Vec<String> {
-    let mut words = Vec::new();
-    let mut current = String::new();
-    let mut word_started = false;
-    let mut in_quotes = false;
-    let mut chars = line.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '\\' => {
-                word_started = true;
-                // An escaped final backslash must not consume a quoted word's
-                // closing quote. Interior drive/UNC separators stay verbatim.
-                let mut remaining = chars.clone();
-                if in_quotes
-                    && remaining.next() == Some('\\')
-                    && remaining.next() == Some('"')
-                    && remaining.next().is_none_or(char::is_whitespace)
-                {
-                    chars.next();
-                    current.push('\\');
-                    continue;
-                }
-                // OpenSSH escaping is meaningful only for token delimiters here.
-                // Preserve Windows drive and UNC path separators verbatim.
-                if chars
-                    .peek()
-                    .is_some_and(|next| next.is_whitespace() || matches!(*next, '"' | '#'))
-                {
-                    current.push(chars.next().expect("peeked SSH config character"));
-                } else {
-                    current.push('\\');
-                }
-            }
-            '"' => {
-                word_started = true;
-                in_quotes = !in_quotes;
-            }
-            ch if ch.is_whitespace() && !in_quotes => {
-                if word_started {
-                    words.push(std::mem::take(&mut current));
-                    word_started = false;
-                }
-            }
-            _ => {
-                word_started = true;
-                current.push(ch);
-            }
-        }
-    }
-    if word_started {
-        words.push(current);
-    }
-    words
 }
 
 fn expand_include_path(base_dir: &Path, pattern: &str) -> Vec<PathBuf> {

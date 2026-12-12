@@ -1,5 +1,8 @@
 {
   "sessionManager": {
+    "browser_load_failed": "Impossible de charger les connexions enregistrées. Les modifications resteront dans cet onglet.",
+    "browser_not_saved": "Les modifications restent dans cet onglet. Autorisez le stockage du site et réessayez d’enregistrer.",
+    "browser_conflict": "Un autre onglet a modifié les connexions. Vos changements n’ont pas été enregistrés. Rechargez la page pour voir les versions enregistrées.",
     "title": "Gestionnaire de sessions",
     "toolbar": {
       "search_placeholder": "Rechercher des connexions...",
@@ -25,6 +28,7 @@
       "no_groups": "Aucun groupe n'a encore été créé.",
       "delete_group": "Supprimer le groupe",
       "new_subgroup": "Nouveau sous-groupe",
+      "connect_group": "Connecter le groupe",
       "confirm_delete_group": "Supprimer le groupe \"{{name}}\" ? Les sessions enregistrées de ce groupe et de ses sous-groupes seront déplacées dans Non groupées."
     },
     "table": {
@@ -67,7 +71,10 @@
       "title": "Actions groupées",
       "delete": "Supprimer la sélection",
       "move_to_group": "Déplacer vers le groupe",
-      "add_tags": "Ajouter des tags"
+      "add_tags": "Ajouter des tags",
+      "select": "Sélectionner",
+      "done": "Terminé",
+      "selected_of_total": "{{selected}} / {{total}} sélectionné(s)"
     },
     "tags": {
       "add_tag": "Ajouter un tag...",
@@ -78,6 +85,8 @@
       "connections_deleted": "{{count}} connexions supprimées",
       "connection_duplicated": "Connexion dupliquée",
       "connection_not_found": "Connexion enregistrée introuvable",
+      "connect_group_skipped": "{{count}} profils nécessitent des identifiants ou une vérification avant la connexion",
+      "connect_group_skipped_more": "+ {{count}} de plus",
       "group_created": "Groupe créé",
       "create_group_failed": "Échec de la création du groupe",
       "group_renamed": "Groupe renommé",
@@ -334,6 +343,13 @@
       "preset_aws_name": "Modèle prédéfini - AWS",
       "apply_blocked_issues": "Corrigez d'abord les problèmes listés",
       "templates_load_failed": "Impossible de lire les modèles enregistrés"
+    },
+    "container_profiles": {
+      "delete": "Supprimer",
+      "open_failed": "Échec de l'ouverture du profil de conteneur",
+      "container_not_found": "Aucun conteneur ne correspond au nom enregistré ; il a peut-être été supprimé ou renommé.",
+      "confirm_delete": "Supprimer le profil de conteneur « {{name}} » ?",
+      "delete_failed": "Échec de la suppression du profil de conteneur"
     }
   }
 }

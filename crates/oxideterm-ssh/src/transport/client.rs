@@ -175,33 +175,108 @@ async fn request_x11_forwarding_for_shell(
     validate_x11_forwarding_response(response)
 }
 
+async fn while_channel_open<T>(
+    shutdown: &tokio_util::sync::CancellationToken,
+    step: impl Future<Output = T>,
+) -> Option<T> {
+    tokio::select! {
+        biased;
+        _ = shutdown.cancelled() => None,
+        result = step => Some(result),
+    }
+}
+
+fn shell_cancelled() -> SshTransportError {
+    SshTransportError::Channel("terminal consumer closed".into())
+}
+
+const SHELL_CONFIRM_TIMEOUT: Duration = Duration::from_secs(10);
+
+// A channel request acknowledgement is independent of output. Retain early banners in
+// wire order, with the same bounded waiting policy for quiet and noisy peers.
+async fn confirm_shell_channel_request(
+    shutdown: &tokio_util::sync::CancellationToken,
+    channel: &mut russh::Channel<client::Msg>,
+    request: &'static str,
+    early: &mut Zeroizing<Vec<u8>>,
+) -> Result<(), SshTransportError> {
+    let result = timeout(SHELL_CONFIRM_TIMEOUT, async {
+        loop {
+            match while_channel_open(shutdown, channel.wait())
+                .await
+                .ok_or_else(shell_cancelled)?
+            {
+                Some(ChannelMsg::Success) => return Ok(()),
+                Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, ext: 1 })
+                    if data.len() <= (256 * 1024usize).saturating_sub(early.len()) =>
+                {
+                    early.extend_from_slice(&data)
+                }
+                Some(ChannelMsg::WindowAdjusted { .. } | ChannelMsg::XonXoff { .. }) => {}
+                _ => {
+                    return Err(SshTransportError::Channel(format!(
+                        "SSH {request} request was not accepted"
+                    )));
+                }
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        Err(SshTransportError::Channel(format!(
+            "SSH {request} confirmation timed out"
+        )))
+    });
+    if result.is_err() {
+        let _ = channel.close().await;
+    }
+    result
+}
+
 async fn open_pty_channel(
+    shutdown: &tokio_util::sync::CancellationToken,
     pooled: &Arc<PooledSshConnection>,
     cols: u32,
     rows: u32,
     pty_modes: &[(Pty, u32)],
+    early: &mut Zeroizing<Vec<u8>>,
 ) -> Result<russh::Channel<client::Msg>, (&'static str, SshTransportError)> {
-    let channel = pooled
-        .target
-        .channel_open_session()
-        .await
-        .map_err(|error| {
-            (
-                "open-channel",
-                SshTransportError::Channel(error.to_string()),
-            )
-        })?;
-    if let Err(error) = channel
-        .request_pty(false, "xterm-256color", cols, rows, 0, 0, pty_modes)
-        .await
+    let mut opening = std::pin::pin!(pooled.target.channel_open_session());
+    let mut started = false;
+    let mut channel = tokio::select! {
+        biased;
+        _ = shutdown.cancelled() => {
+            // russh exposes the channel ID only on confirmation. Reap an in-flight
+            // open without requesting a PTY or retaining the node indefinitely.
+            if started && let Ok(Ok(late)) = timeout(SHELL_CONFIRM_TIMEOUT, opening.as_mut()).await {
+                let _ = late.close().await;
+            }
+            return Err(("open-channel", shell_cancelled()));
+        }
+        result = async { started = true; opening.as_mut().await } => {
+            result.map_err(|error| ("open-channel", SshTransportError::Channel(error.to_string())))?
+        }
+    };
+    let requested = while_channel_open(
+        shutdown,
+        channel.request_pty(true, "xterm-256color", cols, rows, 0, 0, pty_modes),
+    )
+    .await;
+    if let Err(error) = requested
+        .map(|result| result.map_err(|e| SshTransportError::Channel(e.to_string())))
+        .unwrap_or_else(|| Err(shell_cancelled()))
     {
         let _ = channel.close().await;
-        return Err(("request-pty", SshTransportError::Channel(error.to_string())));
+        return Err(("request-pty", error));
     }
+    confirm_shell_channel_request(shutdown, &mut channel, "PTY", early)
+        .await
+        .map_err(|error| ("request-pty", error))?;
     Ok(channel)
 }
 
 async fn open_interactive_shell_channel(
+    shutdown: &tokio_util::sync::CancellationToken,
     pooled: &Arc<PooledSshConnection>,
     cols: u32,
     rows: u32,
@@ -210,6 +285,7 @@ async fn open_interactive_shell_channel(
     x11_forwarding: Option<X11ForwardPolicy>,
     x11_route_id: &str,
     x11_connection_owner: Option<X11ConnectionOwner>,
+    early: &mut Zeroizing<Vec<u8>>,
 ) -> Result<
     (
         russh::Channel<client::Msg>,
@@ -230,7 +306,10 @@ async fn open_interactive_shell_channel(
     // optional, so local preparation failures must not block the regular shell.
     let mut x11_status = None;
     let prepared_x11 = match x11_forwarding {
-        Some(policy) => match prepare_x11_material(policy).await {
+        Some(policy) => match while_channel_open(shutdown, prepare_x11_material(policy))
+            .await
+            .ok_or_else(|| ("x11", shell_cancelled()))?
+        {
             Ok(prepared) => Some(prepared),
             Err(failure) => {
                 x11_status = Some(X11ForwardingStatus::Unavailable(failure));
@@ -253,7 +332,7 @@ async fn open_interactive_shell_channel(
         },
         None => None,
     };
-    let mut channel = match open_pty_channel(pooled, cols, rows, pty_modes).await {
+    let mut channel = match open_pty_channel(shutdown, pooled, cols, rows, pty_modes, early).await {
         Ok(channel) => channel,
         Err(error) => {
             if let Some(audit) = x11_audit.take() {
@@ -275,7 +354,16 @@ async fn open_interactive_shell_channel(
             prepared,
             x11_connection_owner,
         );
-        if let Err(failure) = request_x11_forwarding_for_shell(&mut channel, &request).await {
+        let Some(result) = while_channel_open(
+            shutdown,
+            request_x11_forwarding_for_shell(&mut channel, &request),
+        )
+        .await
+        else {
+            let _ = channel.close().await;
+            return Err(("x11", shell_cancelled()));
+        };
+        if let Err(failure) = result {
             x11_status = Some(X11ForwardingStatus::Unavailable(failure));
             if let Some(audit) = x11_audit.take() {
                 audit.finish(
@@ -292,7 +380,8 @@ async fn open_interactive_shell_channel(
             drop(guard);
             tracing::warn!(reason = ?failure, "X11 forwarding is unavailable; continuing with a regular SSH shell");
             let _ = channel.close().await;
-            channel = open_pty_channel(pooled, cols, rows, pty_modes).await?;
+            zeroize::Zeroize::zeroize(&mut **early);
+            channel = open_pty_channel(shutdown, pooled, cols, rows, pty_modes, early).await?;
         } else {
             x11_status = Some(X11ForwardingStatus::Accepted);
             if let Some(audit) = x11_audit.take() {
@@ -309,9 +398,18 @@ async fn open_interactive_shell_channel(
     if agent_forwarding {
         // OpenSSH accepts Agent forwarding once per physical connection. Serialize
         // first-time requests so concurrently opened PTYs also reuse that acceptance.
-        let _request = pooled.agent_forwarding_request.lock().await;
+        let Some(_request) =
+            while_channel_open(shutdown, pooled.agent_forwarding_request.lock()).await
+        else {
+            let _ = channel.close().await;
+            return Err(("request-agent-forwarding", shell_cancelled()));
+        };
         if !pooled.agent_forwarding_accepted.load(Ordering::Acquire) {
-            if let Err(error) = request_agent_forwarding_for_shell(&mut channel).await {
+            if let Err(error) =
+                while_channel_open(shutdown, request_agent_forwarding_for_shell(&mut channel))
+                    .await
+                    .unwrap_or_else(|| Err(shell_cancelled()))
+            {
                 let _ = channel.close().await;
                 return Err(("request-agent-forwarding", error));
             }
@@ -324,6 +422,7 @@ async fn open_interactive_shell_channel(
 }
 
 async fn open_plain_shell(
+    shutdown: &tokio_util::sync::CancellationToken,
     pooled: &Arc<PooledSshConnection>,
     cols: u32,
     rows: u32,
@@ -336,10 +435,13 @@ async fn open_plain_shell(
         russh::Channel<client::Msg>,
         Option<X11ForwardRouteGuard>,
         Option<X11ForwardingStatus>,
+        Zeroizing<Vec<u8>>,
     ),
     SshTransportError,
 > {
-    let (channel, x11_route_guard, x11_status) = open_interactive_shell_channel(
+    let mut early = Zeroizing::new(Vec::new());
+    let (mut channel, x11_route_guard, x11_status) = open_interactive_shell_channel(
+        shutdown,
         pooled,
         cols,
         rows,
@@ -348,28 +450,39 @@ async fn open_plain_shell(
         x11_forwarding,
         x11_route_id,
         x11_connection_owner,
+        &mut early,
     )
     .await
     .map_err(|(_, error)| error)?;
     // This marker belongs to this PTY channel, not the shared physical node.
     // Servers may reject optional environment requests; private editor OSC then
     // stays disabled while the regular shell and standard OSC 7 remain usable.
-    if channel
-        .set_env(
+    let Some(env_result) = while_channel_open(
+        shutdown,
+        channel.set_env(
             false,
             OXIDETERM_PRIVATE_OSC_SESSION_ENV,
             OXIDETERM_PRIVATE_OSC_SESSION_VALUE,
-        )
-        .await
-        .is_err()
-    {
+        ),
+    )
+    .await
+    else {
+        let _ = channel.close().await;
+        return Err(shell_cancelled());
+    };
+    if env_result.is_err() {
         tracing::debug!("optional SSH shell integration marker could not be requested");
     }
-    if let Err(error) = channel.request_shell(false).await {
+    let Some(result) = while_channel_open(shutdown, channel.request_shell(true)).await else {
+        let _ = channel.close().await;
+        return Err(shell_cancelled());
+    };
+    if let Err(error) = result {
         let _ = channel.close().await;
         return Err(SshTransportError::Channel(error.to_string()));
     }
-    Ok((channel, x11_route_guard, x11_status))
+    confirm_shell_channel_request(shutdown, &mut channel, "shell", &mut early).await?;
+    Ok((channel, x11_route_guard, x11_status, early))
 }
 
 fn begin_connection_audit(
@@ -545,6 +658,7 @@ impl SshTransportClient {
         registry: SshConnectionRegistry,
         consumer: ConnectionConsumer,
     ) -> Result<SshPtyHandle, SshTransportError> {
+        self.require_fresh_discovery_instance()?;
         self.connect_shell_with_registry_acquisition(
             registry,
             consumer,
@@ -554,6 +668,38 @@ impl SshTransportClient {
     }
 
     pub async fn connect_shell_with_dedicated_registry(
+        self,
+        registry: SshConnectionRegistry,
+        consumer: ConnectionConsumer,
+        parent_connection_id: Option<String>,
+    ) -> Result<SshPtyHandle, SshTransportError> {
+        self.require_fresh_discovery_instance()?;
+        self.open_dedicated_shell(registry, consumer, parent_connection_id)
+            .await
+    }
+
+    pub async fn connect_admitted_dedicated_terminal(
+        self,
+        registry: SshConnectionRegistry,
+        consumer: ConnectionConsumer,
+        parent_connection_id: Option<String>,
+        admission: crate::TerminalRouteAdmission,
+    ) -> Result<SshPtyHandle, SshTransportError> {
+        if !admission.current()
+            || !matches!(consumer, ConnectionConsumer::Terminal(_))
+            || admission.lease.handle().config().discovery_origin.is_some()
+            || self.config.discovery_origin.is_some()
+        {
+            return Err(SshTransportError::CommandChannelUnavailable);
+        }
+        let mut handle = self
+            .open_dedicated_shell(registry, consumer, parent_connection_id)
+            .await?;
+        handle.terminal_route = Some(admission.lease);
+        Ok(handle)
+    }
+
+    async fn open_dedicated_shell(
         self,
         registry: SshConnectionRegistry,
         consumer: ConnectionConsumer,
@@ -578,6 +724,7 @@ impl SshTransportClient {
         consumer: ConnectionConsumer,
         acquisition: ShellRegistryAcquisition,
     ) -> Result<SshPtyHandle, SshTransportError> {
+        self.config.refresh_shared_login_revisions()?;
         let connection = match acquisition {
             ShellRegistryAcquisition::Shared => {
                 registry.acquire(self.config.clone(), consumer.clone())
@@ -635,11 +782,12 @@ impl SshTransportClient {
     }
 
     async fn connect_shell_with_dedicated_parent(
-        self,
+        mut self,
         registry: SshConnectionRegistry,
         consumer: ConnectionConsumer,
         parent_connection_id: String,
     ) -> Result<SshPtyHandle, SshTransportError> {
+        self.config.refresh_shared_login_revisions()?;
         let connection = registry.acquire_dedicated(self.config.clone(), consumer.clone());
         let connection_id = connection.connection_id().to_string();
         // The parent consumer is tied to the dedicated child entry. Retiring
@@ -742,13 +890,33 @@ impl SshTransportClient {
         rows: u32,
         x11_forwarding_override: Option<Option<X11ForwardPolicy>>,
     ) -> Result<SshPtyHandle, SshTransportError> {
-        let Some(connection) =
-            registry.acquire_consumer_for_connection(&connection_id, consumer.clone())
-        else {
-            return Err(SshTransportError::ConnectionFailed(
-                "node SSH connection is unavailable".to_string(),
-            ));
-        };
+        let admission = registry
+            .admit_terminal(&connection_id)
+            .ok_or(SshTransportError::CommandChannelUnavailable)?;
+        Self::connect_admitted_terminal(
+            registry,
+            connection_id,
+            consumer,
+            cols,
+            rows,
+            x11_forwarding_override,
+            admission,
+        )
+        .await
+    }
+
+    pub async fn connect_admitted_terminal(
+        registry: SshConnectionRegistry,
+        connection_id: String,
+        consumer: ConnectionConsumer,
+        cols: u32,
+        rows: u32,
+        x11_forwarding_override: Option<Option<X11ForwardPolicy>>,
+        admission: crate::TerminalRouteAdmission,
+    ) -> Result<SshPtyHandle, SshTransportError> {
+        let connection = registry
+            .attach_admitted_terminal(&connection_id, &consumer, &admission)
+            .ok_or(SshTransportError::CommandChannelUnavailable)?;
         let mut release_guard =
             RegistryConsumerGuard::new(registry.clone(), connection_id.clone(), consumer);
         let Some(pooled) = connection.physical::<PooledSshConnection>() else {
@@ -797,10 +965,11 @@ impl SshTransportClient {
     }
 
     pub async fn connect_node_with_registry(
-        self,
+        mut self,
         registry: SshConnectionRegistry,
         consumer: ConnectionConsumer,
     ) -> Result<SshConnectionHandle, SshTransportError> {
+        self.config.refresh_shared_login_revisions()?;
         let connection = registry.acquire(self.config.clone(), consumer.clone());
         self.connect_existing_node_with_registry(registry, consumer, connection)
             .await
@@ -816,7 +985,9 @@ impl SshTransportClient {
         registry: SshConnectionRegistry,
         consumer: ConnectionConsumer,
     ) -> Result<SshConnectionHandle, SshTransportError> {
+        self.require_fresh_discovery_instance()?;
         self.run_pre_connect_for_dedicated_transport().await?;
+        self.config.refresh_shared_login_revisions()?;
         let connection = registry.acquire_dedicated(self.config.clone(), consumer.clone());
         self.connect_existing_node_with_registry(registry, consumer, connection)
             .await
@@ -837,6 +1008,19 @@ impl SshTransportClient {
         Ok(())
     }
 
+    fn require_fresh_discovery_instance(&self) -> Result<(), SshTransportError> {
+        if self
+            .config
+            .discovery_origin
+            .as_ref()
+            .is_some_and(|origin| origin.is_established())
+        {
+            Err(SshTransportError::CommandChannelUnavailable)
+        } else {
+            Ok(())
+        }
+    }
+
     pub async fn connect_dedicated_consumer_with_registry(
         mut self,
         registry: SshConnectionRegistry,
@@ -847,7 +1031,9 @@ impl SshTransportClient {
         // original preflight cannot authorize this attempt.
         self.config.pre_connect_completed = false;
         let handle = if let Some(parent_connection_id) = parent_connection_id {
+            self.require_fresh_discovery_instance()?;
             self.run_pre_connect_for_dedicated_transport().await?;
+            self.config.refresh_shared_login_revisions()?;
             let connection = registry.acquire_dedicated(self.config.clone(), consumer.clone());
             let connection_id = connection.connection_id().to_string();
             let parent_consumer =
@@ -910,17 +1096,40 @@ impl SshTransportClient {
         parent: Option<(SshConnectionHandle, ConnectionConsumer)>,
     ) -> Result<SshConnectionHandle, SshTransportError> {
         let connection_id = connection.connection_id().to_owned();
+        let host = self.config.host.clone();
+        let port = self.config.port;
+        let is_jump_child = parent.is_some();
+        let span = tracing::info_span!(
+            "ssh_connect",
+            connection_id = %connection_id,
+            host = %host,
+            port,
+            is_jump_child
+        );
         let mut owner =
             RegistryConsumerGuard::new(registry.clone(), connection_id.clone(), consumer.clone());
-        let result = self
-            .establish_node_transport(&registry, &consumer, &connection, parent)
-            .await;
+        let result = {
+            use tracing::Instrument as _;
+            Box::pin(
+                self.establish_node_transport(&registry, &consumer, &connection, parent)
+                    .instrument(span.clone()),
+            )
+            .await
+        };
         owner.disarm();
-        if let Err(error) = result {
-            registry.release_failed_attempt(&connection_id, &consumer, &error.to_string());
-            return Err(error);
+        match result {
+            Ok(()) => {
+                let _entered = span.enter();
+                tracing::info!("SSH node transport established");
+                Ok(connection)
+            }
+            Err(error) => {
+                let _entered = span.enter();
+                tracing::warn!(error = %error, "SSH node transport establishment failed");
+                registry.release_failed_attempt(&connection_id, &consumer, &error.to_string());
+                Err(error)
+            }
         }
-        Ok(connection)
     }
 
     /// The caller owns the node consumer across cancellation and completion.
@@ -938,10 +1147,13 @@ impl SshTransportClient {
             connection.connection_id(),
         );
         if let Some((parent, parent_consumer)) = parent {
-            self.establish_child_transport(registry, connection, parent, parent_consumer)
+            // Box the large transport setup state machines so nested callers
+            // (including debug-mode tests on 2 MiB stacks) do not inline both
+            // direct and tunneled handshake futures into one stack frame.
+            Box::pin(self.establish_child_transport(registry, connection, parent, parent_consumer))
                 .await
         } else {
-            self.connect_direct_transport(registry, connection).await?;
+            Box::pin(self.connect_direct_transport(registry, connection)).await?;
             Ok(())
         }
     }
@@ -955,8 +1167,12 @@ impl SshTransportClient {
         if let Some(existing) = self.reusable_transport(registry, connection)? {
             return Ok(existing);
         }
-        let pooled = self.connect_authenticated_connection().await?;
+        let (signal, disconnected) = self.discovery_disconnect_signal();
+        let pooled = Box::pin(self.connect_authenticated_connection(signal)).await?;
         connection.set_physical_with_audit(pooled.clone(), pooled.audit.clone());
+        if let Some(origin) = &self.config.discovery_origin {
+            origin.connected();
+        }
         if registry
             .mark_state(connection.connection_id(), ConnectionState::Active)
             .is_none()
@@ -966,6 +1182,7 @@ impl SshTransportClient {
                 "SSH connection retired during authentication".into(),
             ));
         }
+        self.watch_discovery_transport(registry, connection, &pooled, disconnected);
         Ok(pooled)
     }
 
@@ -974,6 +1191,16 @@ impl SshTransportClient {
         registry: &SshConnectionRegistry,
         connection: &SshConnectionHandle,
     ) -> Result<Option<Arc<PooledSshConnection>>, SshTransportError> {
+        if self
+            .config
+            .discovery_origin
+            .as_ref()
+            .is_some_and(|origin| !origin.usable())
+        {
+            return Err(SshTransportError::ConnectionFailed(
+                "discovery session expired".into(),
+            ));
+        }
         // A caller supplying a handle must honor the same policy as pool admission.
         if self.config.connection_key() != connection.config().connection_key() {
             return Err(SshTransportError::ConnectionFailed(
@@ -998,6 +1225,9 @@ impl SshTransportClient {
                 "SSH transport closed before setup completed".into(),
             ));
         };
+        if self.config.discovery_origin.is_some() {
+            return Err(SshTransportError::CommandChannelUnavailable);
+        }
         if !matches!(state, ConnectionState::Active | ConnectionState::Idle) {
             return Err(SshTransportError::ConnectionFailed(
                 "SSH transport is not ready for reuse".into(),
@@ -1029,6 +1259,7 @@ impl SshTransportClient {
             }
             return Ok(());
         }
+        self.check_discovery_handshake()?;
         let remote_forward_handler = Arc::new(RwLock::new(None));
         let x11_forward_handler = Arc::new(RwLock::new(None));
 
@@ -1038,7 +1269,11 @@ impl SshTransportClient {
         // still gets its own physical target connection and is resolved through
         // NodeRouter afterwards.
         let (operation, audit) = begin_connection_audit(self.audit.as_ref());
-        let pooled = async {
+        let (signal, disconnected) = self.discovery_disconnect_signal();
+        let attempt = async {
+            if parent.config().discovery_origin.is_some() {
+                return Err(SshTransportError::CommandChannelUnavailable);
+            }
             let Some(parent_pooled) = parent.physical::<PooledSshConnection>() else {
                 return Err(SshTransportError::ConnectionFailed(
                     "parent node has no active SSH transport for tunneled connect".to_string(),
@@ -1051,11 +1286,14 @@ impl SshTransportClient {
             }
 
             self.report_connection_progress(ConnectionTraceStage::OpeningTransport);
-            let stream = {
-                let parent_handle = &parent_pooled.target;
-                open_direct_tcpip_stream(parent_handle, &self.config.host, self.config.port).await?
-            };
-            let handler = NativeClientHandler::new(
+            let stream = open_proxy_tunnel(
+                &parent_pooled.target,
+                &self.config.host,
+                self.config.port,
+                self.config.timeout_secs,
+            )
+            .await?;
+            let mut handler = NativeClientHandler::new(
                 self.config.host.clone(),
                 self.config.port,
                 self.config.strict_host_key_checking,
@@ -1070,6 +1308,7 @@ impl SshTransportClient {
             .with_connection_progress(self.connection_progress.clone())
             .with_host_key_replacement(self.config.host_key_replacement.clone())
             .with_audit_context(audit.clone());
+            handler.discovery_disconnect = signal;
             let auth_banners = handler.auth_banners();
             let agent_forwarding_accepted = handler.agent_forwarding_acceptance();
             let x11_dispatcher = handler.x11_dispatcher();
@@ -1115,12 +1354,16 @@ impl SshTransportClient {
                 agent_forwarding_accepted,
                 audit.clone(),
             )))
-        }
-        .await;
+        };
+        let pooled = self.await_authorized_handshake(attempt).await;
         operation.result(&pooled);
 
         let pooled = pooled?;
+        self.check_discovery_handshake()?;
         connection.set_physical_with_audit(pooled.clone(), pooled.audit.clone());
+        if let Some(origin) = &self.config.discovery_origin {
+            origin.connected();
+        }
         if let Err(error) = commit_child_registry_ownership(
             registry,
             &connection_id,
@@ -1131,6 +1374,7 @@ impl SshTransportClient {
             connection.clear_physical().await;
             return Err(error);
         }
+        self.watch_discovery_transport(registry, connection, &pooled, disconnected);
         Ok(())
     }
 
@@ -1138,7 +1382,11 @@ impl SshTransportClient {
         self,
         registry_release: Option<(SshConnectionRegistry, String, ConnectionConsumer)>,
     ) -> Result<SshPtyHandle, SshTransportError> {
-        let pooled = self.connect_authenticated_connection().await?;
+        // Discovery shells need a registry handle to authorize later target-specific operations.
+        if self.config.discovery_origin.is_some() {
+            return Err(SshTransportError::CommandChannelUnavailable);
+        }
+        let pooled = self.connect_authenticated_connection(None).await?;
         Self::open_shell_from_pooled(
             ShellRequestConfig::Owned(self.config),
             pooled,
@@ -1151,18 +1399,160 @@ impl SshTransportClient {
 
     async fn connect_authenticated_connection(
         &self,
+        disconnect_signal: Option<oneshot::Sender<()>>,
     ) -> Result<Arc<PooledSshConnection>, SshTransportError> {
+        self.check_discovery_handshake()?;
         let (operation, audit) = begin_connection_audit(self.audit.as_ref());
+        let attempt =
+            self.connect_authenticated_connection_with_audit(audit.as_ref(), disconnect_signal);
         let result = self
-            .connect_authenticated_connection_with_audit(audit.as_ref())
-            .await;
+            .await_authorized_handshake(attempt)
+            .await
+            .and_then(|pooled| {
+                self.check_discovery_handshake()?;
+                Ok(pooled)
+            });
         operation.result(&result);
+        match &result {
+            Ok(_) => tracing::info!(
+                host = %self.config.host,
+                port = self.config.port,
+                "SSH connection authenticated"
+            ),
+            Err(error) => tracing::warn!(
+                host = %self.config.host,
+                port = self.config.port,
+                error = %error,
+                "SSH connection handshake or authentication failed"
+            ),
+        }
         result
+    }
+
+    async fn await_authorized_handshake<T>(
+        &self,
+        attempt: impl std::future::Future<Output = Result<T, SshTransportError>>,
+    ) -> Result<T, SshTransportError> {
+        if let Some(origin) = &self.config.discovery_origin {
+            let invalid = origin.invalidation();
+            let authority = origin.source_authority();
+            tokio::select! {biased;
+                _=invalid.cancelled()=>Err(SshTransportError::ConnectionFailed("discovery session expired".into())),
+                _=origin.binding_changed()=>Err(SshTransportError::ConnectionFailed("discovery identity changed".into())),
+                _=authority.cancelled()=>Err(SshTransportError::ConnectionFailed("discovery authorization changed".into())),
+                result=async {
+                    self.check_discovery_handshake()?;
+                    attempt.await
+                }=>result,
+            }
+        } else {
+            attempt.await
+        }
+    }
+
+    fn check_discovery_handshake(&self) -> Result<(), SshTransportError> {
+        if !self.config.discovery_login_matches_source() {
+            return Err(SshTransportError::UnsupportedAuth(
+                "the discovery source did not authorize this SSH login credential",
+            ));
+        }
+        if self.config.discovery_origin.as_ref().is_some_and(|origin| {
+            !origin.can_handshake()
+                || !origin.matches_endpoint(
+                    &self.config.host,
+                    self.config.port,
+                    &self.config.username,
+                )
+        }) {
+            return Err(SshTransportError::ConnectionFailed(
+                "reopen the discovery target to authorize a connection".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn discovery_disconnect_signal(
+        &self,
+    ) -> (Option<oneshot::Sender<()>>, Option<oneshot::Receiver<()>>) {
+        self.config
+            .discovery_origin
+            .as_ref()
+            .map(|_| oneshot::channel())
+            .unzip()
+    }
+
+    fn watch_discovery_transport(
+        &self,
+        registry: &SshConnectionRegistry,
+        connection: &SshConnectionHandle,
+        pooled: &Arc<PooledSshConnection>,
+        disconnected: Option<oneshot::Receiver<()>>,
+    ) {
+        let (Some(origin), Some(mut disconnected)) = (&self.config.discovery_origin, disconnected)
+        else {
+            return;
+        };
+        let invalid = origin.invalidation();
+        let authority = origin.source_authority();
+        let origin = origin.clone();
+        let mut removed = connection.replace_discovery_watch();
+        if registry.get(connection.connection_id()).is_none() {
+            return;
+        }
+        let registry = registry.weak_handle();
+        let id = connection.connection_id().to_owned();
+        let transport = Arc::downgrade(pooled);
+        tokio::spawn(async move {
+            let authority_changed = async {
+                tokio::select! {
+                    _ = authority.cancelled() => {},
+                    _ = origin.binding_changed() => {},
+                }
+            };
+            tokio::pin!(authority_changed);
+            let mut source_revoked = false;
+            let expired = loop {
+                tokio::select! { biased;
+                    _ = &mut removed => return,
+                    _ = invalid.cancelled() => break true,
+                    _ = &mut disconnected => break false,
+                    _ = &mut authority_changed, if !source_revoked => {
+                        source_revoked = true;
+                        let Some(registry) = registry() else { return };
+                        registry.retire_discovery_after_authority_change(&id);
+                    }
+                }
+            };
+            if expired && let Some(transport) = transport.upgrade() {
+                let _ = transport
+                    .target
+                    .disconnect(
+                        russh::Disconnect::ByApplication,
+                        "discovery session expired",
+                        "en",
+                    )
+                    .await;
+            }
+            if let Some(registry) = registry()
+                && registry
+                    .get(&id)
+                    .and_then(|handle| handle.physical::<PooledSshConnection>())
+                    .is_some_and(|current| Arc::downgrade(&current).ptr_eq(&transport))
+            {
+                let reason = if expired {
+                    "discovery session expired"
+                } else {
+                    "discovery transport closed"
+                };
+                registry.mark_transport_lost_cascade(&id, reason).await;
+            }
+        });
     }
 
     async fn connect_authenticated_connection_with_audit(
         &self,
         audit: Option<&oxideterm_audit::AuditContext>,
+        disconnect_signal: Option<oneshot::Sender<()>>,
     ) -> Result<Arc<PooledSshConnection>, SshTransportError> {
         let remote_forward_handler = Arc::new(RwLock::new(None));
         let x11_forward_handler = Arc::new(RwLock::new(None));
@@ -1177,6 +1567,7 @@ impl SshTransportClient {
                     remote_forward_handler,
                     x11_forward_handler,
                     audit,
+                    disconnect_signal,
                 )
                 .await;
         }
@@ -1186,6 +1577,7 @@ impl SshTransportClient {
             remote_forward_handler.clone(),
             x11_forward_handler.clone(),
             audit,
+            disconnect_signal,
         )
         .await
         .map(
@@ -1210,6 +1602,7 @@ impl SshTransportClient {
         remote_forward_handler: RemoteForwardHandlerSlot,
         x11_forward_handler: X11ForwardHandlerSlot,
         audit: Option<&oxideterm_audit::AuditContext>,
+        disconnect_signal: Option<oneshot::Sender<()>>,
     ) -> Result<
         (
             client::Handle<NativeClientHandler>,
@@ -1261,7 +1654,7 @@ impl SshTransportClient {
             config.keep_alive_count_max,
             config.ssh_channel_strategy.requires_dedicated_consumers(),
         )?;
-        let handler = NativeClientHandler::new(
+        let mut handler = NativeClientHandler::new(
             config.host.clone(),
             config.port,
             config.strict_host_key_checking,
@@ -1276,6 +1669,7 @@ impl SshTransportClient {
         .with_connection_progress(self.connection_progress.clone())
         .with_host_key_replacement(config.host_key_replacement.clone())
         .with_audit_context(audit.cloned());
+        handler.discovery_disconnect = disconnect_signal;
         let auth_banners = handler.auth_banners();
         let agent_forwarding_accepted = handler.agent_forwarding_acceptance();
         let x11_dispatcher = handler.x11_dispatcher();
@@ -1325,7 +1719,48 @@ impl SshTransportClient {
         remote_forward_handler: RemoteForwardHandlerSlot,
         x11_forward_handler: X11ForwardHandlerSlot,
         audit: Option<&oxideterm_audit::AuditContext>,
+        disconnect_signal: Option<oneshot::Sender<()>>,
     ) -> Result<Arc<PooledSshConnection>, SshTransportError> {
+        let (stream, jump_handles) = self.open_proxy_route(audit, &mut None).await?;
+        let (target, auth_banners, agent_forwarding_accepted, x11_dispatcher) = self
+            .connect_target_via_proxy_stream(
+                stream,
+                self.config.timeout_secs,
+                remote_forward_handler.clone(),
+                x11_forward_handler.clone(),
+                audit,
+                disconnect_signal,
+            )
+            .await?;
+        tracing::debug!(
+            target_host = self.config.host.as_str(),
+            target_port = self.config.port,
+            proxy_hops = jump_handles.len(),
+            "SSH proxy chain connection established"
+        );
+        Ok(Arc::new(PooledSshConnection::tunneled(
+            target,
+            jump_handles,
+            remote_forward_handler,
+            x11_forward_handler,
+            x11_dispatcher,
+            auth_banners,
+            agent_forwarding_accepted,
+            audit.cloned(),
+        )))
+    }
+
+    async fn open_proxy_route(
+        &self,
+        audit: Option<&oxideterm_audit::AuditContext>,
+        checking_hop: &mut Option<usize>,
+    ) -> Result<
+        (
+            russh::ChannelStream<client::Msg>,
+            Vec<client::Handle<NativeClientHandler>>,
+        ),
+        SshTransportError,
+    > {
         let chain = self.config.proxy_chain.as_deref().unwrap_or_default();
         if chain.is_empty() {
             return Err(SshTransportError::ConnectionFailed(
@@ -1344,6 +1779,7 @@ impl SshTransportClient {
         let mut jump_handles = Vec::with_capacity(chain.len());
 
         for (index, hop) in chain.iter().enumerate() {
+            *checking_hop = Some(index);
             tracing::debug!(
                 proxy_hop_index = index + 1,
                 proxy_hop_count = chain.len(),
@@ -1370,15 +1806,9 @@ impl SshTransportClient {
                 next_port,
                 "SSH opening direct-tcpip tunnel through proxy hop"
             );
-            let channel = handle
-                .channel_open_direct_tcpip(next_host, next_port as u32, "127.0.0.1", 0)
-                .await
-                .map_err(|error| {
-                    SshTransportError::ConnectionFailed(format!(
-                        "failed to open proxy tunnel to {next_host}:{next_port}: {error}"
-                    ))
-                })?;
-            current_stream = Some(channel.into_stream());
+            current_stream = Some(
+                open_proxy_tunnel(&handle, next_host, next_port, self.config.timeout_secs).await?,
+            );
             jump_handles.push(handle);
         }
 
@@ -1387,31 +1817,23 @@ impl SshTransportClient {
                 "no proxy stream available for target connection".to_string(),
             )
         })?;
-        let (target, auth_banners, agent_forwarding_accepted, x11_dispatcher) = self
-            .connect_target_via_proxy_stream(
-                stream,
-                self.config.timeout_secs,
-                remote_forward_handler.clone(),
-                x11_forward_handler.clone(),
-                audit,
-            )
-            .await?;
-        tracing::debug!(
-            target_host = self.config.host.as_str(),
-            target_port = self.config.port,
-            proxy_hops = chain.len(),
-            "SSH proxy chain connection established"
-        );
-        Ok(Arc::new(PooledSshConnection::tunneled(
-            target,
-            jump_handles,
-            remote_forward_handler,
-            x11_forward_handler,
-            x11_dispatcher,
-            auth_banners,
-            agent_forwarding_accepted,
-            audit.cloned(),
-        )))
+        *checking_hop = None;
+        Ok((stream, jump_handles))
+    }
+
+    fn route_key_replacement(
+        &self,
+        approved_fingerprint: Option<&str>,
+    ) -> Option<crate::HostKeyReplacement> {
+        // The same address can name different servers before and after a jump.
+        self.config
+            .host_key_replacement
+            .as_ref()
+            .filter(|key| {
+                self.config.discovery_origin.is_none()
+                    || Some(key.fingerprint.as_str()) == approved_fingerprint
+            })
+            .cloned()
     }
 
     async fn connect_proxy_hop_direct(
@@ -1441,7 +1863,9 @@ impl SshTransportClient {
         );
         let audit = self.audit_for_hop(hop, audit);
         let handler = proxy_hop_handler(hop)?
-            .with_host_key_replacement(self.config.host_key_replacement.clone())
+            .with_host_key_replacement(
+                self.route_key_replacement(hop.expected_host_key_fingerprint.as_deref()),
+            )
             .with_audit_context(audit.clone());
         let mut handle = tokio::time::timeout(
             Duration::from_secs(self.config.timeout_secs),
@@ -1490,7 +1914,9 @@ impl SshTransportClient {
         );
         let audit = self.audit_for_hop(hop, audit);
         let handler = proxy_hop_handler(hop)?
-            .with_host_key_replacement(self.config.host_key_replacement.clone())
+            .with_host_key_replacement(
+                self.route_key_replacement(hop.expected_host_key_fingerprint.as_deref()),
+            )
             .with_audit_context(audit.clone());
         let mut handle = tokio::time::timeout(
             Duration::from_secs(self.config.timeout_secs),
@@ -1538,6 +1964,7 @@ impl SshTransportClient {
         remote_forward_handler: RemoteForwardHandlerSlot,
         x11_forward_handler: X11ForwardHandlerSlot,
         audit: Option<&oxideterm_audit::AuditContext>,
+        disconnect_signal: Option<oneshot::Sender<()>>,
     ) -> Result<
         (
             client::Handle<NativeClientHandler>,
@@ -1553,7 +1980,7 @@ impl SshTransportClient {
             legacy_ssh_compatibility = self.config.legacy_ssh_compatibility,
             "SSH target connection over proxy stream starting"
         );
-        let handler = NativeClientHandler::new(
+        let mut handler = NativeClientHandler::new(
             self.config.host.clone(),
             self.config.port,
             self.config.strict_host_key_checking,
@@ -1565,8 +1992,11 @@ impl SshTransportClient {
             remote_forward_handler,
             x11_forward_handler,
         )?
-        .with_host_key_replacement(self.config.host_key_replacement.clone())
+        .with_host_key_replacement(
+            self.route_key_replacement(self.config.expected_host_key_fingerprint.as_deref()),
+        )
         .with_audit_context(audit.cloned());
+        handler.discovery_disconnect = disconnect_signal;
         let auth_banners = handler.auth_banners();
         let agent_forwarding_accepted = handler.agent_forwarding_acceptance();
         let x11_dispatcher = handler.x11_dispatcher();
@@ -1626,6 +2056,11 @@ impl SshTransportClient {
         // permit stays attached until the terminal finishes processing a chunk,
         // so a slow or hidden pane cannot accumulate tens of MiB per session.
         let (output_tx, output_rx) = ssh_output_channel();
+        let shutdown = output_rx.cancelled.clone();
+        let command_tx = SshCommandSender {
+            tx: command_tx,
+            shutdown: Some(Arc::new(ChannelShutdown(shutdown.clone()))),
+        };
         let task_session_id = session_id.clone();
         let x11_forwarding = request_config.x11_forwarding();
         let shell_config = request_config.config();
@@ -1675,6 +2110,7 @@ impl SshTransportClient {
         } else {
             Some(
                 open_plain_shell(
+                    &shutdown,
                     &pooled,
                     initial_cols,
                     initial_rows,
@@ -1709,12 +2145,15 @@ impl SshTransportClient {
                     }
                 }
             };
-            let (mut channel, _x11_route_guard, forwarding_status) = if let Some(opened_shell) =
-                opened_shell
+            let (mut channel, _x11_route_guard, forwarding_status, early) = if let Some(
+                opened_shell,
+            ) = opened_shell
             {
                 opened_shell
             } else {
                 let (pty_cols, pty_rows) = tokio::select! {
+                    biased;
+                    _ = shutdown.cancelled() => return,
                     command = command_rx.recv() => {
                         match command {
                             Some(SshTransportCommand::Resize { cols, rows }) => {
@@ -1726,7 +2165,7 @@ impl SshTransportClient {
                                     .await;
                                 return;
                             }
-                            Some(SshTransportCommand::Data(_)) => {
+                            Some(SshTransportCommand::Data(_) | SshTransportCommand::TrackedData { .. }) => {
                                 tracing::warn!(
                                     "data arrived before deferred SSH PTY resize for session {}, using fallback 120x40",
                                     task_session_id
@@ -1755,6 +2194,7 @@ impl SshTransportClient {
                 let open_result = {
                     let shell_config = request_config.config();
                     open_plain_shell(
+                        &shutdown,
                         &pooled,
                         pty_cols,
                         pty_rows,
@@ -1771,6 +2211,9 @@ impl SshTransportClient {
                 match open_result {
                     Ok(opened_shell) => opened_shell,
                     Err(error) => {
+                        if shutdown.is_cancelled() {
+                            return;
+                        }
                         if ssh_channel_error_is_transport_lost(&error.to_string()) {
                             mark_transport_lost(format!("deferred shell startup failed: {error}"))
                                 .await;
@@ -1784,7 +2227,15 @@ impl SshTransportClient {
                     }
                 }
             };
+            if shutdown.is_cancelled() {
+                let _ = channel.close().await;
+                return;
+            }
             // Share the result with this terminal only, using its existing activity wake.
+            if !early.is_empty() {
+                output_batcher.push(&early);
+            }
+            drop(early);
             *task_x11_status.lock() = forwarding_status;
             task_shell_started.store(true, Ordering::Release);
             let callback = output_tx.activity_callback.read().clone();
@@ -1810,6 +2261,7 @@ impl SshTransportClient {
                 }
                 let flush_deadline = output_batcher.flush_due();
                 tokio::select! {
+                    _ = shutdown.cancelled() => { cancelled = true; let _ = channel.eof().await; break; },
                     sent = async {
                         match &mut pending_output {
                             Some(send) => send.await,
@@ -1847,6 +2299,91 @@ impl SshTransportClient {
                                     .await;
                                     break;
                                 }
+                            }
+                            SshTransportCommand::TrackedData { bytes, guard, completed } => {
+                                use std::task::Poll;
+                                use SshTrackedWriteOutcome::*;
+                                let mut offset = 0;
+                                let mut failed = None;
+                                let (token, mut guard) = match guard {
+                                    Some((token, guard)) => (token, Some(guard)),
+                                    None => (shutdown.clone(), None),
+                                };
+                                if guard.is_some() && (pending_output.is_some() || !output_batcher.pending.is_empty()) {
+                                    completed(Rejected);
+                                    continue;
+                                }
+                                while offset < bytes.len() && !remote_closed {
+                                    // Check credit before constructing ChannelTx: dropping a pending writer
+                                    // during window exhaustion must not debit the pinned russh channel.
+                                    let writable = tokio::select! {
+                                        biased;
+                                        _ = shutdown.cancelled() => break,
+                                        _ = token.cancelled() => break,
+                                        size = channel.writable_packet_size() => size,
+                                    };
+                                    if writable == 0 {
+                                        if offset == 0 && guard.is_some() { break; }
+                                        if let Some(send) = pending_output.as_mut() {
+                                            let sent = tokio::select! {
+                                                biased;
+                                                _ = shutdown.cancelled() => break,
+                                                _ = token.cancelled() => break,
+                                                sent = send => sent,
+                                            };
+                                            pending_output = None;
+                                            if sent.is_err() { break; }
+                                        }
+                                        let message = tokio::select! {
+                                            biased;
+                                            _ = shutdown.cancelled() => break,
+                                            _ = token.cancelled() => break,
+                                            message = channel.wait() => message,
+                                        };
+                                        match message {
+                                            None | Some(ChannelMsg::Eof | ChannelMsg::Close) => remote_closed = true,
+                                            Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, ext: 1 }) => {
+                                                output_batcher.push(&data);
+                                                if let Some(bytes) = output_batcher.take_flush() {
+                                                    pending_output = Some(Box::pin(output_tx.send(bytes)));
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+                                        continue;
+                                    }
+                                    let end = offset + writable.min(bytes.len() - offset);
+                                    let mut writer = channel.make_writer();
+                                    let write = std::future::poll_fn(|cx| {
+                                        let mut poll = Poll::Pending;
+                                        let mut attempt = || {
+                                            poll = Pin::new(&mut writer).poll_write(cx, &bytes[offset..end]);
+                                            matches!(poll, Poll::Ready(Ok(n)) if n > 0)
+                                        };
+                                        if offset == 0 && let Some(guard) = guard.as_mut() {
+                                            if !guard(&mut attempt) { return Poll::Ready(Ok(0)); }
+                                        } else { attempt(); }
+                                        poll
+                                    });
+                                    match tokio::select! {
+                                        biased;
+                                        _ = shutdown.cancelled() => break,
+                                        _ = token.cancelled() => break,
+                                        n = write => n,
+                                    } {
+                                        Ok(0) => break,
+                                        Ok(n) => offset += n,
+                                        Err(error) => { failed = Some(error); break; }
+                                    }
+                                }
+                                completed(if offset == bytes.len() { Completed } else if offset == 0 { Rejected } else { PartiallyDelivered(offset) });
+                                if let Some(error) = failed {
+                                    if pooled.is_closed().await {
+                                        mark_transport_lost(format!("terminal input write failed: {error}")).await;
+                                    }
+                                    break;
+                                }
+                                if offset > 0 { output_batcher.note_interaction(); }
                             }
                             SshTransportCommand::Resize { cols, rows } => {
                                 output_batcher.note_interaction();
@@ -1899,6 +2436,7 @@ impl SshTransportClient {
         });
 
         Ok(SshPtyHandle {
+            terminal_route: None,
             audit,
             session_id,
             command_tx,
@@ -1912,17 +2450,59 @@ impl SshTransportClient {
     }
 
     pub async fn test_connection(self) -> Result<(), SshTransportError> {
-        self.connect_authenticated_connection().await.map(|_| ())
+        self.connect_authenticated_connection(None)
+            .await
+            .map(|_| ())
     }
 
-    /// Authenticates a routed connection and reports the first untrusted host key.
+    /// Reports the first untrusted host key along the route.
     pub async fn preflight_route_host_keys(&self) -> (String, u16, HostKeyStatus) {
-        match self.connect_authenticated_connection().await {
-            Ok(_) => (
-                self.config.host.clone(),
-                self.config.port,
-                HostKeyStatus::Verified,
-            ),
+        let (host, port, _, status) = self.preflight_route_host_key_step().await;
+        (host, port, status)
+    }
+
+    pub async fn preflight_route_host_key_step(
+        &self,
+    ) -> (String, u16, Option<usize>, HostKeyStatus) {
+        let mut checking_hop = None;
+        let result = if self.config.discovery_origin.is_some() {
+            // Authenticate only the jumps needed to reach the final host's key. Passwords and
+            // one-time challenges on the target belong to the node's actual connection.
+            self.await_authorized_handshake(async {
+                if self.config.proxy_chain.as_ref().is_none_or(Vec::is_empty) {
+                    // Direct dials and local proxy helpers require the same live discovery grant.
+                    return Ok(crate::check_host_key_with_route(
+                        &self.config.host,
+                        self.config.port,
+                        self.config.timeout_secs,
+                        self.config.upstream_proxy.as_ref(),
+                        self.config.proxy_command.as_ref(),
+                        self.config.legacy_ssh_compatibility,
+                        &self.config.ssh_algorithms,
+                    )
+                    .await);
+                }
+                let (stream, _jump_handles) = self
+                    .open_proxy_route(self.audit.as_ref(), &mut checking_hop)
+                    .await?;
+                Ok(check_host_key_via_stream(
+                    &self.config.host,
+                    self.config.port,
+                    stream,
+                    self.config.timeout_secs,
+                    self.config.legacy_ssh_compatibility,
+                    &self.config.ssh_algorithms,
+                )
+                .await)
+            })
+            .await
+        } else {
+            self.connect_authenticated_connection(None)
+                .await
+                .map(|_| HostKeyStatus::Verified)
+        };
+        match result {
+            Ok(status) => (self.config.host.clone(), self.config.port, None, status),
             Err(SshTransportError::HostKeyUnknown {
                 host,
                 port,
@@ -1931,6 +2511,7 @@ impl SshTransportClient {
             }) => (
                 host,
                 port,
+                checking_hop,
                 HostKeyStatus::Unknown {
                     fingerprint,
                     key_type,
@@ -1945,6 +2526,7 @@ impl SshTransportClient {
             }) => (
                 host,
                 port,
+                checking_hop,
                 HostKeyStatus::Changed {
                     expected_fingerprint,
                     actual_fingerprint,
@@ -1954,6 +2536,7 @@ impl SshTransportClient {
             Err(error) => (
                 self.config.host.clone(),
                 self.config.port,
+                None,
                 HostKeyStatus::Error {
                     message: error.to_string(),
                 },

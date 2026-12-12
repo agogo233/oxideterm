@@ -10,8 +10,8 @@ use gpui::{
 };
 use oxideterm_settings::TerminalRightClickAction;
 use oxideterm_terminal::{
-    TermMode, TerminalEditorApplication, TerminalEditorClipboardOperation, TerminalRow,
-    TerminalSearchMatch, TerminalSnapshot,
+    ObservedInputOutcome, TermMode, TerminalEditorApplication, TerminalEditorClipboardOperation,
+    TerminalRow, TerminalSearchMatch, TerminalSnapshot,
 };
 use oxideterm_terminal_unicode::visual_line_for_row;
 use unicode_segmentation::UnicodeSegmentation;
@@ -85,6 +85,13 @@ impl TerminalPane {
         self.clear_terminal_hover(cx);
         let key = event.keystroke.key.as_str();
         let modifiers = event.keystroke.modifiers;
+
+        if self.stop_line_paste() {
+            cx.notify();
+            if key == "escape" {
+                return true;
+            }
+        }
 
         if self.tmux_prompt.is_some() {
             match key {
@@ -240,7 +247,7 @@ impl TerminalPane {
             || (legacy && is_legacy_terminal_copy_shortcut(key, modifiers))
         {
             // Preserve the long-standing terminal convention without consuming plain Insert.
-            self.copy_current_selection_or_snapshot(cx);
+            self.copy_to_clipboard(cx);
             return true;
         }
         if configured == Some(TerminalShortcut::Paste)
@@ -455,7 +462,8 @@ impl TerminalPane {
                     return false;
                 };
                 let command = Zeroizing::new(candidate.command.clone());
-                self.fill_terminal_autosuggest_command(&command, true, cx);
+                let append_enter = !self.ssh_client_side_history_fallback_active();
+                self.fill_terminal_autosuggest_command(&command, append_enter, cx);
                 // Failed validation must not turn suggestion acceptance into a plain Enter.
                 self.autosuggest_selected_index = None;
                 cx.notify();
@@ -605,8 +613,11 @@ impl TerminalPane {
             let mut terminal = self.terminal.lock();
             if let Some(offset) = folded_offset {
                 if self.snapshot_dirty {
+                    // Evaluate pending output damage against the published baseline
+                    // before scrolling replaces damage with Full.
+                    let _ = terminal.snapshot_incremental(&self.snapshot);
                     terminal.scroll_to_display_offset(offset);
-                    terminal.snapshot()
+                    terminal.snapshot_consuming_damage()
                 } else {
                     let physical_delta = (offset as i64 - self.snapshot.display_offset as i64)
                         .clamp(i64::from(i32::MIN), i64::from(i32::MAX))
@@ -615,12 +626,9 @@ impl TerminalPane {
                 }
             } else {
                 let delta = terminal_scroll_delta(scroll_delta.rows);
-                if self.snapshot_dirty {
-                    terminal.scroll_lines(delta);
-                    terminal.snapshot()
-                } else {
-                    terminal.scroll_lines_snapshot_incremental(delta, &self.snapshot)
-                }
+                // Always route wheel scrolling through the damage-aware path so
+                // pending overwrites prune selection before scrolling repaints.
+                terminal.scroll_lines_snapshot_incremental(delta, &self.snapshot)
             }
         };
         if let Some(snapshot_started) = snapshot_started {
@@ -788,6 +796,93 @@ impl TerminalPane {
         self.snapshot_text()
     }
 
+    pub fn public_mcp_input_stamp(&self) -> Option<[u64; 4]> {
+        let terminal = self.terminal.lock();
+        if !terminal.kind().supports_observed_input()
+            || !self.terminal_accepts_input_with_interactive_state(terminal.is_interactive())
+        {
+            return None;
+        }
+        let (input, backend, screen) = terminal.interaction_version()?;
+        Some([input, backend, screen, self.privilege_prompt_generation()])
+    }
+
+    pub fn public_mcp_live_screen(&self) -> (TerminalSnapshot, bool, Option<[u64; 4]>) {
+        // The render cache may predate the last keystroke. Only bind an input
+        // observation to a viewport read from the same backend and screen.
+        let terminal = self.terminal.lock();
+        let before = terminal.interaction_version();
+        let screen = terminal.snapshot();
+        let alternate = terminal.mode().contains(TermMode::ALT_SCREEN);
+        let stamp = before
+            .filter(|v| {
+                terminal.kind().supports_observed_input()
+                    && self.terminal_accepts_input_with_interactive_state(terminal.is_interactive())
+                    && Some(*v) == terminal.interaction_version()
+            })
+            .map(|(input, backend, buffer)| {
+                [input, backend, buffer, self.privilege_prompt_generation()]
+            });
+        (screen, alternate, stamp)
+    }
+
+    pub fn public_mcp_screen_text(snapshot: &TerminalSnapshot) -> String {
+        snapshot_text_from_rows(&snapshot.lines)
+    }
+
+    pub fn send_approved_mcp_input(
+        &mut self,
+        input: &[u8],
+        is_text: bool,
+        expected: Option<[u64; 4]>,
+        cancellation: tokio_util::sync::CancellationToken,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<ObservedInputOutcome> {
+        use ObservedInputOutcome::{Accepted, Rejected};
+        if cancellation.is_cancelled() || input.is_empty() || !self.terminal_accepts_input() {
+            return gpui::Task::ready(Rejected);
+        }
+        let mut terminal = self.terminal.lock();
+        if !terminal.kind().supports_observed_input()
+            || !terminal.is_interactive()
+            || expected.is_some_and(|[input, backend, screen, prompt]| {
+                self.privilege_prompt_generation() != prompt
+                    || terminal.interaction_version() != Some((input, backend, screen))
+            })
+        {
+            return gpui::Task::ready(Rejected);
+        }
+        let Some(version) = expected
+            .map(|[input, backend, screen, _]| (input, backend, screen))
+            .or_else(|| terminal.interaction_version())
+        else {
+            return gpui::Task::ready(Rejected);
+        };
+        // Approval covers these exact bytes, not plugin replacement or broadcast.
+        let Ok(receipt) = terminal.write_observed_input(input, is_text, version, cancellation)
+        else {
+            return gpui::Task::ready(Rejected);
+        };
+        drop(terminal);
+        let input = Zeroizing::new(input.to_vec());
+        cx.spawn(async move |pane, cx| {
+            let outcome = receipt.await.unwrap_or(Rejected);
+            if outcome == Accepted {
+                let _ = pane.update(cx, |pane, cx| pane.observe_accepted_mcp_input(&input, cx));
+            }
+            outcome
+        })
+    }
+
+    fn observe_accepted_mcp_input(&mut self, input: &[u8], cx: &mut Context<Self>) {
+        let now = Instant::now();
+        self.observe_privilege_input("mcp", input, now, cx);
+        self.last_terminal_input = now;
+        self.reset_cursor_blink();
+        self.restore_live_output_after_user_input();
+        cx.notify();
+    }
+
     pub fn privilege_prompt_text_snapshot(&self) -> String {
         privilege_prompt_text_from_snapshot(&self.snapshot)
     }
@@ -834,19 +929,9 @@ impl TerminalPane {
             return;
         }
 
-        if cfg!(target_os = "macos") {
-            self.copy_current_selection_or_snapshot(cx);
-            return;
-        }
-
-        if self.settings.smart_copy
-            && smart_copy_selection_is_owned_by_terminal_ui(mode)
-            && self.copy_selection_to_clipboard_if_present(cx)
-        {
-            return;
-        }
-
-        self.send_user_protocol_bytes(&[0x03], cx);
+        // Explicit copy actions (terminal.copy, terminal.copyAlternate, and Edit -> Copy)
+        // must always copy rather than applying bare Ctrl+C Smart Copy guards or sending 0x03.
+        self.copy_current_selection_or_snapshot(cx);
     }
 
     fn handle_free_type_clipboard_shortcut(
@@ -3723,6 +3808,162 @@ mod tests {
         }
     }
 
+    fn ssh_history_pane(
+        preferences: TerminalUiPreferences,
+        window: &mut Window,
+        cx: &mut Context<TerminalPane>,
+    ) -> TerminalPane {
+        let mut pane =
+            TerminalPane::new_recording_playback(24, 8, preferences, window, cx).unwrap();
+        pane.session_kind = oxideterm_terminal::TerminalSessionKind::SshPty;
+        pane.test_accepts_input = true;
+        pane
+    }
+
+    #[gpui::test]
+    fn ssh_fallback_records_to_host_history_and_inserts_selected_suggestions(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, cx) = cx.add_window_view(|_, _| TerminalScrollTestRoot);
+        let host = SharedTerminalCommandHistory::from_commands(vec!["journalctl -b".into()]);
+        let pane = cx.update(|window, cx| {
+            cx.new(|cx| {
+                ssh_history_pane(
+                    TerminalUiPreferences {
+                        command_history: host.clone(),
+                        command_marks_enabled: true,
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                )
+            })
+        });
+        pane.update(cx, |pane, cx| {
+            pane.terminal.lock().feed_recording_output(b"$ journal");
+            pane.snapshot = pane.terminal.lock().snapshot();
+            pane.send_user_protocol_bytes(b"journal", cx);
+            assert!(pane.terminal_autosuggest_candidates().is_empty());
+            pane.send_user_protocol_bytes(b"\r", cx);
+            assert!(pane.autosuggest_command_records().is_empty());
+
+            let mut preferences = pane.preferences.clone();
+            preferences.ssh_client_side_history_fallback = true;
+            pane.set_preferences(preferences, cx);
+            let command = "journalctl -u sshd --since today";
+            pane.terminal
+                .lock()
+                .feed_recording_output(b"\r\nuser@host:~$ ");
+            pane.send_user_protocol_bytes(command.as_bytes(), cx);
+            pane.terminal
+                .lock()
+                .feed_recording_output(command.as_bytes());
+            pane.send_user_protocol_bytes(b"\r", cx);
+            assert_eq!(
+                host.records()
+                    .iter()
+                    .map(|r| r.command.as_str())
+                    .collect::<Vec<_>>(),
+                ["journalctl -b", command]
+            );
+            assert!(pane.command_marks().is_empty());
+            assert!(pane.command_facts().is_empty());
+            assert!(pane.ai_command_records().is_empty());
+            assert_eq!(
+                pane.autosuggest_command_records()
+                    .iter()
+                    .map(|r| r.command.as_str())
+                    .collect::<Vec<_>>(),
+                [command]
+            );
+
+            pane.terminal
+                .lock()
+                .feed_recording_output(b"\r\n$ journalctl -u");
+            pane.snapshot = pane.terminal.lock().snapshot();
+            pane.send_user_protocol_bytes(b"journalctl -u", cx);
+            assert_eq!(
+                pane.terminal_autosuggest_candidates()
+                    .iter()
+                    .map(|c| c.command.as_str())
+                    .collect::<Vec<_>>(),
+                [command]
+            );
+            for key in ["alt-down", "enter"] {
+                assert!(
+                    pane.handle_terminal_autosuggest_key(&gpui::Keystroke::parse(key).unwrap(), cx)
+                );
+            }
+            assert_eq!(pane.autosuggest_input_state().value, command);
+
+            pane.terminal
+                .lock()
+                .feed_recording_output(b"\x1b]133;C\x07\r\nwaiting");
+            pane.tick(cx);
+            pane.send_user_protocol_bytes(b"waiting\r", cx);
+            pane.terminal
+                .lock()
+                .feed_recording_output(b"\x1b]133;A\x07$ \x1b]133;B\x07");
+            pane.tick(cx);
+            pane.send_user_protocol_bytes(b"pwd\r", cx);
+            assert_eq!(
+                host.records()
+                    .iter()
+                    .map(|r| r.command.as_str())
+                    .collect::<Vec<_>>(),
+                ["journalctl -b", command, "pwd"]
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn ssh_fallback_drops_private_unechoed_and_alternate_screen_input(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| TerminalScrollTestRoot);
+        let pane = cx.update(|window, cx| {
+            cx.new(|cx| {
+                ssh_history_pane(
+                    TerminalUiPreferences {
+                        ssh_client_side_history_fallback: true,
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                )
+            })
+        });
+        pane.update(cx, |pane, cx| {
+            for (screen, input) in [
+                ("$  private command", " private command"),
+                ("$ old hidden-answer\r\n$ ", "hidden-answer"),
+                ("Password: sample", "sample"),
+                ("Passphrase for key: test", "test"),
+                ("Enter PIN:\r\n1234", "1234"),
+                ("OTP: 123456", "123456"),
+                ("\x1b[?1049hfullscreen", "fullscreen"),
+            ] {
+                pane.terminal.lock().feed_recording_output(b"\r\n");
+                pane.terminal
+                    .lock()
+                    .feed_recording_output(screen.as_bytes());
+                pane.send_user_protocol_bytes(input.as_bytes(), cx);
+                pane.send_user_protocol_bytes(b"\r", cx);
+                assert!(pane.history_command_records().is_empty(), "{screen:?}");
+                assert!(pane.autosuggest_command_records().is_empty(), "{screen:?}");
+            }
+            pane.terminal
+                .lock()
+                .feed_recording_output(b"\x1b[?1049l\r\n$ whoami");
+            pane.send_user_protocol_bytes(b"whoami\r", cx);
+            assert_eq!(
+                pane.history_command_records()
+                    .iter()
+                    .map(|r| r.command.as_str())
+                    .collect::<Vec<_>>(),
+                ["whoami"]
+            );
+        });
+    }
+
     #[test]
     fn autosuggest_fill_preserves_prefixes_and_replaces_fuzzy_queries_without_executing() {
         for (query, candidate, expected) in [
@@ -5740,6 +5981,101 @@ mod tests {
         ));
     }
 
+    #[gpui::test]
+    fn explicit_copy_copies_selection_in_tui_modes_without_sending_ctrl_c(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| TerminalScrollTestRoot);
+        let pane = cx.update(|window, cx| {
+            cx.set_global(TerminalKeybindings {
+                bindings: vec![(
+                    gpui::KeyBinding::new("ctrl-insert", gpui::NoAction {}, None),
+                    TerminalShortcut::Copy,
+                )],
+                normalize: |key| Some(key.clone()),
+            });
+            cx.new(|cx| {
+                TerminalPane::new_recording_playback(
+                    24,
+                    4,
+                    TerminalUiPreferences::default(),
+                    window,
+                    cx,
+                )
+                .unwrap()
+            })
+        });
+        let delivered = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let output = delivered.clone();
+        pane.update(cx, |pane, cx| {
+            pane.test_accepts_input = true;
+            pane.set_input_broadcaster(Some(Rc::new(move |_, bytes, _| {
+                output.borrow_mut().push(bytes.to_vec());
+            })));
+            let select_word = |pane: &mut TerminalPane| {
+                let snapshot = pane.terminal.lock().snapshot();
+                pane.snapshot = pane.stamp_snapshot(snapshot);
+                pane.set_selection(Some(TerminalSelection {
+                    anchor: TerminalGridPoint { line: 0, col: 0 },
+                    head: TerminalGridPoint { line: 0, col: 4 },
+                    mode: TerminalSelectionMode::Simple,
+                }));
+            };
+
+            // Normal screen, alternate screen, and mouse-tracking TUI modes must all
+            // copy via explicit Copy regardless of smart_copy.
+            for (sequence, expected, smart_copy) in [
+                (b"shell line".as_slice(), "shell", true),
+                (b"\x1b[?1049h\x1b[Hnano1 text".as_slice(), "nano1", true),
+                (b"\x1b[?1000h\x1b[Hless1 text".as_slice(), "less1", false),
+            ] {
+                pane.settings.smart_copy = smart_copy;
+                pane.terminal.lock().feed_recording_output(sequence);
+                select_word(pane);
+                cx.write_to_clipboard(ClipboardItem::new_string("sentinel".into()));
+                pane.copy_to_clipboard(cx);
+                assert_eq!(
+                    cx.read_from_clipboard().and_then(|item| item.text()),
+                    Some(expected.to_string()),
+                    "explicit copy_to_clipboard must copy in smart_copy={smart_copy}"
+                );
+            }
+            assert!(
+                delivered.borrow().is_empty(),
+                "explicit copy_to_clipboard must never emit 0x03 to PTY"
+            );
+
+            // Alternate copy shortcut shares identical explicit-copy semantics in TUI mode.
+            select_word(pane);
+            cx.write_to_clipboard(ClipboardItem::new_string("sentinel".into()));
+            let copy_alternate = KeyDownEvent {
+                keystroke: gpui::Keystroke::parse("ctrl-insert").unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            assert!(pane.handle_key(&copy_alternate, cx));
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|item| item.text()),
+                Some("less1".to_string())
+            );
+            assert!(delivered.borrow().is_empty());
+
+            // Bare Ctrl+C in alternate screen keeps sending 0x03 to the TUI application.
+            pane.settings.smart_copy = true;
+            select_word(pane);
+            cx.write_to_clipboard(ClipboardItem::new_string("keep".into()));
+            let bare_ctrl_c = KeyDownEvent {
+                keystroke: gpui::Keystroke::parse("ctrl-c").unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            assert!(pane.handle_key(&bare_ctrl_c, cx));
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|item| item.text()),
+                Some("keep".to_string())
+            );
+            assert_eq!(delivered.borrow().as_slice(), &[b"\x03".to_vec()]);
+        });
+    }
+
     #[test]
     fn linux_insert_shortcuts_map_to_clipboard_actions() {
         assert!(is_legacy_terminal_copy_shortcut(
@@ -5985,10 +6321,6 @@ mod tests {
             free_type_drag_action(Modifiers::default(), false),
             Some(FreeTypeDragAction::CopySelection)
         );
-    }
-
-    #[test]
-    fn free_type_selected_text_command_input_rejects_multiline_text() {
         assert!(free_type_selected_text_can_be_command_input("plain-text"));
         assert!(!free_type_selected_text_can_be_command_input(""));
         assert!(!free_type_selected_text_can_be_command_input(
@@ -6160,84 +6492,64 @@ mod tests {
     }
 
     #[test]
-    fn free_type_cursor_delta_moves_by_characters_for_wide_cells() {
-        let snapshot = test_snapshot_with_cursor(vec![test_row("$ 你a", true)], 0, 5, 20);
-        let input_state = TerminalAutosuggestInputState {
+    fn free_type_cursor_delta_handles_wide_grapheme_and_zero_width_cells() {
+        // Wide CJK cells advance by character steps rather than terminal columns.
+        let wide_snapshot = test_snapshot_with_cursor(vec![test_row("$ 你a", true)], 0, 5, 20);
+        let wide_state = TerminalAutosuggestInputState {
             value: "你a".to_string(),
             cursor_index: "你a".len(),
             is_cursor_at_end: true,
         };
+        for (col, expected) in [(4, -1), (3, -1), (2, -2)] {
+            assert_eq!(
+                active_input_cursor_delta(
+                    &wide_snapshot,
+                    TerminalPoint { row: 0, col },
+                    Some(&wide_state),
+                ),
+                Some(expected),
+                "wide col={col}"
+            );
+        }
 
-        assert_eq!(
-            active_input_cursor_delta(
-                &snapshot,
-                TerminalPoint { row: 0, col: 4 },
-                Some(&input_state)
-            ),
-            Some(-1)
-        );
-        assert_eq!(
-            active_input_cursor_delta(
-                &snapshot,
-                TerminalPoint { row: 0, col: 3 },
-                Some(&input_state)
-            ),
-            Some(-1)
-        );
-        assert_eq!(
-            active_input_cursor_delta(
-                &snapshot,
-                TerminalPoint { row: 0, col: 2 },
-                Some(&input_state)
-            ),
-            Some(-2)
-        );
-    }
-
-    #[test]
-    fn free_type_cursor_delta_keeps_grapheme_clusters_together() {
+        // Combining marks and ZWJ emoji grapheme clusters stay atomic.
         let combining = "e\u{301}x";
-        let snapshot = test_snapshot_with_cursor(vec![test_row("$ e\u{301}x", true)], 0, 4, 20);
-        let input_state = TerminalAutosuggestInputState {
+        let combining_snapshot =
+            test_snapshot_with_cursor(vec![test_row("$ e\u{301}x", true)], 0, 4, 20);
+        let combining_state = TerminalAutosuggestInputState {
             value: combining.to_string(),
             cursor_index: combining.len(),
             is_cursor_at_end: true,
         };
-
         assert_eq!(
             command_cursor_index_for_cell(combining, 1),
             "e\u{301}".len()
         );
         assert_eq!(
             active_input_cursor_delta(
-                &snapshot,
+                &combining_snapshot,
                 TerminalPoint { row: 0, col: 3 },
-                Some(&input_state)
+                Some(&combining_state),
             ),
             Some(-1)
         );
-
         let family = "👨\u{200d}👩\u{200d}👧\u{200d}👦x";
         assert_eq!(
             command_cursor_index_for_cell(family, 1),
             "👨\u{200d}👩\u{200d}👧\u{200d}👦".len()
         );
-    }
 
-    #[test]
-    fn free_type_cursor_delta_maps_zero_width_characters_without_extra_cells() {
-        let text = "a\u{200b}b";
-
-        assert_eq!(command_cursor_index_for_cell(text, 1), "a".len());
-        assert_eq!(command_cursor_index_for_cell(text, 2), text.len());
-
-        let input_state = TerminalAutosuggestInputState {
-            value: text.to_string(),
-            cursor_index: text.len(),
+        // Zero-width characters do not consume extra cells.
+        let zwsp = "a\u{200b}b";
+        assert_eq!(command_cursor_index_for_cell(zwsp, 1), "a".len());
+        assert_eq!(command_cursor_index_for_cell(zwsp, 2), zwsp.len());
+        let zwsp_state = TerminalAutosuggestInputState {
+            value: zwsp.to_string(),
+            cursor_index: zwsp.len(),
             is_cursor_at_end: true,
         };
         assert_eq!(
-            command_cursor_delta_between(&input_state, "a".len()),
+            command_cursor_delta_between(&zwsp_state, "a".len()),
             Some(-2)
         );
     }
@@ -6366,7 +6678,7 @@ mod tests {
     }
 
     #[test]
-    fn free_type_move_selection_handles_targets_before_after_and_inside_source() {
+    fn free_type_move_selection_handles_targets_and_emoji_graphemes() {
         let snapshot = test_snapshot_with_cursor(vec![test_row("$ abcdef", true)], 0, 8, 20);
         let selection = TerminalSelection {
             anchor: TerminalGridPoint { line: 0, col: 4 },
@@ -6378,74 +6690,57 @@ mod tests {
             cursor_index: "abcdef".len(),
             is_cursor_at_end: true,
         };
+        for (target_col, expected) in [
+            (2, b"\x1b[D\x1b[D\x08\x08\x1b[H\x1b[D\x1b[Dcd".as_slice()),
+            (8, b"cd\x1b[D\x1b[D\x1b[D\x1b[D\x08\x08".as_slice()),
+            (5, b"".as_slice()),
+        ] {
+            assert_eq!(
+                free_type_selection_move_bytes(
+                    &snapshot,
+                    selection,
+                    TerminalPoint {
+                        row: 0,
+                        col: target_col,
+                    },
+                    &input_state,
+                    TermMode::default(),
+                )
+                .as_deref(),
+                Some(expected),
+                "target_col={target_col}"
+            );
+        }
 
-        assert_eq!(
-            free_type_selection_move_bytes(
-                &snapshot,
-                selection,
-                TerminalPoint { row: 0, col: 2 },
-                &input_state,
-                TermMode::default(),
-            )
-            .as_deref(),
-            Some(b"\x1b[D\x1b[D\x08\x08\x1b[H\x1b[D\x1b[Dcd".as_slice())
-        );
-        assert_eq!(
-            free_type_selection_move_bytes(
-                &snapshot,
-                selection,
-                TerminalPoint { row: 0, col: 8 },
-                &input_state,
-                TermMode::default(),
-            )
-            .as_deref(),
-            Some(b"cd\x1b[D\x1b[D\x1b[D\x1b[D\x08\x08".as_slice())
-        );
-        assert_eq!(
-            free_type_selection_move_bytes(
-                &snapshot,
-                selection,
-                TerminalPoint { row: 0, col: 5 },
-                &input_state,
-                TermMode::default(),
-            ),
-            Some(Vec::new())
-        );
-    }
-
-    #[test]
-    fn free_type_move_selection_keeps_emoji_graphemes_together() {
         let command = "a👩‍💻你b";
         let command_width = terminal_text_display_width(command);
-        let snapshot = test_snapshot_with_cursor(
+        let emoji_snapshot = test_snapshot_with_cursor(
             vec![test_row(&format!("$ {command}"), true)],
             0,
             command_width + 2,
             20,
         );
-        let selection = TerminalSelection {
+        let emoji_selection = TerminalSelection {
             anchor: TerminalGridPoint { line: 0, col: 3 },
             head: TerminalGridPoint { line: 0, col: 4 },
             mode: TerminalSelectionMode::Simple,
         };
-        let input_state = TerminalAutosuggestInputState {
+        let emoji_state = TerminalAutosuggestInputState {
             value: command.to_string(),
             cursor_index: command.len(),
             is_cursor_at_end: true,
         };
-
         let bytes = free_type_selection_move_bytes(
-            &snapshot,
-            selection,
+            &emoji_snapshot,
+            emoji_selection,
             TerminalPoint {
                 row: 0,
                 col: command_width + 2,
             },
-            &input_state,
+            &emoji_state,
             TermMode::default(),
         )
         .expect("emoji selection should move");
-
         assert_eq!(
             bytes,
             ["👩‍💻".as_bytes(), b"\x1b[D\x1b[D\x1b[D\x08".as_slice()].concat()

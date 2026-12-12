@@ -7,24 +7,44 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, Bounds, Corners, CursorStyle, DevicePixels, Div, ObjectFit, ParentElement, Pixels,
-    RenderImage, Styled, Window, canvas, div, fill, point, prelude::*, px, rgb, rgba, size,
+    AnyElement, Bounds, Corners, CursorStyle, DevicePixels, Div, HitboxBehavior, ObjectFit,
+    ParentElement, Pixels, RenderImage, Styled, Window, canvas, div, fill, point, prelude::*, px,
+    rgb, rgba, size, svg,
 };
-use oxideterm_gpui_ui::{empty_state, error_state};
+use oxideterm_gpui_ui::{empty_state, error_state, icons::LucideIcon};
+use oxideterm_i18n::I18n;
 use oxideterm_remote_desktop::{
-    RemoteDesktopCursorShape, RemoteDesktopFrameFormat, RemoteDesktopSessionStatus,
+    RemoteDesktopCursorShape, RemoteDesktopFrameFormat, RemoteDesktopProtocol,
+    RemoteDesktopSessionStatus,
 };
 use oxideterm_theme::ThemeTokens;
 
 use crate::{
-    RemoteDesktopCursorState, RemoteDesktopViewState, SharedRemoteDesktopGeometry,
-    state::RemoteDesktopFrameSurface,
+    FALLBACK_POINTER_SIZE, RemoteDesktopCursorState, RemoteDesktopViewState,
+    SharedRemoteDesktopGeometry, fallback_cursor_image, state::RemoteDesktopFrameSurface,
 };
 
 const VIEW_PADDING: f32 = 14.0;
 const FRAME_BORDER_ALPHA: u32 = 0x80;
 const FRAME_BG_ALPHA: u32 = 0x66;
 const REMOTE_DESKTOP_DIAGNOSTICS_ENV: &str = "OXIDETERM_REMOTE_DESKTOP_DIAGNOSTICS";
+
+fn localized_text(i18n: Option<&I18n>, key: &str, fallback: &str) -> String {
+    i18n.map_or_else(|| fallback.to_string(), |translator| translator.t(key))
+}
+
+fn protocol_state_icon(tokens: &ThemeTokens, protocol: RemoteDesktopProtocol) -> AnyElement {
+    let icon = match protocol {
+        RemoteDesktopProtocol::Rdp => LucideIcon::Monitor,
+        RemoteDesktopProtocol::Vnc => LucideIcon::Layers,
+        RemoteDesktopProtocol::Spice => LucideIcon::Gpu,
+    };
+    svg()
+        .path(icon.path())
+        .size(px(20.0))
+        .text_color(rgb(tokens.ui.accent))
+        .into_any_element()
+}
 
 pub fn remote_desktop_surface(tokens: &ThemeTokens, state: &RemoteDesktopViewState) -> AnyElement {
     remote_desktop_surface_with_geometry(tokens, state, None)
@@ -35,28 +55,71 @@ pub fn remote_desktop_surface_with_geometry(
     state: &RemoteDesktopViewState,
     geometry: Option<SharedRemoteDesktopGeometry>,
 ) -> AnyElement {
+    remote_desktop_surface_with_geometry_and_i18n(tokens, state, geometry, None)
+}
+
+pub fn remote_desktop_surface_with_geometry_and_i18n(
+    tokens: &ThemeTokens,
+    state: &RemoteDesktopViewState,
+    geometry: Option<SharedRemoteDesktopGeometry>,
+    i18n: Option<&I18n>,
+) -> AnyElement {
+    remote_desktop_surface_with_appearance(tokens, state, geometry, i18n, false)
+}
+
+pub fn remote_desktop_surface_with_appearance(
+    tokens: &ThemeTokens,
+    state: &RemoteDesktopViewState,
+    geometry: Option<SharedRemoteDesktopGeometry>,
+    i18n: Option<&I18n>,
+    has_background: bool,
+) -> AnyElement {
     let snapshot = state.snapshot();
     div()
         .size_full()
         .min_w(px(0.0))
         .min_h(px(0.0))
-        .bg(rgb(tokens.ui.bg_panel))
+        // When a background is active, the enclosing `tab_canvas_surface` owns the base tint.
+        .bg(if has_background {
+            rgba(0x00000000)
+        } else {
+            rgb(tokens.ui.bg_panel)
+        })
         .flex()
         .child(div().min_h(px(0.0)).flex_1().child(match snapshot.status {
-            RemoteDesktopSessionStatus::Failed => error_body(tokens, snapshot.message),
+            RemoteDesktopSessionStatus::Failed => error_body(tokens, snapshot.message, i18n),
             status if should_render_remote_frame(status, snapshot.has_frame) => {
                 // Keep the last framebuffer visible while an engine performs an
                 // internal resize reconnect. The footer already exposes the
                 // transient status without blanking the desktop surface.
-                frame_body(tokens, state, geometry)
+                frame_body(
+                    tokens,
+                    state,
+                    snapshot.protocol,
+                    geometry,
+                    i18n,
+                    has_background,
+                )
             }
             RemoteDesktopSessionStatus::Idle
             | RemoteDesktopSessionStatus::Connecting
             | RemoteDesktopSessionStatus::Reconnecting
-            | RemoteDesktopSessionStatus::Disconnected => {
-                placeholder_body(tokens, snapshot.status, snapshot.message, geometry)
-            }
-            RemoteDesktopSessionStatus::Connected => frame_body(tokens, state, geometry),
+            | RemoteDesktopSessionStatus::Disconnected => placeholder_body(
+                tokens,
+                snapshot.protocol,
+                snapshot.status,
+                snapshot.message,
+                geometry,
+                i18n,
+            ),
+            RemoteDesktopSessionStatus::Connected => frame_body(
+                tokens,
+                state,
+                snapshot.protocol,
+                geometry,
+                i18n,
+                has_background,
+            ),
         }))
         .into_any_element()
 }
@@ -69,29 +132,48 @@ fn should_render_remote_frame(status: RemoteDesktopSessionStatus, has_frame: boo
 fn frame_body(
     tokens: &ThemeTokens,
     state: &RemoteDesktopViewState,
+    protocol: RemoteDesktopProtocol,
     geometry: Option<SharedRemoteDesktopGeometry>,
+    i18n: Option<&I18n>,
+    has_background: bool,
 ) -> AnyElement {
     if state.frame_size().is_some() {
         let Some(surface) = state.frame_surface() else {
             if let Some(geometry) = geometry {
                 geometry.clear();
             }
-            return corrupted_frame_body(tokens, state).into_any_element();
+            return corrupted_frame_body(tokens, state, i18n).into_any_element();
         };
         let cursor = state.cursor().clone();
         let cursor_image = state.cursor_image();
+        // A captured pointer cannot use the hardware cursor, so the session
+        // falls back to the guest or fallback cursor image in that case.
+        let pointer_captured = state.pointer_captured();
+        let local_cursor = state.local_cursor && !pointer_captured;
 
         return div()
             .size_full()
             .min_w(px(0.0))
             .min_h(px(0.0))
-            .bg(rgb(0x000000))
+            .bg(if has_background {
+                rgba(0x00000000)
+            } else {
+                rgb(0x000000)
+            })
             .overflow_hidden()
             .child(remote_desktop_frame_canvas(
                 surface,
                 cursor,
                 cursor_image,
                 geometry,
+                if state.stretch_to_fill {
+                    ObjectFit::Fill
+                } else {
+                    ObjectFit::Contain
+                },
+                local_cursor,
+                pointer_captured,
+                has_background,
             ))
             .into_any_element();
     }
@@ -101,9 +183,17 @@ fn frame_body(
         .relative()
         .child(empty_state(
             tokens,
-            "RD",
-            "Waiting for the first remote frame",
-            Some("The helper is connected, but no desktop frame has arrived yet.".to_string()),
+            protocol_state_icon(tokens, protocol),
+            localized_text(
+                i18n,
+                "remote_desktop.waiting_first_frame_title",
+                "Waiting for the first remote frame",
+            ),
+            Some(localized_text(
+                i18n,
+                "remote_desktop.waiting_first_frame_desc",
+                "The helper is connected, but no desktop frame has arrived yet.",
+            )),
             None,
         ))
         .when_some(geometry, |element, geometry| {
@@ -112,7 +202,11 @@ fn frame_body(
         .into_any_element()
 }
 
-fn corrupted_frame_body(tokens: &ThemeTokens, state: &RemoteDesktopViewState) -> Div {
+fn corrupted_frame_body(
+    tokens: &ThemeTokens,
+    state: &RemoteDesktopViewState,
+    i18n: Option<&I18n>,
+) -> Div {
     let details = state
         .corrupted_frame()
         .map(|frame| {
@@ -125,7 +219,13 @@ fn corrupted_frame_body(tokens: &ThemeTokens, state: &RemoteDesktopViewState) ->
                 frame.size.width, frame.size.height, frame.byte_len
             )
         })
-        .unwrap_or_else(|| "The framebuffer cache was not available.".to_string());
+        .unwrap_or_else(|| {
+            localized_text(
+                i18n,
+                "remote_desktop.frame_incomplete_desc",
+                "The framebuffer cache was not available.",
+            )
+        });
 
     div()
         .size_full()
@@ -146,7 +246,11 @@ fn corrupted_frame_body(tokens: &ThemeTokens, state: &RemoteDesktopViewState) ->
                 .text_size(px(tokens.metrics.ui_text_sm))
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(rgb(tokens.ui.text_heading))
-                .child("Remote frame is incomplete"),
+                .child(localized_text(
+                    i18n,
+                    "remote_desktop.frame_incomplete_title",
+                    "Remote frame is incomplete",
+                )),
         )
         .child(
             div()
@@ -160,14 +264,18 @@ fn remote_desktop_frame_canvas(
     cursor: RemoteDesktopCursorState,
     cursor_image: Option<Arc<RenderImage>>,
     geometry: Option<SharedRemoteDesktopGeometry>,
+    fit: ObjectFit,
+    local_cursor: bool,
+    pointer_captured: bool,
+    has_background: bool,
 ) -> impl IntoElement {
-    let cursor_for_paint = cursor.clone();
-    let cursor_image_for_paint = cursor_image.clone();
+    let hide_system_cursor = !local_cursor
+        && (pointer_captured || should_hide_system_cursor(&cursor, cursor_image.is_some()));
     let width = surface.size.width;
     let height = surface.size.height;
     canvas(
-        move |bounds, _window: &mut Window, _cx| {
-            let image_bounds = ObjectFit::Contain.get_bounds(
+        move |bounds, window: &mut Window, _cx| {
+            let image_bounds = fit.get_bounds(
                 bounds,
                 size(DevicePixels(width as i32), DevicePixels(height as i32)),
             );
@@ -179,22 +287,31 @@ fn remote_desktop_frame_canvas(
                         f32::from(bounds.size.width).round() as u32,
                         f32::from(bounds.size.height).round() as u32,
                     )),
+                    window.scale_factor(),
                 );
             }
-            image_bounds
+            // The letterbox margins do not accept remote pointer input.
+            let cursor_hitbox = hide_system_cursor
+                .then(|| window.insert_hitbox(image_bounds, HitboxBehavior::Normal));
+            (image_bounds, cursor_hitbox)
         },
-        move |bounds, image_bounds, window: &mut Window, _cx| {
-            window.paint_quad(fill(bounds, rgb(0x000000)));
+        move |bounds, (image_bounds, cursor_hitbox), window: &mut Window, _cx| {
+            if let Some(hitbox) = cursor_hitbox {
+                window.set_cursor_style(CursorStyle::None, &hitbox);
+            }
+            if !has_background {
+                window.paint_quad(fill(bounds, rgb(0x000000)));
+            }
             paint_remote_desktop_surface(window, image_bounds, &surface);
-            if cursor_for_paint.visible
-                && let (Some(shape), Some(cursor_image)) = (
-                    cursor_for_paint.shape.as_ref(),
-                    cursor_image_for_paint.as_ref(),
-                )
+            if local_cursor {
+                return;
+            }
+            let mut painted_cursor = false;
+            if cursor.visible
+                && let (Some(shape), Some(cursor_image)) = (cursor.shape.as_ref(), cursor_image)
                 && let Some(cursor_bounds) =
-                    cursor_bounds(image_bounds, width, height, &cursor_for_paint, shape)
+                    cursor_bounds(image_bounds, width, height, &cursor, shape)
             {
-                let cursor_image: Arc<RenderImage> = Arc::clone(cursor_image);
                 let _ = window.paint_image(
                     cursor_bounds,
                     cursor_bounds,
@@ -203,12 +320,25 @@ fn remote_desktop_frame_canvas(
                     0,
                     false,
                 );
+                painted_cursor = true;
+            }
+            // A captured pointer steals the hardware cursor, so draw a local
+            // fallback arrow whenever the guest publishes no cursor shape.
+            if !painted_cursor
+                && pointer_captured
+                && let Some(cursor_bounds) =
+                    fallback_cursor_bounds(image_bounds, width, height, &cursor)
+            {
+                let _ = window.paint_image(
+                    cursor_bounds,
+                    cursor_bounds,
+                    Corners::all(px(0.0)),
+                    fallback_cursor_image(),
+                    0,
+                    false,
+                );
             }
         },
-    )
-    .when(
-        should_hide_system_cursor(&cursor, cursor_image.is_some()),
-        |element| element.cursor(CursorStyle::None),
     )
     .size_full()
 }
@@ -243,7 +373,7 @@ fn paint_remote_desktop_surface(
             ),
         );
         if window
-            .update_dynamic_texture(&surface.texture, update_bounds, update.bytes.as_ref())
+            .update_dynamic_texture(&surface.texture, update_bounds, update.bytes.as_slice())
             .is_ok()
         {
             uploaded_count = uploaded_count.saturating_add(1);
@@ -306,7 +436,7 @@ fn should_hide_system_cursor(
 
 fn remote_desktop_viewport_probe(geometry: SharedRemoteDesktopGeometry) -> impl IntoElement {
     canvas(
-        move |bounds, _window: &mut Window, _cx| {
+        move |bounds, window: &mut Window, _cx| {
             // The placeholder has no remote framebuffer yet, but the app can
             // still use this measured viewport to request the initial desktop
             // size before starting the helper.
@@ -317,6 +447,7 @@ fn remote_desktop_viewport_probe(geometry: SharedRemoteDesktopGeometry) -> impl 
                     f32::from(bounds.size.width).round() as u32,
                     f32::from(bounds.size.height).round() as u32,
                 )),
+                window.scale_factor(),
             );
             bounds
         },
@@ -324,6 +455,29 @@ fn remote_desktop_viewport_probe(geometry: SharedRemoteDesktopGeometry) -> impl 
     )
     .absolute()
     .inset_0()
+}
+
+fn fallback_cursor_bounds(
+    image_bounds: Bounds<Pixels>,
+    frame_width: u32,
+    frame_height: u32,
+    cursor: &RemoteDesktopCursorState,
+) -> Option<Bounds<Pixels>> {
+    if frame_width == 0 || frame_height == 0 {
+        return None;
+    }
+    let scale_x = f32::from(image_bounds.size.width) / frame_width as f32;
+    let scale_y = f32::from(image_bounds.size.height) / frame_height as f32;
+    Some(Bounds::new(
+        point(
+            image_bounds.origin.x + px(cursor.x as f32 * scale_x),
+            image_bounds.origin.y + px(cursor.y as f32 * scale_y),
+        ),
+        size(
+            px(FALLBACK_POINTER_SIZE.width as f32 * scale_x),
+            px(FALLBACK_POINTER_SIZE.height as f32 * scale_y),
+        ),
+    ))
 }
 
 fn cursor_bounds(
@@ -354,36 +508,64 @@ fn cursor_bounds(
 
 fn placeholder_body(
     tokens: &ThemeTokens,
+    protocol: RemoteDesktopProtocol,
     status: RemoteDesktopSessionStatus,
     message: Option<String>,
     geometry: Option<SharedRemoteDesktopGeometry>,
+    i18n: Option<&I18n>,
 ) -> AnyElement {
-    let title = match status {
-        RemoteDesktopSessionStatus::Idle => "Remote desktop is idle",
-        RemoteDesktopSessionStatus::Connecting => "Opening remote desktop",
-        RemoteDesktopSessionStatus::Reconnecting => "Reconnecting remote desktop",
-        RemoteDesktopSessionStatus::Disconnected => "Remote desktop disconnected",
+    let (key, fallback) = match status {
+        RemoteDesktopSessionStatus::Idle => {
+            ("remote_desktop.status_idle", "Remote desktop is idle")
+        }
+        RemoteDesktopSessionStatus::Connecting => {
+            ("remote_desktop.status_connecting", "Opening remote desktop")
+        }
+        RemoteDesktopSessionStatus::Reconnecting => (
+            "remote_desktop.status_reconnecting",
+            "Reconnecting remote desktop",
+        ),
+        RemoteDesktopSessionStatus::Disconnected => (
+            "remote_desktop.status_disconnected",
+            "Remote desktop disconnected",
+        ),
         RemoteDesktopSessionStatus::Connected | RemoteDesktopSessionStatus::Failed => {
-            "Remote desktop"
+            ("remote_desktop.status_default", "Remote desktop")
         }
     };
+    let title = localized_text(i18n, key, fallback);
 
     div()
         .size_full()
         .relative()
-        .child(empty_state(tokens, "RD", title, message, None))
+        .child(empty_state(
+            tokens,
+            protocol_state_icon(tokens, protocol),
+            title,
+            message,
+            None,
+        ))
         .when_some(geometry, |element, geometry| {
             element.child(remote_desktop_viewport_probe(geometry))
         })
         .into_any_element()
 }
 
-fn error_body(tokens: &ThemeTokens, message: Option<String>) -> AnyElement {
+fn error_body(tokens: &ThemeTokens, message: Option<String>, i18n: Option<&I18n>) -> AnyElement {
     error_state(
         tokens,
-        "!",
-        "Remote desktop failed",
-        message.or_else(|| Some("The helper reported a connection failure.".to_string())),
+        svg()
+            .path(LucideIcon::AlertCircle.path())
+            .size(px(20.0))
+            .text_color(rgb(tokens.ui.error)),
+        localized_text(i18n, "remote_desktop.error_title", "Remote desktop failed"),
+        message.or_else(|| {
+            Some(localized_text(
+                i18n,
+                "remote_desktop.error_default_desc",
+                "The helper reported a connection failure.",
+            ))
+        }),
         None,
     )
     .into_any_element()

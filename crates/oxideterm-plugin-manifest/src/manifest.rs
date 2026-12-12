@@ -91,11 +91,16 @@ pub enum NativePluginRuntimeKind {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NativePluginContributes {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub discovery_providers: Vec<crate::discovery::NativePluginDiscoveryProviderDef>,
     #[serde(default)]
     pub connections: Option<Vec<crate::NativePluginConnectionDef>>,
     /// Package-relative media imported into the user's background gallery on installation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backgrounds: Option<Vec<String>>,
+    /// Checksum-verified remote Linux agent binaries uploaded over SSH; never executed locally.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_agents: Option<NativePluginRemoteAgents>,
     #[serde(default)]
     pub helper: Option<NativePluginHelperDef>,
     #[serde(default)]
@@ -128,6 +133,24 @@ pub struct NativePluginContributes {
     pub host_monitors: Option<Vec<NativePluginHostMonitorDef>>,
     #[serde(default)]
     pub terminal_toolbar: Option<Vec<NativePluginTerminalToolbarActionDef>>,
+}
+
+/// Declares remote-only agent binaries that OxideTerm uploads to SSH hosts.
+///
+/// Remote agent packs are strictly `manifest-only` asset bundles and are never
+/// executed on the local desktop host.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativePluginRemoteAgents {
+    pub compatibility_version: u32,
+    pub targets: HashMap<String, NativePluginRemoteAgentBinary>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativePluginRemoteAgentBinary {
+    pub path: String,
+    pub sha256: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -383,6 +406,12 @@ pub struct NativePluginDeclarativeUiSection {
 #[serde(rename_all = "camelCase")]
 pub struct NativePluginDeclarativeUiControl {
     pub kind: String,
+    /// Interpreted only by the discovery form contract.
+    #[serde(default, rename = "use", skip_serializing_if = "Option::is_none")]
+    pub discovery_use: Option<String>,
+    /// Non-secret configuration fields that determine which identity may use this secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_scope: Option<Vec<String>>,
     #[serde(default)]
     pub id: Option<String>,
     #[serde(default)]

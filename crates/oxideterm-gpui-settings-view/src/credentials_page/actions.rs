@@ -31,12 +31,17 @@ impl SettingsWorkspaceEntity {
     pub fn apply_credential_request(
         &mut self,
         request: CredentialRequest,
+        settings: &oxideterm_settings::SettingsStore,
         store: &mut ConnectionStore,
         i18n: &I18n,
         cx: &mut Context<Self>,
     ) -> CredentialOutcome {
         let mut outcome = CredentialOutcome::default();
         match request {
+            CredentialRequest::Login(action) => {
+                outcome.store_changed = self.apply_ssh_login_request(action, store, settings, cx);
+                outcome.clear_ime_selection = true;
+            }
             CredentialRequest::SelectScope(id) => {
                 if active_scope_id(store, self.privilege_layout_flags().0) != id {
                     self.set_privilege_scope(id, cx);
@@ -80,7 +85,15 @@ impl SettingsWorkspaceEntity {
                 }
             }
             CredentialRequest::DeleteTotp(id) => {
-                outcome.store_changed = self.delete_totp_credential_from_settings(id, store, cx);
+                if settings.settings().discovery_sources.iter().any(|source| {
+                    source.ssh_preferences.totp_credential_id.as_deref() == Some(id.as_str())
+                }) {
+                    self.totp_error = Some(oxideterm_connections::totp::TotpError::InUse);
+                    cx.notify();
+                } else {
+                    outcome.store_changed =
+                        self.delete_totp_credential_from_settings(id, store, cx);
+                }
             }
             CredentialRequest::CancelTotp => {
                 self.cancel_totp_draft(cx);

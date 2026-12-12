@@ -23,11 +23,22 @@ use oxideterm_gpui_ui::{
     },
     modal::overlay_content_boundary,
     select::{SelectAnchorId, select_anchor_probe},
+    surface::{color_for_background, color_for_background_or_alpha},
 };
 use oxideterm_i18n::I18n;
 
 use super::*;
-use crate::remote_desktop_surface_with_geometry;
+use crate::remote_desktop_surface_with_appearance;
+
+const REMOTE_DESKTOP_BG_ACTIVE_PANEL_ALPHA: u32 = 0x66;
+const REMOTE_DESKTOP_BG_ACTIVE_BORDER_ALPHA: u32 = 0x66;
+
+#[derive(Clone)]
+pub struct RemoteDesktopPanelAppearance {
+    pub tokens: ThemeTokens,
+    pub i18n: I18n,
+    pub has_background: bool,
+}
 
 #[derive(Clone)]
 pub enum DesktopWindowAction {
@@ -47,11 +58,12 @@ type WindowActionHandler = Rc<dyn Fn(DesktopWindowAction, &mut Window, &mut App)
 pub(super) struct DesktopChrome<'a> {
     pub(super) tokens: &'a ThemeTokens,
     pub(super) i18n: &'a I18n,
+    pub(super) has_background: bool,
     desktops: Entity<RemoteDesktopWorkspaceEntity>,
     window_action: WindowActionHandler,
 }
 
-type DesktopAppearance = Box<dyn Fn(&App) -> Option<(ThemeTokens, I18n)>>;
+type DesktopAppearance = Box<dyn Fn(&App) -> Option<RemoteDesktopPanelAppearance>>;
 type DesktopCertificate =
     Box<dyn Fn(TabId, u64, RemoteDesktopCertificateChallengeState, &mut App) -> Option<AnyElement>>;
 
@@ -68,7 +80,7 @@ impl RemoteDesktopPanelView {
     pub fn mount(
         session: &Entity<RemoteDesktopSessionEntity>,
         desktops: &Entity<RemoteDesktopWorkspaceEntity>,
-        appearance: impl Fn(&App) -> Option<(ThemeTokens, I18n)> + 'static,
+        appearance: impl Fn(&App) -> Option<RemoteDesktopPanelAppearance> + 'static,
         certificate: impl Fn(
             TabId,
             u64,
@@ -96,7 +108,7 @@ impl RemoteDesktopPanelView {
 
 impl Render for RemoteDesktopPanelView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (Some(session), Some(desktops), Some((tokens, i18n))) = (
+        let (Some(session), Some(desktops), Some(appearance)) = (
             self.session.upgrade(),
             self.desktops.upgrade(),
             (self.appearance)(cx),
@@ -113,13 +125,14 @@ impl Render for RemoteDesktopPanelView {
                     (self.certificate)(tab_id, generation, challenge, cx)
                 });
         let chrome = DesktopChrome {
-            tokens: &tokens,
-            i18n: &i18n,
+            tokens: &appearance.tokens,
+            i18n: &appearance.i18n,
+            has_background: appearance.has_background,
             desktops,
             window_action: self.window_action.clone(),
         };
         session.update(cx, |session, cx| {
-            session.bind_file_clipboard(window, cx);
+            session.bind_local_clipboard(window, cx);
             chrome.render(session, window, cx, resize_menu_open, certificate_dialog)
         })
     }
@@ -160,16 +173,20 @@ impl DesktopChrome<'_> {
             .relative()
             .on_hover(cx.listener(|session, hovered: &bool, window, cx| {
                 if *hovered && window.is_window_active() {
-                    session.sync_local_file_clipboard(cx);
+                    session.sync_local_clipboard(cx);
+                } else if !*hovered {
+                    session.reset_local_pointer();
                 }
             }))
-            .child(remote_desktop_surface_with_geometry(
+            .child(remote_desktop_surface_with_appearance(
                 self.tokens,
                 &session.state,
                 Some(session.geometry.clone()),
+                Some(self.i18n),
+                self.has_background,
             ))
             .on_mouse_move(cx.listener(|session, event: &MouseMoveEvent, _window, cx| {
-                if session.handle_mouse_move(event.position) {
+                if session.handle_mouse_move(event.position, event.relative_delta) {
                     cx.notify();
                 }
                 cx.stop_propagation();
@@ -196,12 +213,14 @@ impl DesktopChrome<'_> {
                 .on_mouse_down(button, move |event: &MouseDownEvent, window, cx| {
                     if owner
                         .update(cx, |session, cx| {
-                            session.sync_local_file_clipboard(cx);
+                            session.sync_local_clipboard(cx);
+                            let captured = session.capture_pointer(window, cx);
                             if session.handle_mouse_button(
                                 event.position,
                                 remote_button,
                                 RemoteDesktopMouseButtonState::Pressed,
-                            ) {
+                            ) || captured
+                            {
                                 cx.notify();
                             }
                         })
@@ -254,9 +273,42 @@ impl DesktopChrome<'_> {
                         .child(self.render_remote_desktop_resize_menu(session, window, cx)),
                 )
             })
+            .when(session.spice.usb_menu_open, |surface| {
+                surface.child(
+                    context_menu_backdrop()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| this.close_spice_menus(cx)),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, _, _, cx| this.close_spice_menus(cx)),
+                        )
+                        .child(self.render_spice_usb_menu(session, cx)),
+                )
+            })
+            .when(session.spice.display_menu_open, |surface| {
+                surface.child(
+                    context_menu_backdrop()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| this.close_spice_menus(cx)),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, _, _, cx| this.close_spice_menus(cx)),
+                        )
+                        .child(self.render_spice_display_menu(session, cx)),
+                )
+            })
             .children(certificate_dialog)
             .when(session.vnc_files.open, |surface| {
-                surface.child(self.render_vnc_file_browser(session.vnc_files.clone(), cx))
+                surface.child(self.render_vnc_file_browser(
+                    session.vnc_files.clone(),
+                    session.vnc_file_upload_available(),
+                    session.vnc_file_download_available(),
+                    cx,
+                ))
             })
             .into_any_element()
     }
@@ -325,7 +377,7 @@ impl DesktopChrome<'_> {
         };
         // Match sidebar session actions: keep the persistent footer calm at rest and
         // reveal the error tint for icon + label together only on hover.
-        let hover_background = danger_hover.then(|| rgba((theme.error << 8) | 0x1a).into());
+        let hover_background = danger_hover.then(|| rgba((theme.error << 8) | 0x1a));
         let mut icon_element = svg()
             .path(icon.path())
             .size(px(12.0))
@@ -348,8 +400,8 @@ impl DesktopChrome<'_> {
                 height: Some(24.0),
                 padding_x: Some(8.0),
                 font_size: Some(self.tokens.metrics.ui_text_xs),
-                text_color: Some(rgb(idle_color).into()),
-                hover_text_color: (!disabled).then(|| rgb(hover_color).into()),
+                text_color: Some(rgb(idle_color)),
+                hover_text_color: (!disabled).then(|| rgb(hover_color)),
                 hover_background,
                 ..ToolbarButtonOptions::default()
             },
@@ -364,6 +416,7 @@ impl DesktopChrome<'_> {
         tab_id: TabId,
         menu_open: bool,
         disabled: bool,
+        fit_label: String,
         cx: &mut Context<RemoteDesktopSessionEntity>,
     ) -> AnyElement {
         let theme = self.tokens.ui;
@@ -373,7 +426,7 @@ impl DesktopChrome<'_> {
         let fit_button = self.remote_desktop_footer_action_button(
             format!("remote-desktop-fit-{}", tab_id.0),
             LucideIcon::Monitor,
-            self.i18n.t("remote_desktop.fit_current_window"),
+            fit_label,
             disabled,
             false,
             cx.listener(move |this, _event, window, cx| {
@@ -387,11 +440,7 @@ impl DesktopChrome<'_> {
         let menu_button = self.workspace_icon_action_button(
             LucideIcon::ChevronDown,
             12.0,
-            rgb(if disabled {
-                theme.text_muted
-            } else {
-                theme.text_secondary
-            }),
+            rgb(theme.text_secondary),
             IconButtonOptions {
                 radius: ButtonRadius::Md,
                 has_background: menu_open,
@@ -439,11 +488,11 @@ impl DesktopChrome<'_> {
         };
         let desktops = self.desktops.clone();
         let snapshot = session.state.snapshot();
-        let disabled = session.uses_monitor_layout();
+        let disabled = session.uses_monitor_layout() || !session.resize_capability().is_supported();
         let follow_window_size = session.follow_window_size && !disabled;
         let current_size = snapshot.size;
         let viewport = window.viewport_size();
-        let actionable_or_value_count = 2 + REMOTE_DESKTOP_COMMON_RESOLUTIONS.len();
+        let actionable_or_value_count = 4 + REMOTE_DESKTOP_COMMON_RESOLUTIONS.len();
         let menu_label_count = 2;
         let menu_separator_count = 2.0;
         let menu_height = context_menu_item_height_estimate(self.tokens)
@@ -482,6 +531,41 @@ impl DesktopChrome<'_> {
                 ) {
                     cx.notify();
                 }
+            }),
+        ))
+        .child(menu_action(
+            dropdown_menu_item(
+                self.tokens,
+                self.i18n.t("remote_desktop.stretch_to_fill"),
+                DropdownMenuItemKind::Checkbox(session.state.stretch_to_fill),
+                false,
+                false,
+            ),
+            false,
+            false,
+            Default::default(),
+            cx.listener(|this, _event, _window, cx| {
+                this.state.stretch_to_fill = !this.state.stretch_to_fill;
+                cx.notify();
+            }),
+        ))
+        .child(menu_action(
+            dropdown_menu_item(
+                self.tokens,
+                self.i18n.t("remote_desktop.local_cursor"),
+                DropdownMenuItemKind::Checkbox(session.state.local_cursor),
+                false,
+                false,
+            ),
+            false,
+            false,
+            Default::default(),
+            cx.listener(|this, _event, _window, cx| {
+                this.state.local_cursor = !this.state.local_cursor;
+                if this.state.local_cursor {
+                    this.release_pointer();
+                }
+                cx.notify();
             }),
         ))
         .child(dropdown_menu_separator(self.tokens))
@@ -585,13 +669,31 @@ impl DesktopChrome<'_> {
             NegotiatedCapabilityStatus::Unsupported => self.i18n.t("remote_desktop.resize_fixed"),
             NegotiatedCapabilityStatus::Unknown => self.i18n.t("remote_desktop.resize_unknown"),
         };
-        let vnc_file_download_available = session.vnc_file_download_available();
-        let vnc_capability_presentation =
-            (snapshot.protocol == RemoteDesktopProtocol::Vnc).then(|| {
-                self.remote_desktop_vnc_capability_presentation(
-                    snapshot.negotiated_capabilities.as_ref(),
-                )
-            });
+        let vnc_file_browser_available = session.vnc_file_browser_available();
+        let show_capability_presentation = snapshot.negotiated_capabilities.is_some()
+            || matches!(
+                status,
+                RemoteDesktopSessionStatus::Connecting
+                    | RemoteDesktopSessionStatus::Reconnecting
+                    | RemoteDesktopSessionStatus::Connected
+            );
+        let vnc_capability_presentation = if show_capability_presentation {
+            match snapshot.protocol {
+                RemoteDesktopProtocol::Vnc => {
+                    Some(self.remote_desktop_vnc_capability_presentation(
+                        snapshot.negotiated_capabilities.as_ref(),
+                    ))
+                }
+                RemoteDesktopProtocol::Spice => {
+                    Some(self.remote_desktop_spice_capability_presentation(
+                        snapshot.negotiated_capabilities.as_ref(),
+                    ))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
         let label = format!(
             "{} · {}:{}",
             session.provider.name, session.profile.endpoint.host, session.profile.endpoint.port
@@ -604,10 +706,26 @@ impl DesktopChrome<'_> {
             .flex()
             .items_center()
             .gap(px(self.tokens.spacing.one))
-            .bg(rgb(theme.bg_panel))
+            .bg(color_for_background(
+                theme.bg_panel,
+                self.has_background,
+                REMOTE_DESKTOP_BG_ACTIVE_PANEL_ALPHA,
+            ))
             .border_t_1()
-            .border_color(rgba((theme.border << 8) | 0x80))
+            .border_color(color_for_background_or_alpha(
+                theme.border,
+                self.has_background,
+                REMOTE_DESKTOP_BG_ACTIVE_BORDER_ALPHA,
+                0x80,
+            ))
             .child(remote_desktop_protocol_chip(self.tokens, snapshot.protocol))
+            .when(snapshot.read_only, |footer| {
+                footer.child(remote_desktop_view_only_chip(
+                    self.tokens,
+                    self.i18n.t("remote_desktop.view_only_badge"),
+                    Self::render_lucide_icon(LucideIcon::Eye, 11.0, rgb(theme.warning)),
+                ))
+            })
             .child(
                 div()
                     .size(px(7.0))
@@ -615,6 +733,29 @@ impl DesktopChrome<'_> {
                     .bg(rgb(status_color))
                     .flex_none(),
             )
+            // Relative-pointer servers lock the local cursor, so advertise the Esc release hatch.
+            .when(session.pointer_is_captured(), |footer| {
+                footer.child(
+                    div()
+                        .id("remote-desktop-pointer-release")
+                        .h(px(20.0))
+                        .px(px(self.tokens.spacing.two))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .rounded(px(self.tokens.radii.sm))
+                        .bg(rgba((theme.accent << 8) | 0x1a))
+                        .text_size(px(self.tokens.metrics.ui_text_xs))
+                        .text_color(rgb(theme.accent))
+                        .cursor_pointer()
+                        .child(self.i18n.t("remote_desktop.pointer_captured_release"))
+                        .on_click(cx.listener(|session, _event, _window, cx| {
+                            if session.release_pointer() {
+                                cx.notify();
+                            }
+                        })),
+                )
+            })
             .child(
                 div()
                     .min_w(px(0.0))
@@ -624,20 +765,13 @@ impl DesktopChrome<'_> {
                     .text_color(rgb(theme.text_muted))
                     .child(label),
             )
-            .when(resize_capability.is_supported(), |footer| {
-                footer.child(self.render_remote_desktop_resize_control(
-                    tab_id,
-                    resize_menu_open,
-                    session.uses_monitor_layout(),
-                    cx,
-                ))
-            })
-            .when(!resize_capability.is_supported(), |footer| {
-                footer.child(remote_desktop_footer_status_label(
-                    self.tokens,
-                    resize_capability_label,
-                ))
-            })
+            .child(self.render_remote_desktop_resize_control(
+                tab_id,
+                resize_menu_open,
+                session.uses_monitor_layout() || !resize_capability.is_supported(),
+                resize_capability_label,
+                cx,
+            ))
             .when_some(
                 vnc_capability_presentation,
                 |footer, (capability_label, capability_tooltip)| {
@@ -700,7 +834,7 @@ impl DesktopChrome<'_> {
                     .flex()
                     .items_center()
                     .gap(px(self.tokens.spacing.one))
-                    .when(vnc_file_download_available, |actions| {
+                    .when(vnc_file_browser_available, |actions| {
                         actions.child(self.remote_desktop_footer_action_button(
                             format!("remote-desktop-files-{}", tab_id.0),
                             LucideIcon::FolderOpen,
@@ -709,6 +843,66 @@ impl DesktopChrome<'_> {
                             false,
                             cx.listener(move |this, _event, _window, cx| {
                                 this.open_vnc_file_browser(cx);
+                            }),
+                        ))
+                    })
+                    .when(session.spice_usb_cdrom_available(), |actions| {
+                        let mounted = session.spice.mounted_iso_name.clone();
+                        let label = match mounted.as_deref() {
+                            Some(name) => {
+                                format!("{}: {name}", self.i18n.t("remote_desktop.spice_eject_iso"))
+                            }
+                            None => self.i18n.t("remote_desktop.spice_mount_iso"),
+                        };
+                        let is_mounted = mounted.is_some();
+                        actions.child(self.remote_desktop_footer_action_button(
+                            format!("remote-desktop-spice-iso-{}", tab_id.0),
+                            LucideIcon::HardDrive,
+                            label,
+                            false,
+                            false,
+                            cx.listener(move |this, _event, _window, cx| {
+                                if is_mounted {
+                                    this.eject_spice_iso(cx);
+                                } else {
+                                    this.pick_and_mount_spice_iso(cx);
+                                }
+                            }),
+                        ))
+                    })
+                    .when(session.spice_file_upload_available(), |actions| {
+                        actions.child(self.remote_desktop_footer_action_button(
+                            format!("remote-desktop-spice-upload-{}", tab_id.0),
+                            LucideIcon::Upload,
+                            self.i18n.t("remote_desktop.spice_upload_files"),
+                            false,
+                            false,
+                            cx.listener(move |this, _event, _window, cx| {
+                                this.pick_and_upload_spice_files(cx);
+                            }),
+                        ))
+                    })
+                    .when(session.spice_usb_redirection_available(), |actions| {
+                        actions.child(self.remote_desktop_footer_action_button(
+                            format!("remote-desktop-spice-usb-{}", tab_id.0),
+                            LucideIcon::HardDrive,
+                            self.i18n.t("remote_desktop.spice_usb_devices"),
+                            false,
+                            false,
+                            cx.listener(move |this, _event, _window, cx| {
+                                this.toggle_spice_usb_menu(cx);
+                            }),
+                        ))
+                    })
+                    .when(session.spice_display_tuning_available(), |actions| {
+                        actions.child(self.remote_desktop_footer_action_button(
+                            format!("remote-desktop-spice-display-{}", tab_id.0),
+                            LucideIcon::Monitor,
+                            self.i18n.t("remote_desktop.spice_display_tuning"),
+                            false,
+                            false,
+                            cx.listener(move |this, _event, _window, cx| {
+                                this.toggle_spice_display_menu(cx);
                             }),
                         ))
                     })
@@ -852,6 +1046,225 @@ impl DesktopChrome<'_> {
 
         (label, lines.join("\n"))
     }
+
+    fn render_spice_usb_menu(
+        &self,
+        session: &RemoteDesktopSessionEntity,
+        cx: &mut Context<RemoteDesktopSessionEntity>,
+    ) -> AnyElement {
+        let mut menu = context_menu_event_boundary(dropdown_menu_content(self.tokens).w(px(260.0)))
+            .child(dropdown_menu_label(
+                self.tokens,
+                self.i18n.t("remote_desktop.spice_usb_devices"),
+                false,
+            ));
+        if session.spice.usb_devices.is_empty() {
+            menu = menu.child(dropdown_menu_item(
+                self.tokens,
+                self.i18n.t("remote_desktop.spice_usb_empty"),
+                DropdownMenuItemKind::Plain,
+                false,
+                true,
+            ));
+        } else {
+            for device in &session.spice.usb_devices {
+                let device_id = device.id.clone();
+                let next_redirected = !device.redirected;
+                let item_label = format!(
+                    "{} ({:04x}:{:04x})",
+                    device.label, device.vendor_id, device.product_id
+                );
+                let item = dropdown_menu_item(
+                    self.tokens,
+                    item_label,
+                    DropdownMenuItemKind::Checkbox(device.redirected),
+                    false,
+                    false,
+                );
+                menu = menu.child(menu_action(
+                    item,
+                    false,
+                    false,
+                    ContextMenuActionableStyle::default(),
+                    cx.listener(move |this, _event, _window, cx| {
+                        this.set_spice_usb_redirected(device_id.clone(), next_redirected, cx);
+                        this.close_spice_menus(cx);
+                    }),
+                ));
+            }
+        }
+        div()
+            .absolute()
+            .right(px(14.0))
+            .bottom(px(oxideterm_gpui_ui::WORKSPACE_STATUS_BAR_HEIGHT + 6.0))
+            .child(menu)
+            .into_any_element()
+    }
+
+    fn render_spice_display_menu(
+        &self,
+        session: &RemoteDesktopSessionEntity,
+        cx: &mut Context<RemoteDesktopSessionEntity>,
+    ) -> AnyElement {
+        use oxideterm_remote_desktop::{
+            RemoteDesktopSpiceCompression, RemoteDesktopSpiceVideoCodec,
+        };
+        let current_compression = session.spice.image_compression;
+        let current_codec = session.spice.video_codec;
+        let compressions = [
+            (RemoteDesktopSpiceCompression::Auto, "Auto"),
+            (RemoteDesktopSpiceCompression::Off, "Off"),
+            (RemoteDesktopSpiceCompression::Glz, "GLZ"),
+            (RemoteDesktopSpiceCompression::Lz, "LZ"),
+            (RemoteDesktopSpiceCompression::Quic, "QUIC"),
+            (RemoteDesktopSpiceCompression::Lz4, "LZ4"),
+        ];
+        let codecs = [
+            (RemoteDesktopSpiceVideoCodec::Auto, "Auto"),
+            (RemoteDesktopSpiceVideoCodec::Mjpeg, "MJPEG"),
+            (RemoteDesktopSpiceVideoCodec::Vp8, "VP8"),
+            (RemoteDesktopSpiceVideoCodec::H264, "H.264"),
+            (RemoteDesktopSpiceVideoCodec::Vp9, "VP9"),
+        ];
+        let mut menu = context_menu_event_boundary(dropdown_menu_content(self.tokens).w(px(220.0)))
+            .child(dropdown_menu_label(
+                self.tokens,
+                self.i18n.t("remote_desktop.spice_image_compression"),
+                false,
+            ));
+        for (choice, label) in compressions {
+            let item = dropdown_menu_item(
+                self.tokens,
+                label.to_string(),
+                DropdownMenuItemKind::Checkbox(current_compression == choice),
+                false,
+                false,
+            );
+            menu = menu.child(menu_action(
+                item,
+                false,
+                false,
+                ContextMenuActionableStyle::default(),
+                cx.listener(move |this, _event, _window, cx| {
+                    this.set_spice_display_tuning(choice, current_codec, cx);
+                    this.close_spice_menus(cx);
+                }),
+            ));
+        }
+        menu = menu
+            .child(dropdown_menu_separator(self.tokens))
+            .child(dropdown_menu_label(
+                self.tokens,
+                self.i18n.t("remote_desktop.spice_video_codec"),
+                false,
+            ));
+        for (choice, label) in codecs {
+            let item = dropdown_menu_item(
+                self.tokens,
+                label.to_string(),
+                DropdownMenuItemKind::Checkbox(current_codec == choice),
+                false,
+                false,
+            );
+            menu = menu.child(menu_action(
+                item,
+                false,
+                false,
+                ContextMenuActionableStyle::default(),
+                cx.listener(move |this, _event, _window, cx| {
+                    this.set_spice_display_tuning(current_compression, choice, cx);
+                    this.close_spice_menus(cx);
+                }),
+            ));
+        }
+        div()
+            .absolute()
+            .right(px(14.0))
+            .bottom(px(oxideterm_gpui_ui::WORKSPACE_STATUS_BAR_HEIGHT + 6.0))
+            .child(menu)
+            .into_any_element()
+    }
+
+    fn remote_desktop_spice_capability_presentation(
+        &self,
+        capabilities: Option<&NegotiatedCapabilities>,
+    ) -> (String, String) {
+        let supported = self.i18n.t("remote_desktop.capability_supported");
+        let unsupported = self.i18n.t("remote_desktop.capability_unsupported");
+        let unknown = self.i18n.t("remote_desktop.capability_unknown");
+        let status = |value: NegotiatedCapabilityStatus| match value {
+            NegotiatedCapabilityStatus::Supported => supported.as_str(),
+            NegotiatedCapabilityStatus::Unsupported => unsupported.as_str(),
+            NegotiatedCapabilityStatus::Unknown => unknown.as_str(),
+        };
+        let is_pending = capabilities.is_none();
+        let capabilities = capabilities.cloned().unwrap_or_default();
+        let feature_statuses = [
+            capabilities.resize,
+            capabilities.multi_monitor,
+            capabilities.extended_clipboard,
+            capabilities.spice_webdav,
+            capabilities.spice_usb_cdrom,
+            capabilities.spice_usb_redirection,
+            capabilities.spice_file_upload,
+        ];
+        let supported_count = feature_statuses
+            .iter()
+            .filter(|value| value.is_supported())
+            .count();
+        let label = if is_pending {
+            self.i18n.t("remote_desktop.capabilities_pending")
+        } else {
+            self.i18n
+                .t("remote_desktop.capabilities_summary")
+                .replace("{{supported}}", &supported_count.to_string())
+                .replace("{{total}}", &feature_statuses.len().to_string())
+        };
+        let lines = [
+            format!(
+                "{}: {}",
+                self.i18n.t("remote_desktop.capability_encryption"),
+                status(capabilities.encrypted)
+            ),
+            format!(
+                "{}: {}",
+                self.i18n.t("remote_desktop.capability_resize"),
+                status(capabilities.resize)
+            ),
+            format!(
+                "{}: {}",
+                self.i18n.t("remote_desktop.capability_multi_monitor"),
+                status(capabilities.multi_monitor)
+            ),
+            format!(
+                "{}: {}",
+                self.i18n.t("remote_desktop.capability_extended_clipboard"),
+                status(capabilities.extended_clipboard)
+            ),
+            format!(
+                "{}: {}",
+                self.i18n.t("remote_desktop.capability_spice_webdav"),
+                status(capabilities.spice_webdav)
+            ),
+            format!(
+                "{}: {}",
+                self.i18n.t("remote_desktop.capability_spice_usb_cdrom"),
+                status(capabilities.spice_usb_cdrom)
+            ),
+            format!(
+                "{}: {}",
+                self.i18n
+                    .t("remote_desktop.capability_spice_usb_redirection"),
+                status(capabilities.spice_usb_redirection)
+            ),
+            format!(
+                "{}: {}",
+                self.i18n.t("remote_desktop.capability_spice_file_upload"),
+                status(capabilities.spice_file_upload)
+            ),
+        ];
+        (label, lines.join("\n"))
+    }
 }
 
 fn menu_action(
@@ -891,6 +1304,7 @@ fn clamp_context_menu_position(
 pub(super) enum LucideIcon {
     Monitor,
     ChevronDown,
+    Eye,
     FolderOpen,
     RefreshCw,
     Power,
@@ -899,12 +1313,15 @@ pub(super) enum LucideIcon {
     CheckSquare,
     ArrowUp,
     Download,
+    HardDrive,
+    Upload,
 }
 impl LucideIcon {
     fn path(self) -> &'static str {
         match self {
             Self::Monitor => "lucide/monitor.svg",
             Self::ChevronDown => "lucide/chevron-down.svg",
+            Self::Eye => "lucide/eye.svg",
             Self::FolderOpen => "lucide/folder-open.svg",
             Self::RefreshCw => "lucide/refresh-cw.svg",
             Self::Power => "lucide/power.svg",
@@ -913,6 +1330,8 @@ impl LucideIcon {
             Self::CheckSquare => "lucide/check-square.svg",
             Self::ArrowUp => "lucide/arrow-up.svg",
             Self::Download => "lucide/download.svg",
+            Self::HardDrive => "lucide/hard-drive.svg",
+            Self::Upload => "lucide/upload.svg",
         }
     }
 }

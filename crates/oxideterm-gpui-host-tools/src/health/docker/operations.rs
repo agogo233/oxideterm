@@ -50,7 +50,7 @@ impl HostToolsEntity {
                 .flex_col()
                 .gap(px(1.0))
                 .font_family(mono_font_family)
-                .text_size(px(11.0))
+                .text_size(px(tokens.metrics.ui_text_2xs))
                 .text_color(rgb(theme.text));
             if let Some(output) = output {
                 for (index, line) in output.lines().enumerate() {
@@ -103,7 +103,7 @@ impl HostToolsEntity {
                                         .gap_1()
                                         .child(
                                             div()
-                                                .text_size(px(14.0))
+                                                .text_size(px(tokens.metrics.ui_text_sm))
                                                 .font_weight(gpui::FontWeight::MEDIUM)
                                                 .text_color(rgb(theme.text))
                                                 .child(
@@ -118,7 +118,7 @@ impl HostToolsEntity {
                                         .child(
                                             div()
                                                 .truncate()
-                                                .text_size(px(11.0))
+                                                .text_size(px(tokens.metrics.ui_text_2xs))
                                                 .text_color(rgb(theme.text_muted))
                                                 .child(dialog.request.container_id.clone()),
                                         ),
@@ -200,10 +200,9 @@ impl HostToolsEntity {
                                 .flex_1()
                                 .min_h_0()
                                 .max_h(px(HOST_DOCKER_LOGS_DIALOG_MAX_HEIGHT - 84.0))
-                                .overflow_y_scroll()
-                                // Long log lines scroll sideways instead of
-                                // being clipped by the modal boundary.
-                                .overflow_x_scrollbar()
+                                // Keep both axes on one scroll container so vertical wheel
+                                // input scrolls logs up/down instead of being remapped sideways.
+                                .overflow_scrollbar()
                                 .child(content),
                         ),
                 ))

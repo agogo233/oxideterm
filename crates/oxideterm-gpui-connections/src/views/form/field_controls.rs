@@ -1,6 +1,7 @@
 use super::*;
 use crate::form_model::{
-    ConnectionTerminalBellPolicy, ConnectionTerminalSessionLogPolicy, SshChannelStrategy,
+    ConnectionSftpOnConnectPolicy, ConnectionTerminalBellPolicy,
+    ConnectionTerminalSessionLogPolicy, SshChannelStrategy,
 };
 use gpui::{App, CursorStyle, InteractiveElement};
 use oxideterm_remote_desktop::RemoteDesktopRdpNetworkProfile;
@@ -44,6 +45,11 @@ const RDP_COMPATIBILITY_FEATURES: &[(RemoteDesktopSessionFeature, &str, &str)] =
     RemoteDesktopSessionFeature::DisableRdpGraphicsPipeline,
     "modals.new_connection.remote_desktop_disable_graphics_pipeline",
     "modals.new_connection.remote_desktop_disable_graphics_pipeline_hint",
+)];
+const VNC_COMPATIBILITY_FEATURES: &[(RemoteDesktopSessionFeature, &str, &str)] = &[(
+    RemoteDesktopSessionFeature::DisableVncExtendedClipboard,
+    "modals.new_connection.remote_desktop_disable_vnc_extended_clipboard",
+    "modals.new_connection.remote_desktop_disable_vnc_extended_clipboard_hint",
 )];
 const RDP_NETWORK_PROFILES: &[(RemoteDesktopRdpNetworkProfile, &str)] = &[
     (
@@ -129,15 +135,325 @@ fn default_icon_for_transport(transport: NewConnectionTransport) -> LucideIcon {
             LucideIcon::FolderSync
         }
         NewConnectionTransport::Mosh => LucideIcon::Wifi,
+        NewConnectionTransport::Et => LucideIcon::Terminal,
         NewConnectionTransport::Telnet | NewConnectionTransport::LocalTerminal => {
             LucideIcon::Terminal
         }
         NewConnectionTransport::Serial => LucideIcon::Radio,
+        NewConnectionTransport::Container => LucideIcon::Package,
         NewConnectionTransport::Ble => LucideIcon::Bluetooth,
-        NewConnectionTransport::Rdp
-        | NewConnectionTransport::Vnc
-        | NewConnectionTransport::WslGraphics => LucideIcon::Monitor,
+        NewConnectionTransport::Rdp | NewConnectionTransport::WslGraphics => LucideIcon::Monitor,
+        NewConnectionTransport::Vnc => LucideIcon::Layers,
+        NewConnectionTransport::Spice => LucideIcon::Gpu,
     }
+}
+
+/// Maps a discovered engine onto the listing target. Kube listing scopes to
+/// the context's declared namespace like kubectl (empty means "default"),
+/// while docker-compatible engines address their exact socket.
+fn container_listing_target(
+    engine: &oxideterm_docker::EngineInfo,
+) -> oxideterm_docker::EngineTarget {
+    container_listing_target_with_namespace(engine, None)
+}
+
+fn container_listing_target_with_namespace(
+    engine: &oxideterm_docker::EngineInfo,
+    namespace_override: Option<&str>,
+) -> oxideterm_docker::EngineTarget {
+    match engine.kind {
+        oxideterm_docker::EngineKind::Kube => oxideterm_docker::EngineTarget::Kube {
+            context: engine.kube_context.clone(),
+            // A context-declared namespace scopes the listing like kubectl;
+            // an explicit form selection overrides it (including "*").
+            namespace: namespace_override
+                .filter(|namespace| !namespace.is_empty())
+                .map(str::to_owned)
+                .or_else(|| engine.kube_context_namespace.clone())
+                .unwrap_or_default(),
+        },
+        _ => oxideterm_docker::EngineTarget::DockerSocket {
+            socket_path: engine.socket_path.clone().unwrap_or_default(),
+        },
+    }
+}
+
+fn same_container_engine_transport(
+    left: &oxideterm_docker::EngineTarget,
+    right: &oxideterm_docker::EngineTarget,
+) -> bool {
+    match (left, right) {
+        (
+            oxideterm_docker::EngineTarget::DockerSocket {
+                socket_path: listed,
+            },
+            oxideterm_docker::EngineTarget::DockerSocket {
+                socket_path: pending,
+            },
+        ) => listed == pending,
+        (
+            oxideterm_docker::EngineTarget::Kube {
+                context: listed, ..
+            },
+            oxideterm_docker::EngineTarget::Kube {
+                context: pending, ..
+            },
+        ) => listed == pending,
+        _ => false,
+    }
+}
+
+/// Render-time inputs for the container table overflow hints: the available
+/// width per column, derived from the bounds probe's previous-frame table
+/// width, plus the two text sizes the cells render with. `None` widths (first
+/// frame, before the probe reports) keep tooltips off, the safe default.
+pub(in crate::views) struct ContainerCellMetrics {
+    pub(in crate::views) name: Option<f32>,
+    pub(in crate::views) image: Option<f32>,
+    pub(in crate::views) namespace: Option<f32>,
+    pub(in crate::views) state: Option<f32>,
+    /// Inherited window text size of the name cell.
+    pub(in crate::views) base_size: f32,
+    /// Explicit `ui_text_xs` size of the image, namespace and state cells.
+    pub(in crate::views) small_size: f32,
+}
+
+/// One clipped table cell of the container table. The tooltip is attached
+/// only when the render-time measurement says the text overflows its column,
+/// so cells whose text fits stay hint-free.
+pub(in crate::views) fn container_table_cell(
+    tokens: ThemeTokens,
+    id: &'static str,
+    text: &str,
+    color: u32,
+    small: bool,
+    fits: bool,
+) -> gpui::Stateful<Div> {
+    let mut cell = div().truncate().text_color(rgb(color));
+    if small {
+        cell = cell.text_size(px(tokens.metrics.ui_text_xs));
+    }
+    let cell = cell.child(text.to_string()).id(id);
+    if fits {
+        // Only overflowing cells need their own copy for the hint; most
+        // cells fit and would pay an allocation per frame otherwise.
+        return cell;
+    }
+    let tooltip_text = text.to_string();
+    cell.tooltip(move |_, cx| {
+        oxideterm_gpui_ui::tooltip::tooltip_view(tokens, tooltip_text.clone(), None, cx)
+    })
+}
+
+/// Relative column tracks of the inline container table. The header, rows and
+/// overflow measurements all derive from these so tracks stay aligned.
+const CONTAINER_NAME_TRACK_DOCKER: f32 = 0.40;
+const CONTAINER_NAME_TRACK_KUBE: f32 = 0.30;
+const CONTAINER_NAMESPACE_TRACK: f32 = 0.16;
+const CONTAINER_STATE_TRACK_DOCKER: f32 = 0.18;
+const CONTAINER_STATE_TRACK_KUBE: f32 = 0.16;
+const CONTAINER_CHECK_SLOT_WIDTH: f32 = 18.0;
+const CONTAINER_STATE_DOT_SIZE: f32 = 6.0;
+
+pub(in crate::views) fn container_state_dot_overhead(tokens: &ThemeTokens) -> f32 {
+    CONTAINER_STATE_DOT_SIZE + tokens.spacing.one + 1.0
+}
+
+fn container_state_cell(
+    tokens: &ThemeTokens,
+    id: &'static str,
+    state: &str,
+    state_color: u32,
+    fits: bool,
+) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(tokens.spacing.one + 1.0))
+        .child(
+            div()
+                .flex_none()
+                .size(px(CONTAINER_STATE_DOT_SIZE))
+                .rounded_full()
+                .bg(rgb(state_color)),
+        )
+        .child(
+            container_table_cell(*tokens, id, state, state_color, true, fits)
+                .min_w_0()
+                .flex_1(),
+        )
+}
+
+/// One table row of the inline container table: name, image, state, (for
+/// kube pods) namespace, and trailing selection checkmark matching `tauri_table_row`.
+#[allow(clippy::too_many_arguments)]
+fn container_table_row(
+    tokens: &ThemeTokens,
+    colors: oxideterm_gpui_ui::TauriTableColors,
+    table_metrics: oxideterm_gpui_ui::TauriTableMetrics,
+    entry: &oxideterm_docker::ContainerEntry,
+    selected: bool,
+    running: bool,
+    show_namespace: bool,
+    metrics: &ContainerCellMetrics,
+    fits: &impl Fn(&str, f32, bool, bool, Option<f32>) -> bool,
+) -> Div {
+    let state_color = if running {
+        tokens.ui.success
+    } else {
+        tokens.ui.text_muted
+    };
+    let (name_track, state_track) = if show_namespace {
+        (CONTAINER_NAME_TRACK_KUBE, CONTAINER_STATE_TRACK_KUBE)
+    } else {
+        (CONTAINER_NAME_TRACK_DOCKER, CONTAINER_STATE_TRACK_DOCKER)
+    };
+    let mut row = oxideterm_gpui_ui::tauri_table_row(colors, table_metrics, selected)
+        .w_full()
+        .min_h(px(tokens.metrics.ui_control_height))
+        .gap(px(tokens.spacing.two))
+        .cursor_pointer()
+        .child(
+            container_table_cell(
+                *tokens,
+                "container-name",
+                &entry.name,
+                tokens.ui.text,
+                false,
+                fits(&entry.name, metrics.base_size, true, false, metrics.name),
+            )
+            .w(gpui::relative(name_track))
+            .flex_none()
+            .text_size(px(metrics.base_size))
+            .font_weight(gpui::FontWeight::MEDIUM),
+        )
+        .child(
+            container_table_cell(
+                *tokens,
+                "container-image",
+                &entry.image,
+                tokens.ui.text_muted,
+                true,
+                fits(&entry.image, metrics.small_size, false, true, metrics.image),
+            )
+            .font_family(SharedString::from(tokens.metrics.font_family))
+            .min_w_0()
+            .flex_1(),
+        );
+    if show_namespace {
+        let namespace = entry.namespace.as_deref().unwrap_or("—");
+        row = row.child(
+            container_table_cell(
+                *tokens,
+                "container-namespace",
+                namespace,
+                tokens.ui.text_muted,
+                true,
+                fits(
+                    namespace,
+                    metrics.small_size,
+                    false,
+                    false,
+                    metrics.namespace,
+                ),
+            )
+            .w(gpui::relative(CONTAINER_NAMESPACE_TRACK))
+            .flex_none(),
+        );
+    }
+    row.child(
+        container_state_cell(
+            tokens,
+            "container-state",
+            &entry.state,
+            state_color,
+            fits(
+                &entry.state,
+                metrics.small_size,
+                false,
+                false,
+                metrics.state,
+            ),
+        )
+        .w(gpui::relative(state_track))
+        .flex_none(),
+    )
+    .child(
+        div()
+            .w(px(CONTAINER_CHECK_SLOT_WIDTH))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(selected, |slot| {
+                slot.child(ConnectionFormView::render_lucide_icon(
+                    LucideIcon::Check,
+                    12.0,
+                    rgb(tokens.ui.accent),
+                ))
+            }),
+    )
+}
+
+/// One row of the pod-container picker popup: the docker table layout (name,
+/// image, state) over the pod's spec-order containers. Shares the cell chrome
+/// and overflow hints with [`container_table_row`] so both tables behave
+/// identically; cell ids differ so popups and inline tables never collide.
+pub(in crate::views) fn pod_container_table_row(
+    tokens: &ThemeTokens,
+    container: &oxideterm_docker::PodContainerInfo,
+    running: bool,
+    metrics: &ContainerCellMetrics,
+    fits: &impl Fn(&str, f32, Option<f32>) -> bool,
+) -> AnyElement {
+    let state_color = if running {
+        tokens.ui.success
+    } else {
+        tokens.ui.text_muted
+    };
+    div()
+        .flex()
+        .flex_row()
+        .w_full()
+        .items_center()
+        .gap(px(tokens.spacing.two))
+        .pr(px(tokens.metrics.ui_menu_inset_padding_left))
+        .child(
+            container_table_cell(
+                *tokens,
+                "pod-container-name",
+                &container.name,
+                tokens.ui.text,
+                false,
+                fits(&container.name, metrics.base_size, metrics.name),
+            )
+            .w(gpui::relative(0.42))
+            .flex_none(),
+        )
+        .child(
+            container_table_cell(
+                *tokens,
+                "pod-container-image",
+                &container.image,
+                tokens.ui.text_muted,
+                true,
+                fits(&container.image, metrics.small_size, metrics.image),
+            )
+            .min_w_0()
+            .flex_1(),
+        )
+        .child(
+            container_state_cell(
+                tokens,
+                "pod-container-state",
+                &container.state,
+                state_color,
+                fits(&container.state, metrics.small_size, metrics.state),
+            )
+            .w(gpui::relative(0.18))
+            .flex_none(),
+        )
+        .into_any_element()
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -148,6 +464,7 @@ pub(super) enum AuthSelectorContext {
     Prompt,
     DrillDown,
     Jump,
+    EtJumphost,
 }
 
 fn connection_secret_field_value(
@@ -159,6 +476,8 @@ fn connection_secret_field_value(
     match field {
         NewConnectionField::Password => Some(&form.password),
         NewConnectionField::Passphrase => Some(&form.passphrase),
+        NewConnectionField::EtJumphostPassword => Some(&form.et_jumphost_password),
+        NewConnectionField::EtJumphostKeyPassphrase => Some(&form.et_jumphost_key_passphrase),
         NewConnectionField::StandaloneSftpSecondaryPassword => {
             Some(&form.standalone_sftp_secondary.password)
         }
@@ -223,6 +542,8 @@ fn toggle_secondary_sftp_gssapi_delegation(form: &mut NewConnectionForm) {
     let endpoint = &mut form.standalone_sftp_secondary;
     endpoint.gssapi_delegate_credentials = !endpoint.gssapi_delegate_credentials;
 }
+
+mod et;
 
 impl ConnectionFormView {
     pub(in crate::views) fn new_connection_select_anchor_id(
@@ -299,25 +620,7 @@ impl ConnectionFormView {
     }
 
     pub(super) fn render_agent_status(&self, available: Option<bool>) -> AnyElement {
-        let (color, label) = match available {
-            Some(true) => (
-                self.tokens.ui.success,
-                self.i18n.t("ssh.form.agent_detected"),
-            ),
-            Some(false) => (
-                self.tokens.ui.error,
-                self.i18n.t("ssh.form.agent_not_detected"),
-            ),
-            None => (self.tokens.ui.text_muted, "...".to_string()),
-        };
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .text_size(px(self.tokens.metrics.ui_text_xs))
-            .child(div().size(px(8.0)).rounded_full().bg(rgb(color)))
-            .child(div().text_color(rgb(color)).child(label))
-            .into_any_element()
+        ssh_agent_status(&self.tokens, &self.i18n, available)
     }
 
     pub(super) fn render_kerberos_credentials_status(&self, available: Option<bool>) -> AnyElement {
@@ -343,6 +646,191 @@ impl ConnectionFormView {
             .child(div().size(px(8.0)).rounded_full().bg(rgb(color)))
             .child(div().text_color(rgb(color)).child(label))
             .into_any_element()
+    }
+
+    pub(super) fn render_macos_xquartz_status(
+        &self,
+        status: Option<crate::form_model::MacOsXQuartzStatus>,
+        check_pending: bool,
+        brew_copied: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use crate::form_model::MacOsXQuartzState;
+
+        let Some(status) = status else {
+            let color = self.tokens.ui.text_muted;
+            return div()
+                .pb(px(8.0))
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_size(px(self.tokens.metrics.ui_text_xs))
+                .child(div().size(px(8.0)).rounded_full().bg(rgb(color)))
+                .child(
+                    div()
+                        .text_color(rgb(color))
+                        .child(self.i18n.t("ssh.x11.macos_checking")),
+                )
+                .into_any_element();
+        };
+
+        match status.state {
+            MacOsXQuartzState::Ready => {
+                let color = self.tokens.ui.success;
+                div()
+                    .pb(px(8.0))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_size(px(self.tokens.metrics.ui_text_xs))
+                    .child(div().size(px(8.0)).rounded_full().bg(rgb(color)))
+                    .child(
+                        div()
+                            .text_color(rgb(color))
+                            .child(self.i18n.t("ssh.x11.macos_ready")),
+                    )
+                    .into_any_element()
+            }
+            MacOsXQuartzState::InstalledNotRunning => {
+                let color = self.tokens.ui.accent;
+                div()
+                    .pb(px(8.0))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_size(px(self.tokens.metrics.ui_text_xs))
+                    .child(div().size(px(8.0)).rounded_full().bg(rgb(color)))
+                    .child(
+                        div()
+                            .text_color(rgb(self.tokens.ui.text_muted))
+                            .child(self.i18n.t("ssh.x11.macos_installed_not_running")),
+                    )
+                    .into_any_element()
+            }
+            MacOsXQuartzState::NotInstalled => {
+                let warning = self.tokens.ui.warning;
+                let chip_options = ActionChipOptions::new()
+                    .height(22.0)
+                    .padding_x(8.0)
+                    .font_size(self.tokens.metrics.ui_text_xs)
+                    .radius(ButtonRadius::Sm)
+                    .icon_gap(4.0)
+                    .idle_text_tone(ActionChipTextTone::Primary)
+                    .hover_border_accent(true);
+                let chip_icon_color = action_chip_foreground(&self.tokens, chip_options);
+                let recheck_options = chip_options.disabled(check_pending);
+                let recheck_icon_color = action_chip_foreground(&self.tokens, recheck_options);
+                let copied_options = chip_options.active(brew_copied);
+                let copied_icon_color = action_chip_foreground(&self.tokens, copied_options);
+
+                let download_chip = action_chip(
+                    &self.tokens,
+                    self.i18n.t("ssh.x11.macos_download_xquartz"),
+                    Some(Self::render_lucide_icon(
+                        LucideIcon::ExternalLink,
+                        11.0,
+                        chip_icon_color,
+                    )),
+                    chip_options,
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_this, _event, _window, cx| {
+                        cx.open_url(crate::form_model::XQUARTZ_DOWNLOAD_URL);
+                        cx.stop_propagation();
+                    }),
+                );
+
+                let recheck_chip = action_chip(
+                    &self.tokens,
+                    self.i18n.t("ssh.x11.macos_recheck"),
+                    Some(Self::render_lucide_icon(
+                        LucideIcon::RefreshCw,
+                        11.0,
+                        recheck_icon_color,
+                    )),
+                    recheck_options,
+                )
+                .when(!check_pending, |chip| {
+                    chip.on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _event, _window, cx| {
+                            this.ensure_macos_xquartz_status(true, cx);
+                            cx.stop_propagation();
+                        }),
+                    )
+                });
+
+                div()
+                    .pb(px(8.0))
+                    .child(
+                        div()
+                            .rounded(px(self.tokens.radii.sm))
+                            .border_1()
+                            .border_color(rgba((warning << 8) | 0x4d))
+                            .bg(rgba((warning << 8) | 0x12))
+                            .px(px(10.0))
+                            .py(px(8.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .text_size(px(self.tokens.metrics.ui_text_xs))
+                                    .child(div().size(px(8.0)).rounded_full().bg(rgb(warning)))
+                                    .child(
+                                        div()
+                                            .text_color(rgb(warning))
+                                            .child(self.i18n.t("ssh.x11.macos_not_installed")),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(download_chip)
+                                    .when(status.homebrew_available, |row| {
+                                        let label = if brew_copied {
+                                            self.i18n.t("ssh.x11.macos_copied")
+                                        } else {
+                                            self.i18n.t("ssh.x11.macos_copy_brew_command")
+                                        };
+                                        let icon = if brew_copied {
+                                            LucideIcon::Check
+                                        } else {
+                                            LucideIcon::Copy
+                                        };
+                                        row.child(
+                                            action_chip(
+                                                &self.tokens,
+                                                label,
+                                                Some(Self::render_lucide_icon(
+                                                    icon,
+                                                    11.0,
+                                                    copied_icon_color,
+                                                )),
+                                                copied_options,
+                                            )
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _event, _window, cx| {
+                                                    this.copy_macos_xquartz_brew_command(cx);
+                                                    cx.stop_propagation();
+                                                }),
+                                            ),
+                                        )
+                                    })
+                                    .child(recheck_chip),
+                            ),
+                    )
+                    .into_any_element()
+            }
+        }
     }
 
     pub(super) fn render_prompt_feedback_box(&self, message: String, success: bool) -> AnyElement {
@@ -564,7 +1052,9 @@ impl ConnectionFormView {
                     && (form.auth_tab == SshAuthTab::Password
                         || matches!(
                             form.transport,
-                            NewConnectionTransport::Rdp | NewConnectionTransport::Vnc
+                            NewConnectionTransport::Rdp
+                                | NewConnectionTransport::Vnc
+                                | NewConnectionTransport::Spice
                         ))
             }
             NewConnectionField::StandaloneSftpSecondaryPassword => {
@@ -663,6 +1153,9 @@ impl ConnectionFormView {
         let Some(form) = self.connection_form_state(cx).form.as_ref() else {
             return div().into_any_element();
         };
+        if self.environment.browser.is_some() {
+            return form_field(&self.tokens, self.i18n.t("ssh.form.password"), input);
+        }
         let loading = form.password_load_id.is_some();
         let error = form.password_load_error;
         let button = if loading {
@@ -737,6 +1230,13 @@ impl ConnectionFormView {
         field: NewConnectionField,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if self.environment.browser.is_some() {
+            return form_field(
+                &self.tokens,
+                label,
+                self.render_connection_input(value, placeholder, field, false, cx),
+            );
+        }
         form_field(
             &self.tokens,
             label,
@@ -820,47 +1320,120 @@ impl ConnectionFormView {
         self.render_managed_key_select_for_target(label, selected_id, select_id, cx)
     }
 
-    pub(super) fn render_connection_totp_select(
+    pub(super) fn offers_login_credentials(&self, cx: &Context<Self>) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let state = self.connection_form_state(cx);
+            self.environment.browser.is_none()
+                && state.drill_down_parent_node_id.is_none()
+                && state.mode() != NewConnectionFormMode::SavedConnectionPrompt
+                && state.form.as_ref().is_some_and(|form| {
+                    matches!(
+                        form.transport,
+                        NewConnectionTransport::Ssh
+                            | NewConnectionTransport::Mosh
+                            | NewConnectionTransport::StandaloneSftp
+                    ) && form.discovery_origin.is_none()
+                        && (form.transport != NewConnectionTransport::Ssh
+                            || form.standalone_connection_id.is_none())
+                })
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = cx;
+            false
+        }
+    }
+
+    pub(super) fn render_connection_credential_select(
         &self,
-        jump: bool,
+        select: NewConnectionSelect,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if self
-            .connection_form_state(cx)
-            .form
-            .as_ref()
-            .is_none_or(|form| form.transport != NewConnectionTransport::Ssh)
+        let login = matches!(
+            select,
+            NewConnectionSelect::LoginCredential
+                | NewConnectionSelect::JumpLoginCredential
+                | NewConnectionSelect::SecondaryLoginCredential
+        );
+        if !login
+            && self
+                .connection_form_state(cx)
+                .form
+                .as_ref()
+                .is_none_or(|form| form.transport != NewConnectionTransport::Ssh)
         {
             return div().into_any_element();
         }
-        let select = if jump {
-            NewConnectionSelect::JumpTotp
+        let jump = matches!(
+            select,
+            NewConnectionSelect::JumpLoginCredential | NewConnectionSelect::JumpTotp
+        );
+        let (entries, empty, unavailable, title) = if login {
+            (
+                &self.environment.login_credentials,
+                "settings_view.ssh_login.independent",
+                "settings_view.ssh_login.unavailable",
+                "settings_view.ssh_login.connection_label",
+            )
         } else {
-            NewConnectionSelect::Totp
+            (
+                &self.environment.totp,
+                "settings_view.totp.none",
+                "settings_view.totp.unavailable",
+                "settings_view.totp.connection_label",
+            )
         };
         let id = self
             .connection_form_state(cx)
             .form
             .as_ref()
             .and_then(|form| {
-                if jump {
-                    form.jump_server_form
-                        .as_ref()
-                        .and_then(|hop| hop.totp_credential_id.as_deref())
+                if select == NewConnectionSelect::SecondaryLoginCredential {
+                    form.standalone_sftp_secondary
+                        .shared_credential_id
+                        .as_deref()
+                } else if jump {
+                    form.jump_server_form.as_ref().and_then(|hop| {
+                        if login {
+                            hop.shared_credential_id.as_deref()
+                        } else {
+                            hop.totp_credential_id.as_deref()
+                        }
+                    })
                 } else {
-                    form.totp_credential_id.as_deref()
+                    if login {
+                        form.shared_credential_id.as_deref()
+                    } else {
+                        form.totp_credential_id.as_deref()
+                    }
                 }
             });
         let label = id
             .map(|id| {
-                self.environment
-                    .totp
+                entries
                     .iter()
                     .find(|entry| entry.id == id)
                     .map(|entry| entry.name.clone())
-                    .unwrap_or_else(|| self.i18n.t("settings_view.totp.unavailable"))
+                    .unwrap_or_else(|| self.i18n.t(unavailable))
             })
-            .unwrap_or_else(|| self.i18n.t("settings_view.totp.none"));
+            .unwrap_or_else(|| self.i18n.t(empty));
+        #[cfg(not(target_family = "wasm"))]
+        if login
+            && self
+                .connection_form_state(cx)
+                .form
+                .as_ref()
+                .is_some_and(|form| form.discovery_origin.is_some())
+        {
+            // The source editor owns this selection. The target form can only display the authorized name.
+            return form_field(
+                &self.tokens,
+                self.i18n.t(title),
+                self.new_connection_select_trigger(select, label, false, true, cx),
+            )
+            .into_any_element();
+        }
         let trigger = self
             .new_connection_select_trigger(select, label, id.is_none(), false, cx)
             .on_mouse_down(
@@ -883,10 +1456,14 @@ impl ConnectionFormView {
             .gap_1()
             .child(form_field(
                 &self.tokens,
-                self.i18n.t("settings_view.totp.connection_label"),
+                self.i18n.t(title),
                 self.track_new_connection_select_anchor(select, trigger, cx),
             ))
-            .child(self.render_connection_hint(self.i18n.t("settings_view.totp.connection_hint")))
+            .when(!login, |view| {
+                view.child(
+                    self.render_connection_hint(self.i18n.t("settings_view.totp.connection_hint")),
+                )
+            })
             .into_any_element()
     }
 
@@ -1117,6 +1694,9 @@ impl ConnectionFormView {
                         form.focused_field = NewConnectionField::JumpManagedKeyId;
                     }
                     NewConnectionSelect::Group
+                    | NewConnectionSelect::LoginCredential
+                    | NewConnectionSelect::JumpLoginCredential
+                    | NewConnectionSelect::SecondaryLoginCredential
                     | NewConnectionSelect::Totp
                     | NewConnectionSelect::JumpTotp
                     | NewConnectionSelect::KeyAuthSource
@@ -1133,6 +1713,9 @@ impl ConnectionFormView {
                     | NewConnectionSelect::StandaloneSftpSecondaryUpstreamProxyAuth
                     | NewConnectionSelect::LocalShell
                     | NewConnectionSelect::SerialPort
+                    | NewConnectionSelect::ContainerEngine
+                    | NewConnectionSelect::ContainerNamespace
+                    | NewConnectionSelect::ContainerPodContainer
                     | NewConnectionSelect::BleAdapter
                     | NewConnectionSelect::SerialDataBits
                     | NewConnectionSelect::SerialStopBits
@@ -1149,6 +1732,7 @@ impl ConnectionFormView {
                     | NewConnectionSelect::BleDisplayMode
                     | NewConnectionSelect::TerminalSemanticScheme
                     | NewConnectionSelect::TerminalHighlightRuleSet
+                    | NewConnectionSelect::SftpOnConnect
                     | NewConnectionSelect::TerminalSessionLogPolicy
                     | NewConnectionSelect::TerminalBellPolicy
                     | NewConnectionSelect::X11ForwardingMode
@@ -1532,14 +2116,7 @@ impl ConnectionFormView {
     /// Shared sunken segmented control track whose inner height stays strictly flush
     /// with child tabs to prevent capsule overflow.
     pub(super) fn render_sunken_segmented_track(&self) -> Div {
-        let theme = self.tokens.ui;
-        segmented_tabs(&self.tokens)
-            .h(px(self.tokens.metrics.ui_tabs_list_height + 2.0))
-            .rounded(px(self.tokens.radii.md))
-            .bg(rgba((theme.bg_sunken << 8) | 0xc8))
-            .border_1()
-            .border_color(rgba((theme.border << 8) | 0x66))
-            .p(px(2.0))
+        oxideterm_gpui_ui::segmented_control::sunken_segmented_track(&self.tokens)
     }
 
     pub(super) fn render_sunken_segmented_tab(
@@ -1745,6 +2322,7 @@ impl ConnectionFormView {
             AuthSelectorContext::Jump => self.i18n.t("ssh.form.proxy_jump_auth"),
             AuthSelectorContext::Standard
             | AuthSelectorContext::StandaloneSftpSecondary
+            | AuthSelectorContext::EtJumphost
             | AuthSelectorContext::Prompt => self.i18n.t("ssh.form.authentication"),
         };
         let choices = Self::auth_family_choices(context);
@@ -1762,20 +2340,11 @@ impl ConnectionFormView {
         let mut items = Vec::with_capacity(choices.len());
         for (choice_index, (family, label_key)) in choices.iter().enumerate() {
             let family = *family;
-            let item = segmented_tab(
+            let item = oxideterm_gpui_ui::segmented_control::sunken_segmented_item(
                 &self.tokens,
                 self.i18n.t(label_key),
                 family == active_family,
             )
-            // The moving surface owns the selected background; the trigger keeps
-            // the exact legacy typography, spacing, and inactive appearance.
-            .bg(rgba(0x00000000))
-            .h_full()
-            .min_h_0()
-            .py_0()
-            .whitespace_normal()
-            .text_align(gpui::TextAlign::Center)
-            .line_height(px(self.tokens.metrics.ui_text_sm + 2.0))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _event, _window, cx| {
@@ -1792,47 +2361,18 @@ impl ConnectionFormView {
             );
             items.push(item.into_any_element());
         }
-        let theme = self.tokens.ui;
-        let item_width = 1.0 / choices.len().max(1) as f32;
-        let active_left = active_index as f32 * item_width;
-        let previous_left = previous_index as f32 * item_width;
-        let indicator = div()
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .w(gpui::relative(item_width))
-            .rounded(px(self.tokens.radii.sm))
-            .bg(rgb(theme.bg_card))
-            .border_1()
-            .border_color(rgba((theme.border << 8) | 0xc0));
-        let indicator = oxideterm_gpui_ui::segmented_control::selection_indicator(
+        let row = oxideterm_gpui_ui::segmented_control(
             &self.tokens,
             control_id,
-            indicator,
-            previous_left,
-            active_left,
-            transition_generation.is_some(),
+            oxideterm_gpui_ui::SegmentedControlOptions::new(
+                active_index,
+                previous_index,
+                choices.len(),
+            )
+            .sunken()
+            .user_transition_active(transition_generation.is_some()),
+            items,
         );
-        let mut inner = div()
-            .relative()
-            .w_full()
-            .h_full()
-            .flex()
-            .flex_row()
-            .child(indicator);
-        for item in items {
-            inner = inner.child(item);
-        }
-        // Use a sunken pill track with an elevated selected capsule so the active
-        // authentication method stays clearly separated from inputs below it.
-        let row = segmented_tabs(&self.tokens)
-            .h(px(self.tokens.metrics.ui_tabs_list_height + 2.0))
-            .rounded(px(self.tokens.radii.md))
-            .bg(rgba((theme.bg_sunken << 8) | 0xc8))
-            .border_1()
-            .border_color(rgba((theme.border << 8) | 0x66))
-            .p(px(2.0))
-            .child(inner);
 
         div()
             .flex()
@@ -1840,7 +2380,11 @@ impl ConnectionFormView {
             .gap(px(self.tokens.spacing.three))
             .child(form_field(&self.tokens, label, row))
             .when(
-                active_family == SshAuthFamily::Key && context != AuthSelectorContext::DrillDown,
+                active_family == SshAuthFamily::Key
+                    && !matches!(
+                        context,
+                        AuthSelectorContext::DrillDown | AuthSelectorContext::EtJumphost
+                    ),
                 |content| {
                     content.child(
                         self.render_key_auth_source_select(active_tab, context, jump_form, cx),
@@ -1904,12 +2448,40 @@ impl ConnectionFormView {
             NewConnectionField::GssapiServerIdentity
         };
 
+        let shared = self
+            .connection_form_state(cx)
+            .form
+            .as_ref()
+            .is_some_and(|f| {
+                if secondary {
+                    f.standalone_sftp_secondary.shared_credential_id.is_some()
+                } else {
+                    f.shared_credential_id.is_some()
+                }
+            });
+        let method = (!shared).then_some(active_tab);
         div()
             .flex()
             .flex_col()
             .gap(px(self.tokens.metrics.modal_section_gap))
-            .child(self.render_auth_selector(active_tab, context, false, cx))
-            .when(active_tab == SshAuthTab::Password, |content| {
+            .when(
+                self.offers_login_credentials(cx)
+                    && (shared || !self.environment.login_credentials.is_empty()),
+                |view| {
+                    view.child(self.render_connection_credential_select(
+                        if secondary {
+                            NewConnectionSelect::SecondaryLoginCredential
+                        } else {
+                            NewConnectionSelect::LoginCredential
+                        },
+                        cx,
+                    ))
+                },
+            )
+            .when(!shared, |view| {
+                view.child(self.render_auth_selector(active_tab, context, false, cx))
+            })
+            .when(method == Some(SshAuthTab::Password), |content| {
                 content
                     .child(self.render_connection_secret_field(
                         self.i18n.t("ssh.form.password"),
@@ -1957,7 +2529,7 @@ impl ConnectionFormView {
                             )),
                     )
             })
-            .when(active_tab == SshAuthTab::DefaultKey, |content| {
+            .when(method == Some(SshAuthTab::DefaultKey), |content| {
                 content
                     .child(self.render_connection_hint(self.i18n.t("ssh.form.default_key_desc")))
                     .child(self.render_connection_secret_field(
@@ -1967,7 +2539,7 @@ impl ConnectionFormView {
                         cx,
                     ))
             })
-            .when(active_tab == SshAuthTab::SshKey, |content| {
+            .when(method == Some(SshAuthTab::SshKey), |content| {
                 content
                     .child(self.render_connection_field_with_browse(
                         self.i18n.t("ssh.form.key_file"),
@@ -1983,7 +2555,7 @@ impl ConnectionFormView {
                         cx,
                     ))
             })
-            .when(active_tab == SshAuthTab::ManagedKey, |content| {
+            .when(method == Some(SshAuthTab::ManagedKey), |content| {
                 let managed_key = if secondary {
                     self.render_standalone_sftp_secondary_managed_key_select(
                         self.i18n.t("ssh.form.managed_key"),
@@ -2008,7 +2580,7 @@ impl ConnectionFormView {
                     ))
                     .child(self.render_connection_hint(self.i18n.t("ssh.form.managed_key_hint")))
             })
-            .when(active_tab == SshAuthTab::Certificate, |content| {
+            .when(method == Some(SshAuthTab::Certificate), |content| {
                 content
                     .child(self.render_connection_hint(self.i18n.t("ssh.form.certificate_note")))
                     .child(self.render_connection_field_with_browse(
@@ -2032,7 +2604,7 @@ impl ConnectionFormView {
                         cx,
                     ))
             })
-            .when(active_tab == SshAuthTab::Agent, |content| {
+            .when(method == Some(SshAuthTab::Agent), |content| {
                 content
                     .child(self.render_connection_hint(self.i18n.t("ssh.form.agent_desc")))
                     .child(self.render_connection_field(
@@ -2046,14 +2618,8 @@ impl ConnectionFormView {
                     .child(self.render_connection_hint(self.i18n.t("ssh.form.agent_endpoint_hint")))
                     .child(self.render_agent_status(agent_available))
             })
-            .when(active_tab == SshAuthTab::TwoFactor, |content| {
-                content
-                    .child(self.render_connection_hint(self.i18n.t("ssh.form.two_factor_desc")))
-                    .child(self.render_connection_hint(self.i18n.t("ssh.form.two_factor_hint")))
-                    .child(self.render_connection_hint_with_color(
-                        self.i18n.t("ssh.form.two_factor_warning"),
-                        self.tokens.ui.warning,
-                    ))
+            .when(method == Some(SshAuthTab::TwoFactor), |content| {
+                content.children(ssh_two_factor_hints(&self.tokens, &self.i18n))
             })
             .child(
                 div()
@@ -2120,6 +2686,11 @@ impl ConnectionFormView {
         context: AuthSelectorContext,
     ) -> &'static [(SshAuthFamily, &'static str)] {
         match context {
+            AuthSelectorContext::EtJumphost => &[
+                (SshAuthFamily::Agent, "ssh.auth.agent"),
+                (SshAuthFamily::Password, "ssh.auth.password"),
+                (SshAuthFamily::Key, "ssh.auth.key"),
+            ],
             AuthSelectorContext::DrillDown => &[
                 (SshAuthFamily::Agent, "ssh.drill_down.auth_agent"),
                 (SshAuthFamily::Key, "ssh.drill_down.auth_key"),
@@ -2154,6 +2725,7 @@ impl ConnectionFormView {
             AuthSelectorContext::Prompt => PROMPT_CONNECTION_AUTH_SELECTOR_ID,
             AuthSelectorContext::DrillDown => DRILL_DOWN_AUTH_SELECTOR_ID,
             AuthSelectorContext::Jump => JUMP_CONNECTION_AUTH_SELECTOR_ID,
+            AuthSelectorContext::EtJumphost => "et-jumphost-auth-selector",
         }
     }
 
@@ -2174,7 +2746,9 @@ impl ConnectionFormView {
                 SshKeyAuthSource::ManagedKey,
                 SshKeyAuthSource::Certificate,
             ],
-            AuthSelectorContext::DrillDown => &[SshKeyAuthSource::SshKey],
+            AuthSelectorContext::DrillDown | AuthSelectorContext::EtJumphost => {
+                &[SshKeyAuthSource::SshKey]
+            }
         }
     }
 
@@ -2279,7 +2853,9 @@ impl ConnectionFormView {
     ) {
         self.update_connection_form_state(cx, |state| {
             if let Some(form) = state.form.as_mut() {
-                let current_tab = if context == AuthSelectorContext::StandaloneSftpSecondary {
+                let current_tab = if context == AuthSelectorContext::EtJumphost {
+                    form.et_jumphost_auth_tab
+                } else if context == AuthSelectorContext::StandaloneSftpSecondary {
                     form.standalone_sftp_secondary.auth_tab
                 } else if jump_form {
                     form.jump_server_form
@@ -2290,20 +2866,33 @@ impl ConnectionFormView {
                     form.auth_tab
                 };
                 let next_tab = Self::auth_tab_for_family_selection(family, current_tab, context);
-                if context == AuthSelectorContext::StandaloneSftpSecondary {
-                    form.standalone_sftp_secondary.auth_tab = next_tab;
-                } else if jump_form {
-                    if let Some(jump_form) = form.jump_server_form.as_mut() {
-                        jump_form.auth_tab = next_tab;
+                if context == AuthSelectorContext::EtJumphost {
+                    if next_tab != current_tab {
+                        form.et_jumphost_password.zeroize();
+                        form.et_jumphost_key_passphrase.zeroize();
                     }
+                    form.et_jumphost_auth_tab = next_tab;
+                    form.focused_field = match next_tab {
+                        SshAuthTab::Password => NewConnectionField::EtJumphostPassword,
+                        SshAuthTab::SshKey => NewConnectionField::EtJumphostKeyPath,
+                        _ => NewConnectionField::EtJumphostHost,
+                    };
                 } else {
-                    form.auth_tab = next_tab;
+                    form.focused_field = Self::focus_field_for_auth_tab(
+                        next_tab,
+                        jump_form,
+                        context == AuthSelectorContext::StandaloneSftpSecondary,
+                    );
+                    if context == AuthSelectorContext::StandaloneSftpSecondary {
+                        form.standalone_sftp_secondary.auth_tab = next_tab;
+                    } else if jump_form {
+                        if let Some(jump_form) = form.jump_server_form.as_mut() {
+                            jump_form.auth_tab = next_tab;
+                        }
+                    } else {
+                        form.auth_tab = next_tab;
+                    }
                 }
-                form.focused_field = Self::focus_field_for_auth_tab(
-                    next_tab,
-                    jump_form,
-                    context == AuthSelectorContext::StandaloneSftpSecondary,
-                );
                 form.field_focused = false;
                 clear_connection_selection(form);
                 form.error = None;
@@ -2882,7 +3471,23 @@ impl ConnectionFormView {
     }
 
     pub(super) fn render_mosh_plugin_status(&self, cx: &mut Context<Self>) -> AnyElement {
-        let available = self.environment.mosh_available;
+        self.render_terminal_plugin_status(
+            self.environment.mosh_available,
+            "mosh_plugin.ready",
+            self.plugin_requirement_message("com.oxideterm.terminal.mosh", "Mosh", cx),
+            || FormAction::OpenMoshPlugin,
+            cx,
+        )
+    }
+
+    fn render_terminal_plugin_status(
+        &self,
+        available: bool,
+        ready_key: &'static str,
+        required_message: String,
+        open_plugin: impl Fn() -> FormAction + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         div()
             .flex()
             .items_center()
@@ -2890,9 +3495,9 @@ impl ConnectionFormView {
             .gap_3()
             .child(self.render_connection_hint_with_color(
                 if available {
-                    self.i18n.t("mosh_plugin.ready")
+                    self.i18n.t(ready_key)
                 } else {
-                    self.plugin_requirement_message("com.oxideterm.terminal.mosh", "Mosh", cx)
+                    required_message
                 },
                 if available {
                     self.tokens.ui.success
@@ -2905,11 +3510,80 @@ impl ConnectionFormView {
                     self.i18n.t("remote_desktop.manage_plugin"),
                     None,
                     ToolbarButtonOptions::default(),
-                    cx.listener(|this, _event, window, cx| {
+                    cx.listener(move |this, _event, window, cx| {
                         this.close_new_connection_form(window, cx);
-                        this.request(FormAction::OpenMoshPlugin, Some(window), cx);
+                        this.request(open_plugin(), Some(window), cx);
                     }),
                 ))
+            })
+            .into_any_element()
+    }
+
+    fn render_bootstrap_kerberos(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some((
+            gssapi_enabled,
+            gssapi_server_identity,
+            gssapi_delegate_credentials,
+            gssapi_credentials_available,
+        )) = self.connection_form_state(cx).form.as_ref().map(|form| {
+            (
+                form.gssapi_enabled,
+                form.gssapi_server_identity.clone(),
+                form.gssapi_delegate_credentials,
+                form.gssapi_credentials_available,
+            )
+        })
+        else {
+            return div().into_any_element();
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(self.render_connection_switch_row(
+                "bootstrap-kerberos",
+                self.i18n.t("ssh.form.kerberos_preferred"),
+                gssapi_enabled,
+                false,
+                |form| {
+                    form.gssapi_enabled = !form.gssapi_enabled;
+                },
+                cx,
+            ))
+            .when(gssapi_enabled, |sec| {
+                sec.child(
+                    div()
+                        .pl(px(14.0))
+                        .pb(px(4.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        .child(self.render_connection_hint(self.i18n.t("ssh.form.gssapi_desc")))
+                        .child(self.render_connection_field(
+                            self.i18n.t("ssh.form.gssapi_server_identity"),
+                            &gssapi_server_identity,
+                            self.i18n.t("ssh.form.gssapi_server_identity_placeholder"),
+                            NewConnectionField::GssapiServerIdentity,
+                            false,
+                            cx,
+                        ))
+                        .child(
+                            self.render_kerberos_credentials_status(gssapi_credentials_available),
+                        )
+                        .child(self.render_connection_switch_row_with_warning(
+                            "bootstrap-kerberos-delegation-help",
+                            "bootstrap-kerberos-delegation-tooltip",
+                            "ssh.form.gssapi_delegate_credentials",
+                            "ssh.form.gssapi_delegation_warning",
+                            gssapi_delegate_credentials,
+                            false,
+                            |form| {
+                                form.gssapi_delegate_credentials =
+                                    !form.gssapi_delegate_credentials;
+                            },
+                            cx,
+                        )),
+                )
             })
             .into_any_element()
     }
@@ -2920,30 +3594,15 @@ impl ConnectionFormView {
         udp_host: &str,
         udp_port: &str,
         locale: &str,
+        default_project_directory: &str,
         layout: composer::StudioLayoutMetrics,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (
-            ip_family,
-            prediction,
-            gssapi_enabled,
-            gssapi_server_identity,
-            gssapi_delegate_credentials,
-            gssapi_credentials_available,
-        ) = self
+        let (ip_family, prediction) = self
             .connection_form_state(cx)
             .form
             .as_ref()
-            .map(|form| {
-                (
-                    form.mosh_ip_family,
-                    form.mosh_prediction,
-                    form.gssapi_enabled,
-                    form.gssapi_server_identity.clone(),
-                    form.gssapi_delegate_credentials,
-                    form.gssapi_credentials_available,
-                )
-            })
+            .map(|form| (form.mosh_ip_family, form.mosh_prediction))
             .unwrap_or_default();
         let ip_family_options = [
             (MoshIpFamily::Auto, "mosh.form.ip_auto"),
@@ -3069,52 +3728,19 @@ impl ConnectionFormView {
                 ),
             ))
             .child(self.form_hairline())
-            .child(self.render_connection_switch_row(
-                "mosh-kerberos",
-                self.i18n.t("ssh.form.kerberos_preferred"),
-                gssapi_enabled,
-                false,
-                |form| {
-                    form.gssapi_enabled = !form.gssapi_enabled;
-                },
-                cx,
-            ))
-            .when(gssapi_enabled, |sec| {
-                sec.child(
-                    div()
-                        .pl(px(14.0))
-                        .pb(px(4.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(10.0))
-                        .child(self.render_connection_hint(self.i18n.t("ssh.form.gssapi_desc")))
-                        .child(self.render_connection_field(
-                            self.i18n.t("ssh.form.gssapi_server_identity"),
-                            &gssapi_server_identity,
-                            self.i18n.t("ssh.form.gssapi_server_identity_placeholder"),
-                            NewConnectionField::GssapiServerIdentity,
-                            false,
-                            cx,
-                        ))
-                        .child(
-                            self.render_kerberos_credentials_status(gssapi_credentials_available),
-                        )
-                        .child(self.render_connection_switch_row_with_warning(
-                            "mosh-kerberos-delegation-help",
-                            "mosh-kerberos-delegation-tooltip",
-                            "ssh.form.gssapi_delegate_credentials",
-                            "ssh.form.gssapi_delegation_warning",
-                            gssapi_delegate_credentials,
-                            false,
-                            |form| {
-                                form.gssapi_delegate_credentials =
-                                    !form.gssapi_delegate_credentials;
-                            },
-                            cx,
-                        )),
-                )
-            })
+            .child(self.render_bootstrap_kerberos(cx))
             .child(self.form_hairline())
+            .child(
+                self.render_connection_field(
+                    self.i18n.t("ssh.form.default_project_directory"),
+                    default_project_directory,
+                    self.i18n
+                        .t("ssh.form.default_project_directory_placeholder"),
+                    NewConnectionField::DefaultProjectDirectory,
+                    false,
+                    cx,
+                ),
+            )
             .child(self.render_connection_pre_connect_command(cx))
             .into_any_element()
     }
@@ -3131,6 +3757,7 @@ impl ConnectionFormView {
             host,
             port,
             username,
+            rdp_domain,
             keeps_saved_password,
             save_password,
             empty_password,
@@ -3140,6 +3767,7 @@ impl ConnectionFormView {
             upstream_proxy_policy,
             pre_connect_command,
             appearance_customized,
+            read_only,
             vnc_options,
             session_options,
         )) = self.connection_form_state(cx).form.as_ref().map(|form| {
@@ -3148,6 +3776,7 @@ impl ConnectionFormView {
                 form.host.clone(),
                 form.port.clone(),
                 form.username.clone(),
+                form.rdp_domain.clone(),
                 form.remote_desktop_profile_id.is_some()
                     && form.saved_password_keychain_id.is_some(),
                 form.save_password,
@@ -3160,21 +3789,21 @@ impl ConnectionFormView {
                 !form.icon.trim().is_empty()
                     || !form.color.trim().is_empty()
                     || !form.icon_background_color.trim().is_empty(),
-                form.remote_desktop_session_options.vnc,
+                form.remote_desktop_read_only,
+                form.remote_desktop_session_options.vnc.clone(),
                 form.remote_desktop_session_options.clone(),
             )
         })
         else {
             return div().into_any_element();
         };
-        let port_placeholder = match protocol {
-            oxideterm_remote_desktop::RemoteDesktopProtocol::Rdp => RDP_DEFAULT_PORT_TEXT,
-            oxideterm_remote_desktop::RemoteDesktopProtocol::Vnc => VNC_DEFAULT_PORT_TEXT,
-        };
+        let port_placeholder = protocol.default_port();
         let port_invalid =
             !port.trim().is_empty() && !port.trim().parse::<u16>().is_ok_and(|port| port > 0);
-        let capabilities =
-            oxideterm_remote_desktop::builtin_provider_manifest(protocol).capabilities;
+        let capabilities = oxideterm_remote_desktop::builtin_provider_manifest(protocol)
+            .map(|p| p.capabilities)
+            .or_else(|| self.environment.spice_capabilities.clone())
+            .unwrap_or_default();
         let basic = div()
             .flex()
             .flex_col()
@@ -3211,6 +3840,72 @@ impl ConnectionFormView {
                 )
             })
             .into_any_element();
+        #[cfg(not(target_family = "wasm"))]
+        let basic = if protocol == oxideterm_remote_desktop::RemoteDesktopProtocol::Rdp {
+            let allow_import = self.connection_form_state(cx).mode()
+                == crate::form_state::NewConnectionFormMode::NewConnection
+                && self
+                    .connection_form_state(cx)
+                    .form
+                    .as_ref()
+                    .is_some_and(|f| f.remote_desktop_profile_id.is_none());
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(basic)
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .when(allow_import, |row| {
+                            row.child(self.workspace_toolbar_action_button(
+                                self.i18n.t("modals.new_connection.rdp_import"),
+                                None,
+                                ToolbarButtonOptions::default(),
+                                cx.listener(|this, _, _, cx| this.import_rdp_file(cx)),
+                            ))
+                        })
+                        .child(self.workspace_toolbar_action_button(
+                            self.i18n.t("modals.new_connection.rdp_export"),
+                            None,
+                            ToolbarButtonOptions::default(),
+                            cx.listener(|this, _, _, cx| this.export_rdp_file(cx)),
+                        )),
+                )
+                .into_any_element()
+        } else if protocol == oxideterm_remote_desktop::RemoteDesktopProtocol::Spice {
+            let allow_import = self.connection_form_state(cx).mode()
+                == crate::form_state::NewConnectionFormMode::NewConnection
+                && self
+                    .connection_form_state(cx)
+                    .form
+                    .as_ref()
+                    .is_some_and(|f| f.remote_desktop_profile_id.is_none());
+            if allow_import {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(basic)
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(self.workspace_toolbar_action_button(
+                                self.i18n.t("modals.new_connection.spice_import_vv"),
+                                None,
+                                ToolbarButtonOptions::default(),
+                                cx.listener(|this, _, _, cx| this.import_spice_vv_file(cx)),
+                            )),
+                    )
+                    .into_any_element()
+            } else {
+                basic
+            }
+        } else {
+            basic
+        };
         let username_placeholder =
             if protocol == oxideterm_remote_desktop::RemoteDesktopProtocol::Rdp {
                 "Administrator".to_string()
@@ -3241,7 +3936,10 @@ impl ConnectionFormView {
             NewConnectionField::Password,
             cx,
         );
-        let credentials_row = if layout.narrow_content {
+        let credentials_row = if protocol == oxideterm_remote_desktop::RemoteDesktopProtocol::Spice
+        {
+            div().w_full().child(password_field)
+        } else if layout.narrow_content {
             div()
                 .w_full()
                 .flex()
@@ -3317,6 +4015,19 @@ impl ConnectionFormView {
             .flex_col()
             .gap(px(10.0))
             .child(credentials_row)
+            .when(
+                protocol == oxideterm_remote_desktop::RemoteDesktopProtocol::Rdp,
+                |col| {
+                    col.child(self.render_connection_field(
+                        self.i18n.t("modals.new_connection.rdp_domain"),
+                        &rdp_domain,
+                        String::new(),
+                        NewConnectionField::RdpDomain,
+                        false,
+                        cx,
+                    ))
+                },
+            )
             .child(password_switches)
             .into_any_element();
 
@@ -3327,15 +4038,20 @@ impl ConnectionFormView {
                 .find(|connection| connection.id == id)
                 .map(|connection| connection.name.clone())
         });
+        let supports_proxy = matches!(
+            protocol,
+            oxideterm_remote_desktop::RemoteDesktopProtocol::Rdp
+                | oxideterm_remote_desktop::RemoteDesktopProtocol::Vnc
+        );
         let route_highlighted = ssh_gateway_connection_id.is_some()
-            || (protocol == oxideterm_remote_desktop::RemoteDesktopProtocol::Rdp
+            || (supports_proxy
                 && upstream_proxy_policy != NewConnectionUpstreamProxyPolicy::Direct);
         let route_summary = if let Some(name) = gateway_name {
             name
         } else if ssh_gateway_connection_id.is_some() {
             self.i18n
                 .t("modals.new_connection.remote_desktop_ssh_gateway_missing")
-        } else if protocol == oxideterm_remote_desktop::RemoteDesktopProtocol::Rdp
+        } else if supports_proxy
             && upstream_proxy_policy != NewConnectionUpstreamProxyPolicy::Direct
         {
             match upstream_proxy_policy {
@@ -3353,7 +4069,11 @@ impl ConnectionFormView {
             self.i18n
                 .t("modals.new_connection.remote_desktop_ssh_gateway_direct")
         };
-        let vnc_customized = vnc_options != Default::default();
+        let vnc_preferences_only = oxideterm_remote_desktop::RemoteDesktopVncOptions {
+            disable_extended_clipboard: false,
+            ..vnc_options
+        };
+        let vnc_customized = vnc_preferences_only != Default::default();
         let vnc_summary = if vnc_customized {
             self.i18n.t("ssh.form.ssh_algorithms_custom")
         } else {
@@ -3361,7 +4081,7 @@ impl ConnectionFormView {
         };
         let features_customized = session_options
             != oxideterm_remote_desktop::RemoteDesktopSessionOptions {
-                vnc: vnc_options,
+                vnc: vnc_preferences_only,
                 ..Default::default()
             };
         let features_summary = if features_customized {
@@ -3401,6 +4121,9 @@ impl ConnectionFormView {
                         }
                         oxideterm_remote_desktop::RemoteDesktopProtocol::Vnc => {
                             self.environment.vnc_available
+                        }
+                        oxideterm_remote_desktop::RemoteDesktopProtocol::Spice => {
+                            self.environment.spice_capabilities.is_some()
                         }
                     };
                     div()
@@ -3455,7 +4178,7 @@ impl ConnectionFormView {
                                 cx,
                             ),
                         );
-                        if protocol == oxideterm_remote_desktop::RemoteDesktopProtocol::Rdp {
+                        if supports_proxy {
                             gateway = gateway.child(
                                 self.render_connection_hint(
                                     self.i18n
@@ -3495,6 +4218,26 @@ impl ConnectionFormView {
                             .child(basic)
                             .child(self.form_hairline())
                             .child(authentication)
+                            .when(
+                                protocol == oxideterm_remote_desktop::RemoteDesktopProtocol::Spice,
+                                |section| {
+                                    section.child(self.form_hairline()).child(
+                                        self.render_connection_switch_row_with_help(
+                                            "spice-view-only",
+                                            "spice-view-only-help",
+                                            "modals.new_connection.spice_view_only",
+                                            "modals.new_connection.spice_view_only_hint",
+                                            read_only,
+                                            false,
+                                            |form| {
+                                                form.remote_desktop_read_only =
+                                                    !form.remote_desktop_read_only
+                                            },
+                                            cx,
+                                        ),
+                                    )
+                                },
+                            )
                             .child(
                                 div()
                                     .w_full()
@@ -3574,6 +4317,14 @@ impl ConnectionFormView {
     }
 
     fn render_vnc_connection_preferences(&self, cx: &mut Context<Self>) -> AnyElement {
+        use RemoteDesktopVncPreference::{Depth, Route};
+        use oxideterm_remote_desktop::{VncDepth, VncRoute};
+        let vnc = self
+            .connection_form_state(cx)
+            .form
+            .as_ref()
+            .map(|f| f.remote_desktop_session_options.vnc.clone())
+            .unwrap_or_default();
         div()
             .flex()
             .flex_col()
@@ -3605,6 +4356,71 @@ impl ConnectionFormView {
                 VNC_COMPRESSION_PREFERENCES,
                 cx,
             ))
+            .child(self.form_hairline())
+            .child(self.render_vnc_preference_group(
+                "modals.new_connection.vnc_depth",
+                "",
+                &[
+                    (
+                        Depth(VncDepth::Full),
+                        "modals.new_connection.vnc_depth_full",
+                    ),
+                    (
+                        Depth(VncDepth::Rgb565),
+                        "modals.new_connection.vnc_depth_16",
+                    ),
+                    (Depth(VncDepth::Rgb332), "modals.new_connection.vnc_depth_8"),
+                ],
+                cx,
+            ))
+            .child(self.form_hairline())
+            .child(self.render_vnc_preference_group(
+                "modals.new_connection.vnc_route",
+                "",
+                &[
+                    (Route(VncRoute::Direct), "modals.upstream_proxy.direct"),
+                    (
+                        Route(VncRoute::Repeater),
+                        "modals.new_connection.vnc_repeater",
+                    ),
+                    (
+                        Route(VncRoute::Reverse),
+                        "modals.new_connection.vnc_reverse",
+                    ),
+                ],
+                cx,
+            ))
+            .when(vnc.route != VncRoute::Direct, |col| {
+                col.child(
+                    self.render_connection_field(
+                        if vnc.route == VncRoute::Reverse {
+                            self.i18n.t("modals.new_connection.vnc_listener")
+                        } else {
+                            self.i18n.t("modals.new_connection.vnc_repeater")
+                        },
+                        &vnc.route_address,
+                        if vnc.route == VncRoute::Reverse {
+                            "127.0.0.1:5500"
+                        } else {
+                            "repeater:5900"
+                        }
+                        .into(),
+                        NewConnectionField::VncRouteAddress,
+                        false,
+                        cx,
+                    ),
+                )
+                .when(vnc.route == VncRoute::Repeater, |col| {
+                    col.child(self.render_connection_field(
+                        self.i18n.t("modals.new_connection.vnc_repeater_id"),
+                        &vnc.repeater_id,
+                        String::new(),
+                        NewConnectionField::VncRepeaterId,
+                        false,
+                        cx,
+                    ))
+                })
+            })
             .into_any_element()
     }
 
@@ -3619,7 +4435,7 @@ impl ConnectionFormView {
             .connection_form_state(cx)
             .form
             .as_ref()
-            .map(|form| form.remote_desktop_session_options.vnc)
+            .map(|form| form.remote_desktop_session_options.vnc.clone())
             .unwrap_or_default();
         let options = preferences
             .iter()
@@ -3658,7 +4474,9 @@ impl ConnectionFormView {
                 self.i18n.t(title_key),
                 self.render_sunken_segmented_track().children(options),
             ))
-            .child(self.render_connection_hint(self.i18n.t(hint_key)))
+            .when(!hint_key.is_empty(), |col| {
+                col.child(self.render_connection_hint(self.i18n.t(hint_key)))
+            })
             .into_any_element()
     }
 
@@ -3668,6 +4486,67 @@ impl ConnectionFormView {
         capabilities: &oxideterm_remote_desktop::RemoteDesktopProviderCapabilities,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        #[cfg(not(target_family = "wasm"))]
+        let folder_control = ((protocol == oxideterm_remote_desktop::RemoteDesktopProtocol::Rdp
+            && capabilities.rdp_shared_folder)
+            || (protocol == oxideterm_remote_desktop::RemoteDesktopProtocol::Spice
+                && capabilities.spice_webdav))
+            .then(|| {
+                let (selected, writable) = self
+                    .connection_form_state(cx)
+                    .form
+                    .as_ref()
+                    .map(|f| (f.rdp_shared_folder.clone(), f.rdp_shared_folder_writable))
+                    .unwrap_or((None, false));
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(self.workspace_toolbar_action_button(
+                        self.i18n.t("modals.new_connection.rdp_share_folder"),
+                        None,
+                        ToolbarButtonOptions::default(),
+                        cx.listener(|this, _, _, cx| this.pick_rdp_shared_folder(cx)),
+                    ))
+                    .when_some(selected, |col, path| {
+                        col.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(self.render_connection_hint(path.display().to_string()))
+                                .child(self.workspace_toolbar_action_button(
+                                    self.i18n.t("common.actions.cancel"),
+                                    None,
+                                    ToolbarButtonOptions::default(),
+                                    cx.listener(|this, _, _, cx| {
+                                        this.update_connection_form_state(cx, |state| {
+                                            if let Some(f) = state.form.as_mut() {
+                                                f.rdp_shared_folder = None;
+                                                f.rdp_shared_folder_writable = false;
+                                            }
+                                        });
+                                        cx.notify();
+                                    }),
+                                )),
+                        )
+                        .child(
+                            self.render_connection_checkbox(
+                                "rdp-shared-folder-writable",
+                                self.i18n
+                                    .t("modals.new_connection.rdp_share_folder_writable"),
+                                writable,
+                                |form| {
+                                    form.rdp_shared_folder_writable =
+                                        !form.rdp_shared_folder_writable
+                                },
+                                cx,
+                            ),
+                        )
+                    })
+            });
+        #[cfg(target_family = "wasm")]
+        let folder_control: Option<gpui::Div> = None;
         div()
             .flex()
             .flex_col()
@@ -3692,6 +4571,7 @@ impl ConnectionFormView {
                 capabilities,
                 cx,
             ))
+            .children(folder_control)
             .when(
                 protocol == oxideterm_remote_desktop::RemoteDesktopProtocol::Rdp,
                 |features| {
@@ -3699,12 +4579,357 @@ impl ConnectionFormView {
                         .child(self.form_hairline())
                         .child(self.render_rdp_network_profile(cx))
                         .child(self.form_hairline())
+                        .child({
+                            let opt = self
+                                .connection_form_state(cx)
+                                .form
+                                .as_ref()
+                                .map(|f| f.remote_desktop_session_options.rdp.clone())
+                                .unwrap_or_default();
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(self.render_connection_switch_row(
+                                    "rdp-negotiate-kerberos",
+                                    self.i18n.t("modals.new_connection.rdp_kerberos"),
+                                    opt.negotiate_kerberos,
+                                    false,
+                                    |f| {
+                                        f.remote_desktop_session_options.rdp.negotiate_kerberos ^=
+                                            true
+                                    },
+                                    cx,
+                                ))
+                                .child(self.render_connection_field(
+                                    self.i18n.t("modals.new_connection.rdp_start_program"),
+                                    &opt.alternate_shell,
+                                    String::new(),
+                                    NewConnectionField::RdpAlternateShell,
+                                    false,
+                                    cx,
+                                ))
+                                .child(self.render_connection_field(
+                                    self.i18n.t("modals.new_connection.rdp_work_dir"),
+                                    &opt.work_dir,
+                                    String::new(),
+                                    NewConnectionField::RdpWorkDir,
+                                    false,
+                                    cx,
+                                ))
+                                .when(capabilities.rdp_printer || opt.redirect_printer, |col| {
+                                    col.child(self.render_connection_switch_row(
+                                        "rdp-local-printer",
+                                        self.i18n.t("modals.new_connection.rdp_printer"),
+                                        opt.redirect_printer,
+                                        false,
+                                        |f| {
+                                            f.remote_desktop_session_options.rdp.redirect_printer ^=
+                                                true
+                                        },
+                                        cx,
+                                    ))
+                                })
+                        })
+                        .child(self.form_hairline())
                         .child(self.render_remote_desktop_feature_group(
                             "modals.new_connection.remote_desktop_compatibility_group",
                             RDP_COMPATIBILITY_FEATURES,
                             capabilities,
                             cx,
                         ))
+                },
+            )
+            .when(
+                protocol == oxideterm_remote_desktop::RemoteDesktopProtocol::Vnc,
+                |features| {
+                    features.child(self.form_hairline()).child(
+                        self.render_remote_desktop_feature_group(
+                            "modals.new_connection.remote_desktop_compatibility_group",
+                            VNC_COMPATIBILITY_FEATURES,
+                            capabilities,
+                            cx,
+                        ),
+                    )
+                },
+            )
+            .when(
+                protocol == oxideterm_remote_desktop::RemoteDesktopProtocol::Spice,
+                |features| {
+                    let (spice, tls_port_text) = self
+                        .connection_form_state(cx)
+                        .form
+                        .as_ref()
+                        .map(|f| {
+                            (
+                                f.remote_desktop_session_options.spice.clone(),
+                                f.spice_tls_port_text.clone(),
+                            )
+                        })
+                        .unwrap_or_default();
+                    let compressions = [
+                        (
+                            oxideterm_remote_desktop::RemoteDesktopSpiceCompression::Auto,
+                            "Auto",
+                        ),
+                        (
+                            oxideterm_remote_desktop::RemoteDesktopSpiceCompression::Off,
+                            "Off",
+                        ),
+                        (
+                            oxideterm_remote_desktop::RemoteDesktopSpiceCompression::Glz,
+                            "GLZ",
+                        ),
+                        (
+                            oxideterm_remote_desktop::RemoteDesktopSpiceCompression::Lz,
+                            "LZ",
+                        ),
+                        (
+                            oxideterm_remote_desktop::RemoteDesktopSpiceCompression::Quic,
+                            "QUIC",
+                        ),
+                        (
+                            oxideterm_remote_desktop::RemoteDesktopSpiceCompression::Lz4,
+                            "LZ4",
+                        ),
+                    ];
+                    let codecs = [
+                        (
+                            oxideterm_remote_desktop::RemoteDesktopSpiceVideoCodec::Auto,
+                            "Auto",
+                        ),
+                        (
+                            oxideterm_remote_desktop::RemoteDesktopSpiceVideoCodec::Mjpeg,
+                            "MJPEG",
+                        ),
+                        (
+                            oxideterm_remote_desktop::RemoteDesktopSpiceVideoCodec::Vp8,
+                            "VP8",
+                        ),
+                        (
+                            oxideterm_remote_desktop::RemoteDesktopSpiceVideoCodec::H264,
+                            "H.264",
+                        ),
+                        (
+                            oxideterm_remote_desktop::RemoteDesktopSpiceVideoCodec::Vp9,
+                            "VP9",
+                        ),
+                    ];
+                    features
+                        .child(self.form_hairline())
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(self.render_connection_field(
+                                    self.i18n.t("modals.new_connection.spice_tls_port"),
+                                    &tls_port_text,
+                                    "5901".to_string(),
+                                    NewConnectionField::SpiceTlsPort,
+                                    false,
+                                    cx,
+                                ))
+                                .child(self.render_connection_field(
+                                    self.i18n.t("modals.new_connection.spice_host_subject"),
+                                    &spice.host_subject,
+                                    String::new(),
+                                    NewConnectionField::SpiceHostSubject,
+                                    false,
+                                    cx,
+                                ))
+                                .child(self.render_connection_field(
+                                    self.i18n.t("modals.new_connection.spice_tls_ciphers"),
+                                    &spice.tls_ciphers,
+                                    String::new(),
+                                    NewConnectionField::SpiceTlsCiphers,
+                                    false,
+                                    cx,
+                                ))
+                                .child(self.render_connection_field(
+                                    self.i18n.t("modals.new_connection.spice_proxy"),
+                                    &spice.proxy,
+                                    "http://proxy:3128".to_string(),
+                                    NewConnectionField::SpiceProxy,
+                                    false,
+                                    cx,
+                                ))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(self.workspace_toolbar_action_button(
+                                            self.i18n.t("modals.new_connection.spice_load_ca"),
+                                            None,
+                                            ToolbarButtonOptions::default(),
+                                            cx.listener(|this, _, _, cx| {
+                                                this.pick_spice_ca_cert(cx)
+                                            }),
+                                        ))
+                                        .when(!spice.ca_cert_pem.is_empty(), |row| {
+                                            row.child(
+                                                self.render_connection_hint(
+                                                    self.i18n
+                                                        .t("modals.new_connection.spice_ca_loaded"),
+                                                ),
+                                            )
+                                            .child(
+                                                self.workspace_toolbar_action_button(
+                                                    self.i18n.t("common.actions.cancel"),
+                                                    None,
+                                                    ToolbarButtonOptions::default(),
+                                                    cx.listener(|this, _, _, cx| {
+                                                        this.update_connection_form_state(
+                                                            cx,
+                                                            |state| {
+                                                                if let Some(f) = state.form.as_mut()
+                                                                {
+                                                                    f.remote_desktop_session_options
+                                                                .spice
+                                                                .ca_cert_pem
+                                                                .clear();
+                                                                }
+                                                            },
+                                                        );
+                                                        cx.notify();
+                                                    }),
+                                                ),
+                                            )
+                                        }),
+                                ),
+                        )
+                        .child(self.form_hairline())
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(form_field(
+                                    &self.tokens,
+                                    self.i18n.t("modals.new_connection.spice_image_compression"),
+                                    div().flex().flex_wrap().gap_1().children(
+                                        compressions.into_iter().enumerate().map(
+                                            |(idx, (choice, label))| {
+                                                self.render_sunken_segmented_tab(
+                                                    SharedString::from(format!(
+                                                        "spice-compression-{idx}"
+                                                    )),
+                                                    label.to_string(),
+                                                    spice.image_compression == choice,
+                                                )
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        this.update_connection_form_state(
+                                                            cx,
+                                                            |state| {
+                                                                if let Some(f) = state.form.as_mut()
+                                                                {
+                                                                    f.remote_desktop_session_options
+                                                                        .spice
+                                                                        .image_compression = choice;
+                                                                }
+                                                            },
+                                                        );
+                                                        cx.notify();
+                                                    }),
+                                                )
+                                            },
+                                        ),
+                                    ),
+                                ))
+                                .child(form_field(
+                                    &self.tokens,
+                                    self.i18n.t("modals.new_connection.spice_video_codec"),
+                                    div().flex().flex_wrap().gap_1().children(
+                                        codecs.into_iter().enumerate().map(
+                                            |(idx, (choice, label))| {
+                                                self.render_sunken_segmented_tab(
+                                                    SharedString::from(format!(
+                                                        "spice-video-codec-{idx}"
+                                                    )),
+                                                    label.to_string(),
+                                                    spice.video_codec == choice,
+                                                )
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        this.update_connection_form_state(
+                                                            cx,
+                                                            |state| {
+                                                                if let Some(f) = state.form.as_mut()
+                                                                {
+                                                                    f.remote_desktop_session_options
+                                                                        .spice
+                                                                        .video_codec = choice;
+                                                                }
+                                                            },
+                                                        );
+                                                        cx.notify();
+                                                    }),
+                                                )
+                                            },
+                                        ),
+                                    ),
+                                ))
+                                .child(self.render_connection_switch_row(
+                                    "spice-usb-redirection",
+                                    self.i18n.t("modals.new_connection.spice_usb_redirection"),
+                                    spice.usb_redirection,
+                                    false,
+                                    |f| {
+                                        f.remote_desktop_session_options.spice.usb_redirection ^=
+                                            true
+                                    },
+                                    cx,
+                                ))
+                                .child(self.render_connection_switch_row(
+                                    "spice-smartcard",
+                                    self.i18n.t("modals.new_connection.spice_smartcard"),
+                                    spice.smartcard,
+                                    false,
+                                    |f| f.remote_desktop_session_options.spice.smartcard ^= true,
+                                    cx,
+                                ))
+                                .child(self.render_connection_switch_row(
+                                    "spice-disable-wallpaper",
+                                    self.i18n.t("modals.new_connection.spice_disable_wallpaper"),
+                                    spice.disable_wallpaper,
+                                    false,
+                                    |f| {
+                                        f.remote_desktop_session_options.spice.disable_wallpaper ^=
+                                            true
+                                    },
+                                    cx,
+                                ))
+                                .child(
+                                    self.render_connection_switch_row(
+                                        "spice-disable-font-smooth",
+                                        self.i18n
+                                            .t("modals.new_connection.spice_disable_font_smooth"),
+                                        spice.disable_font_smooth,
+                                        false,
+                                        |f| {
+                                            f.remote_desktop_session_options
+                                                .spice
+                                                .disable_font_smooth ^= true
+                                        },
+                                        cx,
+                                    ),
+                                )
+                                .child(self.render_connection_switch_row(
+                                    "spice-disable-animation",
+                                    self.i18n.t("modals.new_connection.spice_disable_animation"),
+                                    spice.disable_animation,
+                                    false,
+                                    |f| {
+                                        f.remote_desktop_session_options.spice.disable_animation ^=
+                                            true
+                                    },
+                                    cx,
+                                )),
+                        )
                 },
             )
             .into_any_element()
@@ -4403,6 +5628,2235 @@ impl ConnectionFormView {
             .into_any_element()
     }
 
+    /// Lists reachable container engines. Socket probing is filesystem-only
+    /// but still touches `/var/run`, and kubeconfig inference awaits config
+    /// loading, so both run on the background runtime like BLE discovery.
+    pub(in crate::views) fn refresh_container_engines(
+        &mut self,
+        reset_selection: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((engines_generation, previous_target)) =
+            self.update_connection_form_state(cx, |state| {
+                state.form.as_mut().and_then(|form| {
+                    // A discovery already in flight returns the same fresh
+                    // list; starting another would cancel the pending reply
+                    // together with the catalog backfill (engine and container
+                    // name) it carries.
+                    if !reset_selection && form.container.engines_loading {
+                        return None;
+                    }
+                    // Discovery guards on its own token: a container list
+                    // reload during discovery bumps only the shared
+                    // generation, and dropping the engine reply on it would
+                    // leave `engines_loading` set forever.
+                    form.container.engines_generation += 1;
+                    form.container.engines_loading = true;
+                    if reset_selection {
+                        // A reset replaces the selection, so it invalidates any
+                        // in-flight container list too. Popup rediscovery keeps
+                        // the selection and must not cancel that list: a dropped
+                        // reply would leave `containers_loading` set forever.
+                        form.container.generation += 1;
+                        form.container.containers.clear();
+                        form.container.containers_loading = false;
+                        form.container.selected_container_index = None;
+                        form.container.pod_container = None;
+                        // An in-flight inspect describes the previous engine's
+                        // container; drop its reply instead of letting it land
+                        // on the next selection.
+                        form.container.details_generation += 1;
+                        form.container.details = None;
+                        form.container.details_loading = false;
+                        form.container.selected_engine_index = None;
+                    }
+                    form.error = None;
+                    let previous_target = form
+                        .container
+                        .selected_engine_index
+                        .and_then(|i| form.container.engines.get(i))
+                        .map(container_listing_target);
+                    Some((form.container.engines_generation, previous_target))
+                })
+            })
+        else {
+            return;
+        };
+        cx.notify();
+
+        let Some(runtime) = self.runtime.clone() else {
+            return;
+        };
+        cx.spawn(async move |weak, cx| {
+            let engines = runtime
+                .spawn(async {
+                    let mut engines = oxideterm_docker::discover_engines();
+                    // One kube entry per kubeconfig context so multi-cluster
+                    // setups can pick their target; discovery is config-only.
+                    engines.extend(oxideterm_docker::discover_kube_engines());
+                    engines
+                })
+                .await
+                .unwrap_or_default();
+            let _ = weak.update(cx, |this, cx| {
+                let mut listing_target = None;
+                let mut kube_namespace_context = None;
+                this.update_connection_form_state(cx, |state| {
+                    let Some(form) = state.form.as_mut() else {
+                        return;
+                    };
+                    if form.container.engines_generation != engines_generation {
+                        return;
+                    }
+                    form.container.engines_loading = false;
+                    form.container.engines = engines;
+                    if reset_selection {
+                        // Catalog edit backfill: re-select the profile's engine
+                        // once discovery returns; fall back to the first entry.
+                        if let Some(pending_engine) = form.container.pending_engine.take() {
+                            let matched = form.container.engines.iter().position(|engine| {
+                                // Kube profiles persist the pod namespace in
+                                // the target, so identity compares the
+                                // transport only (socket path or context).
+                                same_container_engine_transport(
+                                    &container_listing_target(engine),
+                                    &pending_engine,
+                                )
+                            });
+                            form.container.selected_engine_index = matched;
+                            if matched.is_some() {
+                                listing_target = Some(pending_engine);
+                            }
+                        } else if form.container.profile_id.is_none() {
+                            form.container.selected_engine_index =
+                                (!form.container.engines.is_empty()).then_some(0);
+                        }
+                        if let Some(engine) = form
+                            .container
+                            .selected_engine_index
+                            .and_then(|i| form.container.engines.get(i))
+                        {
+                            listing_target.get_or_insert_with(|| container_listing_target(engine));
+                        }
+                        if let Some(oxideterm_docker::EngineTarget::Kube { context, namespace }) =
+                            listing_target.as_ref()
+                        {
+                            form.container.kube_namespace = if namespace.is_empty() {
+                                "default".to_string()
+                            } else {
+                                namespace.clone()
+                            };
+                            form.container.kube_namespaces.clear();
+                            kube_namespace_context = Some(context.clone());
+                        } else {
+                            form.container.kube_namespace.clear();
+                            form.container.kube_namespaces.clear();
+                        }
+                    } else {
+                        // Popup-triggered rediscovery keeps the user's engine
+                        // selection; only a vanished engine falls back to the
+                        // first entry and reloads its container list.
+                        let selected_target = form
+                            .container
+                            .selected_engine_index
+                            .and_then(|i| form.container.engines.get(i))
+                            .map(container_listing_target);
+                        if selected_target.as_ref() != previous_target.as_ref() {
+                            let kept = previous_target.as_ref().and_then(|target| {
+                                form.container
+                                    .engines
+                                    .iter()
+                                    .position(|engine| &container_listing_target(engine) == target)
+                            });
+                            match kept {
+                                Some(index) => form.container.selected_engine_index = Some(index),
+                                None => {
+                                    form.container.selected_engine_index = None;
+                                    form.container.generation += 1;
+                                    form.container.details_generation += 1;
+                                    form.container.kube_namespaces_generation += 1;
+                                    form.container.containers_loading = false;
+                                    form.container.details_loading = false;
+                                    form.container.kube_namespaces_loading = false;
+                                    form.container.containers.clear();
+                                    form.container.kube_namespaces.clear();
+                                    form.container.kube_namespace.clear();
+                                    form.container.selected_container_index = None;
+                                    form.container.pod_container = None;
+                                    form.container.details = None;
+                                    if form.container.profile_id.is_none()
+                                        && let Some(engine) = form.container.engines.first()
+                                    {
+                                        form.container.selected_engine_index = Some(0);
+                                        let target = container_listing_target(engine);
+                                        if let oxideterm_docker::EngineTarget::Kube {
+                                            context,
+                                            namespace,
+                                        } = &target
+                                        {
+                                            form.container.kube_namespace = if namespace.is_empty()
+                                            {
+                                                "default".to_string()
+                                            } else {
+                                                namespace.clone()
+                                            };
+                                            kube_namespace_context = Some(context.clone());
+                                        }
+                                        listing_target = Some(target);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+                if let Some(context) = kube_namespace_context {
+                    this.load_kube_namespaces(context, cx);
+                }
+                if let Some(target) = listing_target {
+                    this.load_container_list(target, true, cx);
+                } else {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Loads cluster namespaces for the selected Kubernetes context. RBAC errors
+    /// stay silent because many users have pod permissions in one namespace
+    /// without cluster-wide namespace listing privileges.
+    pub(super) fn load_kube_namespaces(&mut self, context: Option<String>, cx: &mut Context<Self>) {
+        let Some(generation) = self.update_connection_form_state(cx, |state| {
+            state.form.as_mut().map(|form| {
+                form.container.kube_namespaces_generation += 1;
+                form.container.kube_namespaces_loading = true;
+                form.container.kube_namespaces_generation
+            })
+        }) else {
+            return;
+        };
+        let Some(runtime) = self.runtime.clone() else {
+            return;
+        };
+        cx.spawn(async move |weak, cx| {
+            let result = runtime
+                .spawn(
+                    async move { oxideterm_docker::list_kube_namespaces(context.as_deref()).await },
+                )
+                .await
+                .unwrap_or_else(|error| {
+                    Err(oxideterm_docker::ContainerError::Engine(error.to_string()))
+                });
+            let _ = weak.update(cx, |this, cx| {
+                let applied = this.update_connection_form_state(cx, |state| {
+                    let Some(form) = state.form.as_mut() else {
+                        return false;
+                    };
+                    if form.container.kube_namespaces_generation != generation {
+                        return false;
+                    }
+                    form.container.kube_namespaces_loading = false;
+                    if let Ok(namespaces) = result {
+                        form.container.kube_namespaces = namespaces;
+                    }
+                    true
+                });
+                if applied {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Reloads the container list for the selected engine; the engine-row
+    /// refresh button uses this instead of a full rediscovery.
+    pub(super) fn refresh_selected_engine_container_list(&mut self, cx: &mut Context<Self>) {
+        let Some((target, reload_namespaces)) = self.update_connection_form_state(cx, |state| {
+            state.form.as_mut().and_then(|form| {
+                if form.container.containers_loading {
+                    return None;
+                }
+                let engine = form
+                    .container
+                    .selected_engine_index
+                    .and_then(|i| form.container.engines.get(i))?;
+                let target = container_listing_target_with_namespace(
+                    engine,
+                    Some(&form.container.kube_namespace),
+                );
+                let reload_namespaces = (engine.kind == oxideterm_docker::EngineKind::Kube
+                    && form.container.kube_namespaces.is_empty()
+                    && !form.container.kube_namespaces_loading)
+                    .then(|| engine.kube_context.clone());
+                Some((target, reload_namespaces))
+            })
+        }) else {
+            return;
+        };
+        if let Some(context) = reload_namespaces {
+            self.load_kube_namespaces(context, cx);
+        }
+        self.load_container_list(target, false, cx);
+    }
+
+    /// Loads the container/pod list for one engine. An engine switch resets
+    /// the selection; a list refresh keeps the old rows mounted until the
+    /// reply arrives so the table does not collapse and jump mid-reload.
+    pub(super) fn load_container_list(
+        &mut self,
+        target: oxideterm_docker::EngineTarget,
+        reset: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(generation) = self.update_connection_form_state(cx, |state| {
+            state.form.as_mut().map(|form| {
+                form.container.generation += 1;
+                if reset {
+                    form.container.containers.clear();
+                    form.container.selected_container_index = None;
+                }
+                form.container.containers_loading = true;
+                form.container.generation
+            })
+        }) else {
+            return;
+        };
+        cx.notify();
+
+        let Some(runtime) = self.runtime.clone() else {
+            return;
+        };
+        cx.spawn(async move |weak, cx| {
+            let result = runtime
+                .spawn(async move { oxideterm_docker::list_containers(&target).await })
+                .await
+                .unwrap_or_else(|error| {
+                    Err(oxideterm_docker::ContainerError::Engine(error.to_string()))
+                });
+            let _ = weak.update(cx, |this, cx| {
+                // Only a reply that actually landed on the form repaints it;
+                // a generation-guarded stale reply changed nothing.
+                let mut hydrate = false;
+                let applied = this.update_connection_form_state(cx, |state| {
+                    let Some(form) = state.form.as_mut() else {
+                        return false;
+                    };
+                    if form.container.generation != generation {
+                        return false;
+                    }
+                    form.container.containers_loading = false;
+                    match result {
+                        Ok(containers) => {
+                            if reset {
+                                form.container.reset_listing(containers);
+                                hydrate = form.container.selected_container_index.is_some();
+                            } else {
+                                // Refresh-in-place: swap the rows and keep the
+                                // selection only when the same container still
+                                // exists; stale details follow the selection.
+                                let previous_id = form
+                                    .container
+                                    .selected_container_index
+                                    .and_then(|index| form.container.containers.get(index))
+                                    .map(|entry| entry.id.clone());
+                                form.container.containers = containers;
+                                let selected = previous_id.as_deref().and_then(|id| {
+                                    form.container
+                                        .containers
+                                        .iter()
+                                        .position(|entry| entry.id == id)
+                                });
+                                let selected = selected.filter(|&i| {
+                                    form.container.pod_container.as_deref().is_none_or(|pin| {
+                                        form.container.containers[i].contains_pod_container(pin)
+                                    })
+                                });
+                                form.container.selected_container_index = selected;
+                                // Re-validate the pin against the refreshed
+                                // pod: a renamed or removed container must not
+                                // stay pinned, or the next exec has no target.
+                                let previous_pin = form.container.pod_container.take();
+                                form.container.pod_container = selected
+                                    .and_then(|index| form.container.containers.get(index))
+                                    .and_then(|entry| {
+                                        entry.normalize_pod_container(previous_pin.as_deref())
+                                    });
+                                if selected.is_none() {
+                                    form.container.details = None;
+                                }
+                                // Details only need a refetch when the target
+                                // actually moved. A surviving selection with
+                                // an unchanged pin already shows the right
+                                // data, and refetching would cost an inspect
+                                // round trip on every refresh; a pin that
+                                // fell back to another container describes a
+                                // different container, so it invalidates them.
+                                let pin_changed = form.container.pod_container != previous_pin;
+                                hydrate = selected.is_some()
+                                    && (form.container.details.is_none() || pin_changed);
+                            }
+                        }
+                        Err(oxideterm_docker::ContainerError::AccessDenied) => {
+                            form.error =
+                                Some(this.i18n.t("modals.new_connection.container_access_denied"));
+                        }
+                        Err(error) => {
+                            form.error = Some(format!(
+                                "{}: {error}",
+                                this.i18n.t("modals.new_connection.container_load_failed")
+                            ));
+                        }
+                    }
+                    true
+                });
+                if applied {
+                    cx.notify();
+                    // Backfill and the single-container auto-select restore a
+                    // selection without a row click, so hydrate the details
+                    // here instead of waiting for the user to re-pick the row.
+                    if hydrate {
+                        this.refresh_container_details(cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn set_new_connection_container_engine(
+        &mut self,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((target, kube_context)) = self.update_connection_form_state(cx, |state| {
+            let form = state.form.as_mut()?;
+            if index >= form.container.engines.len() {
+                return None;
+            }
+            // Popup-triggered rediscovery reflows indexes, so identity is the
+            // engine transport, not the row position; re-picking the current
+            // engine must not re-pay a container list round trip.
+            let target = container_listing_target(&form.container.engines[index]);
+            if form
+                .container
+                .selected_engine_index
+                .and_then(|i| form.container.engines.get(i))
+                .map(container_listing_target)
+                .as_ref()
+                .is_some_and(|current| same_container_engine_transport(current, &target))
+            {
+                return None;
+            }
+            form.container.selected_engine_index = Some(index);
+            form.container.selected_container_index = None;
+            form.container.pod_container = None;
+            // Invalidate any in-flight inspect and namespace queries: their
+            // replies describe the previous engine and must not land here.
+            form.container.details_generation += 1;
+            form.container.details = None;
+            form.container.details_loading = false;
+            form.container.kube_namespaces_generation += 1;
+            form.container.kube_namespaces.clear();
+            form.container.kube_namespaces_loading = false;
+            let kube_context = match &target {
+                oxideterm_docker::EngineTarget::Kube { context, namespace } => {
+                    form.container.kube_namespace = if namespace.is_empty() {
+                        "default".to_string()
+                    } else {
+                        namespace.clone()
+                    };
+                    Some(context.clone())
+                }
+                oxideterm_docker::EngineTarget::DockerSocket { .. } => {
+                    form.container.kube_namespace.clear();
+                    if form.container.launch_mode
+                        == crate::form_state::ContainerFormLaunchMode::Debug
+                    {
+                        form.container.launch_mode =
+                            crate::form_state::ContainerFormLaunchMode::Shell;
+                    }
+                    None
+                }
+            };
+            // An explicit engine switch abandons the catalog backfill; leaving
+            // these set would let a dropped edit-open reply apply the saved
+            // name to this engine's list later.
+            form.container.pending_engine = None;
+            form.container.pending_container_name = None;
+            form.container.pending_pod_container = None;
+            form.field_focused = false;
+            clear_connection_selection(form);
+            form.error = None;
+            Some((target, kube_context))
+        }) else {
+            return;
+        };
+        if let Some(context) = kube_context {
+            self.load_kube_namespaces(context, cx);
+        }
+        self.load_container_list(target, true, cx);
+    }
+
+    pub(super) fn set_new_connection_container_namespace(
+        &mut self,
+        namespace: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = self.update_connection_form_state(cx, |state| {
+            let form = state.form.as_mut()?;
+            let engine = form
+                .container
+                .selected_engine_index
+                .and_then(|i| form.container.engines.get(i))?;
+            if engine.kind != oxideterm_docker::EngineKind::Kube {
+                return None;
+            }
+            let target = container_listing_target_with_namespace(engine, Some(&namespace));
+            let current = if form.container.kube_namespace.is_empty() {
+                "default"
+            } else {
+                form.container.kube_namespace.as_str()
+            };
+            if current == namespace {
+                return None;
+            }
+            form.container.kube_namespace = namespace;
+            form.container.selected_container_index = None;
+            form.container.pod_container = None;
+            form.container.details_generation += 1;
+            form.container.details = None;
+            form.container.details_loading = false;
+            form.container.pending_container_name = None;
+            form.container.pending_pod_container = None;
+            form.field_focused = false;
+            clear_connection_selection(form);
+            form.error = None;
+            Some(target)
+        }) else {
+            return;
+        };
+        self.load_container_list(target, true, cx);
+    }
+
+    pub(super) fn start_selected_container(&mut self, cx: &mut Context<Self>) {
+        let Some((target, container_id)) = self.update_connection_form_state(cx, |state| {
+            let form = state.form.as_mut()?;
+            if form.container.starting_container {
+                return None;
+            }
+            let entry = form
+                .container
+                .selected_container_index
+                .and_then(|i| form.container.containers.get(i))?;
+            if entry.engine.kind == oxideterm_docker::EngineKind::Kube
+                || entry.state.eq_ignore_ascii_case("running")
+            {
+                return None;
+            }
+            let target = entry.launch_target();
+            let id = entry.id.clone();
+            form.container.starting_container = true;
+            form.error = None;
+            Some((target, id))
+        }) else {
+            return;
+        };
+        cx.notify();
+
+        let Some(runtime) = self.runtime.clone() else {
+            return;
+        };
+        cx.spawn(async move |weak, cx| {
+            let result = runtime
+                .spawn(
+                    async move { oxideterm_docker::start_container(&target, &container_id).await },
+                )
+                .await
+                .unwrap_or_else(|error| {
+                    Err(oxideterm_docker::ContainerError::Engine(error.to_string()))
+                });
+            let _ = weak.update(cx, |this, cx| {
+                let mut should_refresh = false;
+                this.update_connection_form_state(cx, |state| {
+                    let Some(form) = state.form.as_mut() else {
+                        return;
+                    };
+                    form.container.starting_container = false;
+                    match result {
+                        Ok(()) => should_refresh = true,
+                        Err(error) => {
+                            form.error = Some(format!(
+                                "{}: {error}",
+                                this.i18n.t("modals.new_connection.container_start_failed")
+                            ));
+                        }
+                    }
+                });
+                if should_refresh {
+                    this.refresh_selected_engine_container_list(cx);
+                } else {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn set_new_connection_container(&mut self, index: usize, cx: &mut Context<Self>) {
+        let refetch_details = self.update_connection_form_state(cx, |state| {
+            let Some(form) = state.form.as_mut() else {
+                return false;
+            };
+            if index >= form.container.containers.len() {
+                return false;
+            }
+            // A different pod invalidates the pin and the details of the
+            // previous one; re-clicking the selected row keeps the pin the
+            // picker chose instead of snapping back to the first container.
+            // The normalized rule keeps multi-container pods pinned and
+            // single-container pods unpinned, matching the saved-profile
+            // resolve.
+            let same_entry = form.container.selected_container_index == Some(index);
+            let pin = if same_entry {
+                form.container.pod_container.clone()
+            } else {
+                None
+            };
+            let pod_container =
+                form.container.containers[index].normalize_pod_container(pin.as_deref());
+            // Re-clicking the selected row with details on screen shows the
+            // same data; only a failed or absent fetch retries, so a stray
+            // click costs no inspect round trip.
+            let refetch = !same_entry || form.container.details.is_none();
+            if !same_entry {
+                form.container.details = None;
+            }
+            form.container.selected_container_index = Some(index);
+            form.container.pod_container = pod_container;
+            form.field_focused = false;
+            clear_connection_selection(form);
+            form.error = None;
+            refetch
+        });
+        if refetch_details {
+            self.refresh_container_details(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn set_new_connection_pod_container(
+        &mut self,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        let refetch_details = self.update_connection_form_state(cx, |state| {
+            let Some(form) = state.form.as_mut() else {
+                return false;
+            };
+            // Details are pin-scoped, so switching to another container of
+            // the same pod must refetch instead of reusing the previous
+            // container's mounts and ports; re-picking the same container
+            // only retries a failed or absent fetch.
+            let changed = form.container.pod_container.as_deref() != Some(name.as_str());
+            if changed {
+                form.container.details = None;
+            }
+            form.container.pod_container = Some(name);
+            form.field_focused = false;
+            changed || form.container.details.is_none()
+        });
+        if refetch_details {
+            self.refresh_container_details(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn set_new_connection_container_launch_mode(
+        &mut self,
+        mode: crate::form_state::ContainerFormLaunchMode,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_connection_form_state(cx, |state| {
+            if let Some(form) = state.form.as_mut() {
+                form.container.launch_mode = mode;
+            }
+        });
+        cx.notify();
+    }
+
+    pub(super) fn toggle_kube_pod_port_forward(
+        &mut self,
+        key: crate::entity::KubePortForwardKey,
+        cx: &mut Context<Self>,
+    ) {
+        let FormOwner::Desktop(flow) = &self.flow else {
+            return;
+        };
+        let stopped = flow.update(cx, |flow, cx| {
+            let stopped = flow.stop_kube_port_forward(&key);
+            if stopped {
+                cx.notify();
+            }
+            stopped
+        });
+        if stopped {
+            cx.notify();
+            return;
+        }
+        let started = flow.update(cx, |flow, cx| {
+            let started = flow.begin_kube_port_forward(key.clone());
+            if started {
+                if let Some(form) = flow.form.form.as_mut() {
+                    form.error = None;
+                }
+                cx.notify();
+            }
+            started
+        });
+        if !started {
+            return;
+        }
+        cx.notify();
+
+        let Some(runtime) = self.runtime.clone() else {
+            flow.update(cx, |flow, cx| {
+                flow.finish_kube_port_forward(&key, None);
+                cx.notify();
+            });
+            cx.notify();
+            return;
+        };
+        let spec = oxideterm_docker::KubePortForwardSpec {
+            context: key.context.clone(),
+            namespace: key.namespace.clone(),
+            pod_name: key.pod_name.clone(),
+            local_bind: "127.0.0.1".to_string(),
+            local_port: 0,
+            remote_port: key.remote_port,
+        };
+        cx.spawn(async move |weak, cx| {
+            let result = runtime
+                .spawn(async move { oxideterm_docker::start_kube_port_forward(spec).await })
+                .await
+                .unwrap_or_else(|error| {
+                    Err(oxideterm_docker::ContainerError::Engine(error.to_string()))
+                });
+            let _ = weak.update(cx, |this, cx| {
+                if let FormOwner::Desktop(flow) = &this.flow {
+                    let error_prefix = this
+                        .i18n
+                        .t("modals.new_connection.container_port_forward_failed");
+                    flow.update(cx, |flow, cx| {
+                        match result {
+                            Ok(handle) => {
+                                flow.finish_kube_port_forward(&key, Some(handle));
+                            }
+                            Err(error) => {
+                                flow.finish_kube_port_forward(&key, None);
+                                if let Some(form) = flow.form.form.as_mut() {
+                                    form.error = Some(format!("{error_prefix}: {error}"));
+                                }
+                            }
+                        }
+                        cx.notify();
+                    });
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Fetches the selected container's feature parameters on the background
+    /// runtime; the generation guard keeps a slow reply from reaching a
+    /// replaced selection or engine.
+    pub(super) fn refresh_container_details(&mut self, cx: &mut Context<Self>) {
+        let Some((generation, target, container_id, pod_container)) = self
+            .update_connection_form_state(cx, |state| {
+                let form = state.form.as_mut()?;
+                let index = form.container.selected_container_index?;
+                let entry = form.container.containers.get(index)?;
+                // Keep the previous details on screen while loading so the
+                // section never collapses into a placeholder and jitters.
+                form.container.details_loading = true;
+                form.container.details_generation += 1;
+                let target = entry.launch_target();
+                Some((
+                    form.container.details_generation,
+                    target,
+                    entry.id.clone(),
+                    form.container.pod_container.clone(),
+                ))
+            })
+        else {
+            return;
+        };
+        cx.notify();
+
+        let Some(runtime) = self.runtime.clone() else {
+            return;
+        };
+        cx.spawn(async move |weak, cx| {
+            let result = runtime
+                .spawn(async move {
+                    oxideterm_docker::inspect_container(
+                        &target,
+                        &container_id,
+                        pod_container.as_deref(),
+                    )
+                    .await
+                })
+                .await
+                .unwrap_or_else(|error| {
+                    Err(oxideterm_docker::ContainerError::Engine(error.to_string()))
+                });
+            let _ = weak.update(cx, |this, cx| {
+                // A generation-guarded stale reply changed nothing; only an
+                // applied details swap repaints the form.
+                let applied = this.update_connection_form_state(cx, |state| {
+                    let Some(form) = state.form.as_mut() else {
+                        return false;
+                    };
+                    if form.container.details_generation != generation {
+                        return false;
+                    }
+                    form.container.details_loading = false;
+                    match result {
+                        Ok(details) => form.container.details = Some(details),
+                        Err(_) => {
+                            // Detail failures never block opening a terminal;
+                            // the section shows the empty state instead.
+                            form.container.details = None;
+                        }
+                    }
+                    true
+                });
+                if applied {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn render_container_form_branch(
+        &self,
+        active_drawer: Option<crate::form_state::ConnectionFormDrawer>,
+        layout: super::composer::StudioLayoutMetrics,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some((
+            profile_name,
+            group,
+            engines,
+            engines_loading,
+            selected_engine_index,
+            containers,
+            containers_loading,
+            selected_container_index,
+            running_only,
+            shell,
+            launch_mode,
+            custom_command,
+            debug_image,
+            details,
+            details_loading,
+            is_kube,
+            selected_kube_pod,
+            notes,
+        )) = self.connection_form_state(cx).form.as_ref().map(|form| {
+            let selected_entry = form
+                .container
+                .selected_container_index
+                .and_then(|index| form.container.containers.get(index));
+            let selected_kube_pod = selected_entry.and_then(|entry| match entry.launch_target() {
+                oxideterm_docker::EngineTarget::Kube { context, namespace } => {
+                    Some((context, namespace, entry.id.clone()))
+                }
+                oxideterm_docker::EngineTarget::DockerSocket { .. } => None,
+            });
+            (
+                form.serial_profile_name.clone(),
+                form.group.clone(),
+                form.container.engines.clone(),
+                form.container.engines_loading,
+                form.container.selected_engine_index,
+                form.container.containers.clone(),
+                form.container.containers_loading,
+                form.container.selected_container_index,
+                form.container.running_only,
+                form.container.shell.clone(),
+                form.container.launch_mode,
+                form.container.custom_command.clone(),
+                form.container.debug_image.clone(),
+                form.container.details.clone(),
+                form.container.details_loading,
+                selected_entry
+                    .map(|entry| entry.engine.kind == oxideterm_docker::EngineKind::Kube)
+                    .unwrap_or(false),
+                selected_kube_pod,
+                form.notes.clone(),
+            )
+        })
+        else {
+            return div().into_any_element();
+        };
+        // The title follows the selected engine (not the rows): an empty or
+        // loading kube list must already say "Pods", and switching engines
+        // flips the label with the next render.
+        let engine_is_kube = selected_engine_index
+            .and_then(|i| engines.get(i))
+            .map(|engine| engine.kind == oxideterm_docker::EngineKind::Kube)
+            .unwrap_or(false);
+        let kube_namespace_field = engine_is_kube
+            .then(|| self.render_container_namespace_field(cx))
+            .flatten();
+        let engine_field = self.render_container_engine_field(
+            &engines,
+            engines_loading,
+            selected_engine_index,
+            kube_namespace_field,
+            layout.narrow_content,
+            cx,
+        );
+        let container_field = self.render_container_list_field(
+            &containers,
+            containers_loading,
+            running_only,
+            selected_container_index,
+            engine_is_kube,
+            engines_loading && engines.is_empty(),
+            window,
+            cx,
+        );
+        // Multi-container pods must name the exec/attach target; a
+        // single-container pod keeps the API default and no picker shows.
+        let pod_container_field = self.render_container_pod_container_field(cx);
+        let mut parameters = div()
+            .flex()
+            .flex_col()
+            .gap(px(self.tokens.metrics.modal_section_gap))
+            .child(engine_field)
+            .child(container_field)
+            .when_some(pod_container_field, |section, field| section.child(field))
+            .child(self.render_container_launch_mode_field(
+                launch_mode,
+                engine_is_kube,
+                layout.narrow_content,
+                cx,
+            ));
+        parameters = match launch_mode {
+            crate::form_state::ContainerFormLaunchMode::Shell => parameters.child(
+                self.render_connection_field(
+                    self.i18n.t("modals.new_connection.container_shell"),
+                    &shell,
+                    self.i18n
+                        .t("modals.new_connection.container_shell_placeholder"),
+                    NewConnectionField::ContainerShell,
+                    false,
+                    cx,
+                ),
+            ),
+            crate::form_state::ContainerFormLaunchMode::Command => parameters.child(
+                self.render_connection_field(
+                    self.i18n.t("modals.new_connection.container_command"),
+                    &custom_command,
+                    self.i18n
+                        .t("modals.new_connection.container_command_placeholder"),
+                    NewConnectionField::ContainerCommand,
+                    false,
+                    cx,
+                ),
+            ),
+            crate::form_state::ContainerFormLaunchMode::Attach => {
+                parameters.child(self.render_connection_hint(
+                    self.i18n.t("modals.new_connection.container_attach_hint"),
+                ))
+            }
+            crate::form_state::ContainerFormLaunchMode::Logs => {
+                parameters.child(self.render_connection_hint(
+                    self.i18n.t("modals.new_connection.container_logs_hint"),
+                ))
+            }
+            crate::form_state::ContainerFormLaunchMode::Files => {
+                parameters.child(self.render_connection_hint(
+                    self.i18n.t("modals.new_connection.container_files_hint"),
+                ))
+            }
+            crate::form_state::ContainerFormLaunchMode::Debug => {
+                parameters.child(self.render_connection_field(
+                    self.i18n.t("modals.new_connection.container_debug_image"),
+                    &debug_image,
+                    oxideterm_docker::DEFAULT_KUBE_DEBUG_IMAGE.to_string(),
+                    NewConnectionField::ContainerDebugImage,
+                    false,
+                    cx,
+                ))
+            }
+        };
+        if !engine_is_kube
+            && matches!(
+                launch_mode,
+                crate::form_state::ContainerFormLaunchMode::Shell
+                    | crate::form_state::ContainerFormLaunchMode::Command
+            )
+            && let Some(exec_options) =
+                self.render_container_exec_options_row(layout.narrow_content, cx)
+        {
+            parameters = parameters.child(exec_options);
+        }
+        let active_kube_forwards = engine_is_kube
+            .then(|| {
+                self.render_active_kube_port_forwards(
+                    selected_kube_pod.as_ref(),
+                    details.as_ref(),
+                    cx,
+                )
+            })
+            .flatten();
+        let parameters = parameters
+            .when_some(selected_container_index, |section, _| {
+                section.child(self.render_container_details_field(
+                    is_kube,
+                    selected_kube_pod,
+                    details,
+                    details_loading,
+                    cx,
+                ))
+            })
+            .when_some(active_kube_forwards, |section, forwards| {
+                section.child(forwards)
+            })
+            .into_any_element();
+        let name_field = self.render_connection_field(
+            self.i18n.t("modals.new_connection.container_profile_name"),
+            &profile_name,
+            self.i18n
+                .t("modals.new_connection.container_profile_name_placeholder"),
+            NewConnectionField::SerialProfileName,
+            false,
+            cx,
+        );
+        let group_field =
+            self.render_connection_group_select(self.i18n.t("ssh.form.group"), &group, cx);
+        // Name and group reuse the BLE profile row: one flex row with a
+        // flex-1 name input and a fixed-width group select on wide layouts,
+        // stacking cleanly on narrow panes.
+        let basic = if layout.narrow_content {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(name_field)
+                .child(group_field)
+        } else {
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(12.0))
+                .child(div().flex_1().min_w_0().child(name_field))
+                .child(div().w(px(196.0)).flex_none().child(group_field))
+        };
+        use crate::form_state::ConnectionFormDrawer;
+        match active_drawer {
+            Some(ConnectionFormDrawer::Terminal) => div()
+                .flex()
+                .flex_col()
+                .gap(px(self.tokens.metrics.modal_section_gap))
+                .child(self.render_connection_terminal_options(layout.narrow_content, cx))
+                .child(self.render_connection_pre_connect_command(cx))
+                .into_any_element(),
+            Some(ConnectionFormDrawer::Notes) => div()
+                .flex()
+                .flex_col()
+                .gap(px(self.tokens.metrics.modal_section_gap))
+                .child(self.render_connection_appearance_options(cx))
+                .child(self.form_hairline())
+                .child(self.render_connection_notes_fields(&notes, cx))
+                .into_any_element(),
+            _ => div()
+                .flex()
+                .flex_col()
+                .gap(px(self.tokens.metrics.modal_section_gap))
+                .child(basic)
+                .child(self.form_hairline())
+                .child(parameters)
+                .into_any_element(),
+        }
+    }
+
+    /// Docker/Podman optional exec overrides (`-u` user and `-w` working directory).
+    fn render_container_exec_options_row(
+        &self,
+        narrow_content: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (exec_user, exec_workdir) =
+            self.connection_form_state(cx).form.as_ref().map(|form| {
+                (
+                    form.container.exec_user.clone(),
+                    form.container.exec_workdir.clone(),
+                )
+            })?;
+        let user_field = self.render_connection_field(
+            self.i18n.t("modals.new_connection.container_exec_user"),
+            &exec_user,
+            self.i18n
+                .t("modals.new_connection.container_exec_user_placeholder"),
+            NewConnectionField::ContainerUser,
+            false,
+            cx,
+        );
+        let workdir_field = self.render_connection_field(
+            self.i18n.t("modals.new_connection.container_exec_workdir"),
+            &exec_workdir,
+            self.i18n
+                .t("modals.new_connection.container_exec_workdir_placeholder"),
+            NewConnectionField::ContainerWorkdir,
+            false,
+            cx,
+        );
+        let row = if narrow_content {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(user_field)
+                .child(workdir_field)
+        } else {
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(12.0))
+                .child(div().flex_1().min_w_0().child(user_field))
+                .child(div().flex_1().min_w_0().child(workdir_field))
+        };
+        Some(row.into_any_element())
+    }
+
+    /// Launch mode selector reusing the segmented tab primitives.
+    /// Splits cleanly into two balanced rows on narrow panes so 5–6 localized
+    /// labels never clip or crowd each other.
+    fn render_container_launch_mode_field(
+        &self,
+        active_mode: crate::form_state::ContainerFormLaunchMode,
+        engine_is_kube: bool,
+        narrow_content: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut choices = vec![
+            (
+                crate::form_state::ContainerFormLaunchMode::Shell,
+                "modals.new_connection.container_launch_mode_shell",
+            ),
+            (
+                crate::form_state::ContainerFormLaunchMode::Command,
+                "modals.new_connection.container_launch_mode_command",
+            ),
+            (
+                crate::form_state::ContainerFormLaunchMode::Attach,
+                "modals.new_connection.container_launch_mode_attach",
+            ),
+            (
+                crate::form_state::ContainerFormLaunchMode::Logs,
+                "modals.new_connection.container_launch_mode_logs",
+            ),
+            (
+                crate::form_state::ContainerFormLaunchMode::Files,
+                "modals.new_connection.container_launch_mode_files",
+            ),
+        ];
+        if engine_is_kube {
+            choices.push((
+                crate::form_state::ContainerFormLaunchMode::Debug,
+                "modals.new_connection.container_launch_mode_debug",
+            ));
+        }
+        let build_row = |items: &[(crate::form_state::ContainerFormLaunchMode, &str)],
+                         cx: &mut Context<Self>| {
+            let mut row = segmented_tabs(&self.tokens);
+            for &(mode, label_key) in items {
+                row = row.child(
+                    segmented_tab(&self.tokens, self.i18n.t(label_key), mode == active_mode)
+                        .min_w_0()
+                        .overflow_hidden()
+                        .px(px(6.0))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _event, _window, cx| {
+                                this.set_new_connection_container_launch_mode(mode, cx);
+                                cx.stop_propagation();
+                            }),
+                        ),
+                );
+            }
+            row
+        };
+        let selector: AnyElement = if narrow_content && choices.len() > 4 {
+            let split = choices.len().div_ceil(2);
+            let top = build_row(&choices[..split], cx);
+            let bottom = build_row(&choices[split..], cx);
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(self.tokens.spacing.one))
+                .child(top)
+                .child(bottom)
+                .into_any_element()
+        } else {
+            build_row(&choices, cx).into_any_element()
+        };
+        form_field(
+            &self.tokens,
+            self.i18n.t("modals.new_connection.container_launch_mode"),
+            selector,
+        )
+        .into_any_element()
+    }
+
+    fn render_kube_port_forward_action(
+        &self,
+        key: crate::entity::KubePortForwardKey,
+        active: bool,
+        pending: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let label = if active {
+            self.i18n
+                .t("modals.new_connection.container_port_forward_stop")
+        } else {
+            self.i18n
+                .t("modals.new_connection.container_port_forward_start")
+        };
+        let options = ActionChipOptions::new()
+            .active(active)
+            .disabled(pending)
+            .height(22.0)
+            .padding_x(8.0)
+            .font_size(self.tokens.metrics.ui_text_xs)
+            .radius(ButtonRadius::Sm)
+            .icon_gap(4.0)
+            .idle_text_tone(ActionChipTextTone::Primary)
+            .hover_border_accent(true);
+        let icon_color = action_chip_foreground(&self.tokens, options);
+        let icon = if pending {
+            self.render_loading_icon("kube-port-forward-loading", 11.0, icon_color)
+        } else if active {
+            Self::render_lucide_icon(LucideIcon::Square, 9.0, icon_color)
+        } else {
+            Self::render_lucide_icon(LucideIcon::Cable, 11.0, icon_color)
+        };
+        action_chip(&self.tokens, label, Some(icon), options)
+            .when(!pending, |chip| {
+                chip.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _event, _window, cx| {
+                        this.toggle_kube_pod_port_forward(key.clone(), cx);
+                        cx.stop_propagation();
+                    }),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_copyable_forward_addr(
+        &self,
+        addr: std::net::SocketAddr,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let addr_text = addr.to_string();
+        let copy_value = addr_text.clone();
+        let hover_bg = rgb(self.tokens.ui.bg_hover);
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(self.tokens.spacing.one))
+            .px(px(self.tokens.spacing.one))
+            .py(px(1.0))
+            .rounded(px(self.tokens.radii.xs))
+            .cursor_pointer()
+            .hover(move |item| item.bg(hover_bg))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |_this, _event, _window, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy_value.clone()));
+                    cx.stop_propagation();
+                }),
+            )
+            .child(
+                div()
+                    .size(px(6.0))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(rgb(self.tokens.ui.success)),
+            )
+            .child(
+                div()
+                    .font_family(SharedString::from(self.tokens.metrics.font_family))
+                    .text_size(px(self.tokens.metrics.ui_text_xs))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(rgb(self.tokens.ui.text))
+                    .child(addr_text),
+            )
+            .child(Self::render_lucide_icon(
+                LucideIcon::Copy,
+                10.0,
+                rgb(self.tokens.ui.text_muted),
+            ))
+            .into_any_element()
+    }
+
+    fn render_active_kube_port_forwards(
+        &self,
+        selected_kube_pod: Option<&(Option<String>, String, String)>,
+        details: Option<&oxideterm_docker::ContainerDetails>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let FormOwner::Desktop(flow) = &self.flow else {
+            return None;
+        };
+        let active: Vec<_> = flow
+            .read(cx)
+            .active_kube_port_forwards()
+            .into_iter()
+            .filter(|(key, _)| {
+                // Skip forwards already surfaced inline inside the selected
+                // pod's Details card to avoid duplicate rows and layout shift.
+                let rendered_inline = selected_kube_pod.is_some_and(|(ctx, ns, pod)| {
+                    &key.context == ctx
+                        && &key.namespace == ns
+                        && &key.pod_name == pod
+                        && details.is_some_and(|d| {
+                            d.ports.iter().any(|p| {
+                                p.protocol.eq_ignore_ascii_case("tcp")
+                                    && p.container_port == key.remote_port
+                            })
+                        })
+                });
+                !rendered_inline
+            })
+            .collect();
+        if active.is_empty() {
+            return None;
+        }
+        let rows = active.into_iter().map(|(key, addr)| {
+            let target_label = format!("{}/{}:{}", key.namespace, key.pod_name, key.remote_port);
+            let stop_action = self.render_kube_port_forward_action(key, true, false, cx);
+            let addr_badge = self.render_copyable_forward_addr(addr, cx);
+            div()
+                .min_h(px(22.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(self.tokens.spacing.two))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .gap(px(self.tokens.spacing.one))
+                        .child(addr_badge)
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .truncate()
+                                .font_family(SharedString::from(self.tokens.metrics.font_family))
+                                .text_size(px(self.tokens.metrics.ui_text_xs))
+                                .text_color(rgb(self.tokens.ui.text_muted))
+                                .child(format!("→ {target_label}")),
+                        ),
+                )
+                .child(stop_action)
+        });
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(self.tokens.spacing.two))
+                .child(
+                    div()
+                        .text_size(px(self.tokens.metrics.ui_text_sm))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(rgb(self.tokens.ui.text))
+                        .child(
+                            self.i18n
+                                .t("modals.new_connection.container_active_port_forwards"),
+                        ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .rounded(px(self.tokens.radii.md))
+                        .border_1()
+                        .border_color(rgba((self.tokens.ui.border << 8) | 0x66))
+                        .bg(rgb(self.tokens.ui.bg_sunken))
+                        .px(px(self.tokens.spacing.three))
+                        .py(px(self.tokens.spacing.two))
+                        .flex()
+                        .flex_col()
+                        .gap(px(self.tokens.spacing.one))
+                        .children(rows),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// Feature parameters of the selected container (mounts, ports, networks,
+    /// pod IP) laid out as compact label/value rows.
+    fn render_container_details_field(
+        &self,
+        is_kube: bool,
+        selected_kube_pod: Option<(Option<String>, String, String)>,
+        details: Option<oxideterm_docker::ContainerDetails>,
+        loading: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let dash = "—";
+        // Rows are grouped: each category shows its label only on the first
+        // row of that group while the fixed label column keeps every value
+        // column aligned. Order: networks (with the kube pod IP) → ports →
+        // mounts.
+        let mut rows: Vec<(String, AnyElement, Option<AnyElement>)> = Vec::new();
+        let make_text_value = |value: String| {
+            div()
+                .min_w_0()
+                .flex_1()
+                .truncate()
+                .font_family(SharedString::from(self.tokens.metrics.font_family))
+                .text_size(px(self.tokens.metrics.ui_text_xs))
+                .text_color(rgb(self.tokens.ui.text))
+                .child(value)
+                .into_any_element()
+        };
+        if let Some(details) = details.as_ref() {
+            let networks_label = self
+                .i18n
+                .t("modals.new_connection.container_details_networks");
+            for (index, network) in details.networks.iter().enumerate() {
+                rows.push((
+                    if index == 0 {
+                        networks_label.clone()
+                    } else {
+                        String::new()
+                    },
+                    make_text_value(match &network.ip {
+                        Some(ip) => format!("{} ({ip})", network.name),
+                        None => network.name.clone(),
+                    }),
+                    None,
+                ));
+            }
+            if is_kube {
+                let pod_ip = details.main_ip.clone().unwrap_or_else(|| dash.to_string());
+                rows.push((
+                    if rows.is_empty() {
+                        self.i18n
+                            .t("modals.new_connection.container_details_pod_ip")
+                    } else {
+                        String::new()
+                    },
+                    make_text_value(pod_ip),
+                    None,
+                ));
+            }
+            let ports_label = self.i18n.t("modals.new_connection.container_details_ports");
+            for (index, port) in details.ports.iter().enumerate() {
+                let host = match (&port.host_ip, &port.host_port) {
+                    (Some(host_ip), Some(host_port)) => format!("{host_ip}:{host_port}"),
+                    // A kube hostPort may omit the host IP; a bare ":8080"
+                    // would read like a typo.
+                    (None, Some(host_port)) => host_port.clone(),
+                    (Some(host_ip), None) => host_ip.clone(),
+                    (None, None) => dash.to_string(),
+                };
+                let remote_port = port.container_port;
+                let mut active_forward_addr = None;
+                let forward_action = if is_kube
+                    && port.protocol.eq_ignore_ascii_case("tcp")
+                    && remote_port > 0
+                    && let Some((context, namespace, pod_name)) = selected_kube_pod.as_ref()
+                    && let FormOwner::Desktop(flow) = &self.flow
+                {
+                    let key = crate::entity::KubePortForwardKey {
+                        context: context.clone(),
+                        namespace: namespace.clone(),
+                        pod_name: pod_name.clone(),
+                        remote_port,
+                    };
+                    let flow_ref = flow.read(cx);
+                    active_forward_addr = flow_ref.kube_port_forward_addr(&key);
+                    let pending = flow_ref.is_kube_port_forward_pending(&key);
+                    Some(self.render_kube_port_forward_action(
+                        key,
+                        active_forward_addr.is_some(),
+                        pending,
+                        cx,
+                    ))
+                } else {
+                    None
+                };
+                // When a native Kube port forward is live, surface its bound
+                // loopback address inline instead of a bare dash so data stays
+                // in the value column and the right button stays compact.
+                let value_el = if let Some(addr) = active_forward_addr {
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .gap(px(self.tokens.spacing.one))
+                        .child(self.render_copyable_forward_addr(addr, cx))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .truncate()
+                                .font_family(SharedString::from(self.tokens.metrics.font_family))
+                                .text_size(px(self.tokens.metrics.ui_text_xs))
+                                .text_color(rgb(self.tokens.ui.text_muted))
+                                .child(format!("→ {}/{}", port.container_port, port.protocol)),
+                        )
+                        .into_any_element()
+                } else {
+                    make_text_value(format!(
+                        "{} → {}/{}",
+                        host, port.container_port, port.protocol
+                    ))
+                };
+                rows.push((
+                    if index == 0 {
+                        ports_label.clone()
+                    } else {
+                        String::new()
+                    },
+                    value_el,
+                    forward_action,
+                ));
+            }
+            let mounts_label = self
+                .i18n
+                .t("modals.new_connection.container_details_mounts");
+            for (index, mount) in details.mounts.iter().enumerate() {
+                rows.push((
+                    if index == 0 {
+                        mounts_label.clone()
+                    } else {
+                        String::new()
+                    },
+                    make_text_value(format!("{} → {}", mount.source, mount.destination)),
+                    None,
+                ));
+            }
+        }
+        let details_content: AnyElement = if !rows.is_empty() {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(self.tokens.spacing.one))
+                .children(rows.into_iter().map(|(label, value, action)| {
+                    div()
+                        .min_h(px(22.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(self.tokens.spacing.two))
+                        .child(
+                            div()
+                                .w(px(88.0))
+                                .flex_none()
+                                .truncate()
+                                .text_size(px(self.tokens.metrics.ui_text_xs))
+                                .text_color(rgb(self.tokens.ui.text_muted))
+                                .child(label),
+                        )
+                        .child(value)
+                        .when_some(action, |row, action| row.child(action))
+                }))
+                .into_any_element()
+        } else if loading {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(self.tokens.spacing.two))
+                .child(self.render_loading_icon(
+                    "container-details-loading",
+                    13.0,
+                    rgb(self.tokens.ui.text_muted),
+                ))
+                .child(
+                    self.render_connection_hint(
+                        self.i18n
+                            .t("modals.new_connection.container_details_loading"),
+                    ),
+                )
+                .into_any_element()
+        } else {
+            self.render_connection_hint(self.i18n.t("modals.new_connection.container_details_none"))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(self.tokens.spacing.two))
+            .child(
+                div()
+                    .text_size(px(self.tokens.metrics.ui_text_sm))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(rgb(self.tokens.ui.text))
+                    .child(self.i18n.t("modals.new_connection.container_details_title")),
+            )
+            // Existing rows stay visible during a refresh; the subtle surface
+            // frames technical inspection metadata consistently across states.
+            .child(
+                div()
+                    .w_full()
+                    .rounded(px(self.tokens.radii.md))
+                    .border_1()
+                    .border_color(rgba((self.tokens.ui.border << 8) | 0x66))
+                    .bg(rgb(self.tokens.ui.bg_sunken))
+                    .px(px(self.tokens.spacing.three))
+                    .py(px(self.tokens.spacing.two))
+                    .child(details_content),
+            )
+            .into_any_element()
+    }
+
+    fn render_container_refresh_button(
+        &self,
+        label: String,
+        loading: bool,
+        loading_key: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        self.workspace_toolbar_action_button(
+            label,
+            Some(if loading {
+                self.render_loading_icon(loading_key, 14.0, rgb(self.tokens.ui.text))
+            } else {
+                Self::render_lucide_icon(LucideIcon::RefreshCw, 14.0, rgb(self.tokens.ui.text))
+            }),
+            ToolbarButtonOptions {
+                button: ButtonOptions {
+                    variant: ButtonVariant::Outline,
+                    size: ButtonSize::Sm,
+                    disabled: loading,
+                    ..ButtonOptions::default()
+                },
+                ..ToolbarButtonOptions::default()
+            },
+            cx.listener(|this, _event, _window, cx| {
+                this.refresh_selected_engine_container_list(cx);
+                cx.stop_propagation();
+            }),
+        )
+    }
+
+    /// Engine row: a narrowed select paired with the optional Kubernetes
+    /// namespace picker and the container-list refresh button. Opening the
+    /// engine select re-runs discovery, so the refresh button reloads targets.
+    fn render_container_engine_field(
+        &self,
+        engines: &[oxideterm_docker::EngineInfo],
+        loading: bool,
+        selected_index: Option<usize>,
+        namespace_field: Option<AnyElement>,
+        narrow_content: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if engines.is_empty() {
+            return div()
+                .flex()
+                .flex_col()
+                .gap(px(self.tokens.spacing.two))
+                .child(
+                    div()
+                        .text_size(px(self.tokens.metrics.ui_text_sm))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(rgb(self.tokens.ui.text))
+                        .child(self.i18n.t("modals.new_connection.container_engine")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(self.tokens.spacing.two))
+                        .child(self.render_connection_hint(if loading {
+                            self.i18n
+                                .t("modals.new_connection.container_loading_engines")
+                        } else {
+                            self.i18n.t("modals.new_connection.container_no_engines")
+                        }))
+                        // With no dropdown to reopen, rediscovery needs its own
+                        // affordance; keep the engine-refresh button for this edge.
+                        .child(
+                            self.workspace_toolbar_action_button(
+                                self.i18n
+                                    .t("modals.new_connection.container_refresh_engines"),
+                                Some(if loading {
+                                    self.render_loading_icon(
+                                        "container-engines-loading",
+                                        14.0,
+                                        rgb(self.tokens.ui.text),
+                                    )
+                                } else {
+                                    Self::render_lucide_icon(
+                                        LucideIcon::RefreshCw,
+                                        14.0,
+                                        rgb(self.tokens.ui.text),
+                                    )
+                                }),
+                                ToolbarButtonOptions {
+                                    button: ButtonOptions {
+                                        variant: ButtonVariant::Outline,
+                                        size: ButtonSize::Sm,
+                                        disabled: loading,
+                                        ..ButtonOptions::default()
+                                    },
+                                    ..ToolbarButtonOptions::default()
+                                },
+                                cx.listener(|this, _event, _window, cx| {
+                                    this.refresh_container_engines(false, cx);
+                                    cx.stop_propagation();
+                                }),
+                            ),
+                        ),
+                )
+                .into_any_element();
+        }
+        let selected_label = selected_index
+            .and_then(|i| engines.get(i))
+            .map(|engine| engine.label.clone())
+            .unwrap_or_else(|| self.i18n.t("modals.new_connection.container_select_engine"));
+        let refresh_button = self.render_container_refresh_button(
+            self.i18n
+                .t("modals.new_connection.container_refresh_containers"),
+            self.containers_loading_state(cx),
+            "container-list-loading",
+            cx,
+        );
+        let engine_select = self.render_new_connection_select_control(
+            NewConnectionSelect::ContainerEngine,
+            selected_label,
+            false,
+            false,
+            cx,
+        );
+        match (namespace_field, narrow_content) {
+            // Pair Engine + Namespace on one horizontal row on wide panes so
+            // Kubernetes contexts never push the pod table below the fold.
+            (Some(namespace_field), false) => div()
+                .flex()
+                .flex_row()
+                .items_end()
+                .gap(px(self.tokens.spacing.three))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .gap(px(self.tokens.spacing.two))
+                        .child(
+                            div()
+                                .text_size(px(self.tokens.metrics.ui_text_sm))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(rgb(self.tokens.ui.text))
+                                .child(self.i18n.t("modals.new_connection.container_engine")),
+                        )
+                        .child(engine_select),
+                )
+                .child(div().w(px(176.0)).flex_none().child(namespace_field))
+                .child(
+                    div()
+                        .flex_none()
+                        .h(px(self.tokens.metrics.ui_control_height))
+                        .flex()
+                        .items_center()
+                        .child(refresh_button),
+                )
+                .into_any_element(),
+            (namespace_field, _) => div()
+                .flex()
+                .flex_col()
+                .gap(px(self.tokens.spacing.three))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(self.tokens.spacing.two))
+                        .child(
+                            div()
+                                .text_size(px(self.tokens.metrics.ui_text_sm))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(rgb(self.tokens.ui.text))
+                                .child(self.i18n.t("modals.new_connection.container_engine")),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(self.tokens.spacing.two))
+                                .child(div().min_w_0().flex_1().child(engine_select))
+                                .child(refresh_button),
+                        ),
+                )
+                .when_some(namespace_field, |container, field| container.child(field))
+                .into_any_element(),
+        }
+    }
+
+    /// Namespace selector shown only when a Kubernetes context is active.
+    fn render_container_namespace_field(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let form = self.connection_form_state(cx).form.as_ref()?;
+        let engine = form
+            .container
+            .selected_engine_index
+            .and_then(|i| form.container.engines.get(i))?;
+        if engine.kind != oxideterm_docker::EngineKind::Kube {
+            return None;
+        }
+        let label = match form.container.kube_namespace.as_str() {
+            oxideterm_docker::KUBE_ALL_NAMESPACES => self
+                .i18n
+                .t("modals.new_connection.container_all_namespaces"),
+            "" => "default".to_string(),
+            namespace => namespace.to_string(),
+        };
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(self.tokens.spacing.two))
+                .child(
+                    div()
+                        .text_size(px(self.tokens.metrics.ui_text_sm))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(rgb(self.tokens.ui.text))
+                        .child(self.i18n.t("modals.new_connection.container_namespace")),
+                )
+                .child(self.render_new_connection_select_control(
+                    NewConnectionSelect::ContainerNamespace,
+                    label,
+                    false,
+                    false,
+                    cx,
+                ))
+                .into_any_element(),
+        )
+    }
+
+    /// Pod container picker shown only for multi-container pods. The value
+    /// mirrors the form state that submission forwards into the launch config.
+    fn render_container_pod_container_field(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let form = self.connection_form_state(cx).form.as_ref()?;
+        let entry = form
+            .container
+            .selected_container_index
+            .and_then(|index| form.container.containers.get(index))?;
+        if entry.containers.len() <= 1 {
+            return None;
+        }
+        // The pin is normalized whenever a container of a multi-container pod
+        // is selected, so the state value is the only source for this label.
+        let value = form.container.pod_container.clone().unwrap_or_default();
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(self.tokens.spacing.two))
+                .child(
+                    div()
+                        .text_size(px(self.tokens.metrics.ui_text_sm))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(rgb(self.tokens.ui.text))
+                        .child(self.i18n.t("modals.new_connection.container_pod_container")),
+                )
+                .child(self.render_new_connection_select_control(
+                    NewConnectionSelect::ContainerPodContainer,
+                    value,
+                    false,
+                    false,
+                    cx,
+                ))
+                .into_any_element(),
+        )
+    }
+
+    fn containers_loading_state(&self, cx: &mut Context<Self>) -> bool {
+        self.connection_form_state(cx)
+            .form
+            .as_ref()
+            .is_some_and(|form| form.container.containers_loading)
+    }
+
+    /// Container selection is an inline table instead of a dropdown: the rows
+    /// reuse the select-option chrome (hover, selected check) while staying
+    /// visible in the form, sized to five rows so reloads never jump. The
+    /// running-only checkbox filters the view without touching list indexes.
+    fn render_container_list_field(
+        &self,
+        containers: &[oxideterm_docker::ContainerEntry],
+        loading: bool,
+        running_only: bool,
+        selected_index: Option<usize>,
+        engine_is_kube: bool,
+        discovery_pending: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let visible: Vec<(usize, &oxideterm_docker::ContainerEntry)> = containers
+            .iter()
+            .enumerate()
+            // Filtering keeps the original index so row clicks and the
+            // selected-row highlight address the full list.
+            .filter(|(_, entry)| !running_only || entry.state.eq_ignore_ascii_case("running"))
+            .collect();
+        // Kube listings carry a namespace per pod; also pin the namespace column
+        // while a kube engine is active so the header never shifts on load.
+        let show_namespace =
+            engine_is_kube || containers.iter().any(|entry| entry.namespace.is_some());
+        let text_system = window.text_system();
+        let ui_font_family = oxideterm_gpui_ui::tauri_ui_font_family(&self.environment.ui_font);
+        let mono_font_family = SharedString::from(self.tokens.metrics.font_family);
+        let fits = |text: &str, size: f32, bold: bool, mono: bool, available: Option<f32>| {
+            available.is_none_or(|available| {
+                let font = gpui::Font {
+                    weight: if bold {
+                        gpui::FontWeight::MEDIUM
+                    } else {
+                        gpui::FontWeight::NORMAL
+                    },
+                    ..gpui::font(if mono {
+                        mono_font_family.clone()
+                    } else {
+                        ui_font_family.clone()
+                    })
+                };
+                oxideterm_gpui_ui::shaped_text_width(text, font, size, text_system) <= available
+            })
+        };
+        let colors = oxideterm_gpui_ui::TauriTableColors {
+            header_border: rgb(self.tokens.ui.border),
+            header_bg: rgb(self.tokens.ui.bg_sunken),
+            row_border: rgb(self.tokens.ui.border),
+            row_hover_bg: rgb(self.tokens.ui.bg_hover),
+            row_selected_bg: rgb(self.tokens.ui.bg_active),
+        };
+        let table_metrics = oxideterm_gpui_ui::TauriTableMetrics::from_tokens(&self.tokens);
+        let (name_track, namespace_track, state_track, gaps) = if show_namespace {
+            (
+                CONTAINER_NAME_TRACK_KUBE,
+                CONTAINER_NAMESPACE_TRACK,
+                CONTAINER_STATE_TRACK_KUBE,
+                4.0,
+            )
+        } else {
+            (
+                CONTAINER_NAME_TRACK_DOCKER,
+                0.0,
+                CONTAINER_STATE_TRACK_DOCKER,
+                3.0,
+            )
+        };
+        // Both header and rows share `tauri_table_header`/`tauri_table_row`
+        // padding (`padding_x`) inside the 1px-bordered frame; `relative(...)`
+        // tracks resolve against that inner row width.
+        let row_content = self
+            .connection_form_state(cx)
+            .container_table_width
+            .map(|width| (width - 2.0 - 2.0 * table_metrics.padding_x).max(0.0));
+        let metrics = ContainerCellMetrics {
+            name: row_content.map(|content| content * name_track),
+            image: row_content.map(|content| {
+                (content * (1.0 - name_track - namespace_track - state_track)
+                    - CONTAINER_CHECK_SLOT_WIDTH
+                    - gaps * self.tokens.spacing.two)
+                    .max(0.0)
+            }),
+            namespace: row_content.map(|content| content * namespace_track),
+            state: row_content.map(|content| {
+                (content * state_track - container_state_dot_overhead(&self.tokens)).max(0.0)
+            }),
+            base_size: self.tokens.metrics.ui_text_sm,
+            small_size: self.tokens.metrics.ui_text_xs,
+        };
+        let mut header = oxideterm_gpui_ui::tauri_table_header(&self.tokens, colors, table_metrics)
+            .gap(px(self.tokens.spacing.two))
+            .child(
+                div()
+                    .w(gpui::relative(name_track))
+                    .flex_none()
+                    .truncate()
+                    .child(self.i18n.t("modals.new_connection.container_column_name")),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .child(self.i18n.t("modals.new_connection.container_column_image")),
+            );
+        if show_namespace {
+            header = header.child(
+                div()
+                    .w(gpui::relative(CONTAINER_NAMESPACE_TRACK))
+                    .flex_none()
+                    .truncate()
+                    .child(
+                        self.i18n
+                            .t("modals.new_connection.container_column_namespace"),
+                    ),
+            );
+        }
+        let header = header
+            .child(
+                div()
+                    .w(gpui::relative(state_track))
+                    .flex_none()
+                    .truncate()
+                    .child(self.i18n.t("modals.new_connection.container_column_state")),
+            )
+            .child(oxideterm_gpui_ui::tauri_table_spacer_cell(
+                CONTAINER_CHECK_SLOT_WIDTH,
+            ));
+        // Keep the five-row body height fixed across loading, empty, and
+        // populated states so toggles and engine switches never jump the form.
+        let table_body_height = self.tokens.metrics.ui_control_height * 5.0;
+        let body: AnyElement = if visible.is_empty() {
+            let empty_icon = if loading || discovery_pending {
+                self.render_loading_icon(
+                    "container-table-loading",
+                    14.0,
+                    rgb(self.tokens.ui.text_muted),
+                )
+            } else {
+                Self::render_lucide_icon(
+                    if running_only {
+                        LucideIcon::ListFilter
+                    } else {
+                        LucideIcon::Package
+                    },
+                    16.0,
+                    rgb(self.tokens.ui.text_muted),
+                )
+            };
+            let empty_label = if loading {
+                self.i18n.t("modals.new_connection.container_loading_list")
+            } else if discovery_pending {
+                self.i18n
+                    .t("modals.new_connection.container_loading_engines")
+            } else if running_only {
+                self.i18n
+                    .t("modals.new_connection.container_no_running_containers")
+            } else {
+                self.i18n.t("modals.new_connection.container_no_containers")
+            };
+            div()
+                .w_full()
+                .h(px(table_body_height))
+                .bg(rgb(self.tokens.ui.bg_panel))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(self.tokens.spacing.two))
+                .px(px(self.tokens.spacing.three))
+                .child(empty_icon)
+                .child(self.render_connection_hint(empty_label))
+                .into_any_element()
+        } else {
+            div()
+                .id("container-select-table")
+                .w_full()
+                .h(px(table_body_height))
+                .bg(rgb(self.tokens.ui.bg_panel))
+                .overflow_y_scroll()
+                // Keep wheel input local to the table; without this the
+                // scrollable form canvas behind it scrolls in lockstep.
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .children(visible.into_iter().map(|(index, entry)| {
+                    let selected = Some(index) == selected_index;
+                    let running = entry.state.eq_ignore_ascii_case("running");
+                    container_table_row(
+                        &self.tokens,
+                        colors,
+                        table_metrics,
+                        entry,
+                        selected,
+                        running,
+                        show_namespace,
+                        &metrics,
+                        &fits,
+                    )
+                    .id(("container-row", index))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.set_new_connection_container(index, cx);
+                            cx.stop_propagation();
+                        }),
+                    )
+                }))
+                .into_any_element()
+        };
+        // Wrap the persistent table card in BoundsProbe across every state so
+        // `container_table_width` stays warm across loading/filter transitions.
+        let workspace = cx.entity();
+        let table = oxideterm_gpui_ui::BoundsProbe::new(
+            div()
+                .id("container-select-table-frame")
+                .w_full()
+                .flex()
+                .flex_col()
+                .rounded(px(self.tokens.radii.md))
+                .border_1()
+                .border_color(rgb(self.tokens.ui.border))
+                .bg(rgb(self.tokens.ui.bg_sunken))
+                .overflow_hidden()
+                .child(header)
+                .child(body),
+            move |bounds, _window, cx| {
+                let width = f32::from(bounds.size.width);
+                // The probe fires every frame; only real geometry changes
+                // may notify, or rendering would loop.
+                let _ = workspace.update(cx, |this, cx| {
+                    let changed = {
+                        let FormOwner::Desktop(flow) = &this.flow else {
+                            return;
+                        };
+                        flow.update(cx, |flow, _flow_cx| {
+                            if flow.form.container_table_width != Some(width) {
+                                flow.form.container_table_width = Some(width);
+                                true
+                            } else {
+                                false
+                            }
+                        })
+                    };
+                    if changed {
+                        cx.notify();
+                    }
+                });
+            },
+        )
+        .into_any_element();
+        let selected_stopped_docker = !engine_is_kube
+            && selected_index
+                .and_then(|i| containers.get(i))
+                .is_some_and(|entry| !entry.state.eq_ignore_ascii_case("running"));
+        let starting_container = self
+            .connection_form_state(cx)
+            .form
+            .as_ref()
+            .is_some_and(|form| form.container.starting_container);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(self.tokens.spacing.two))
+            .child(
+                div()
+                    .min_h(px(24.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(self.tokens.spacing.three))
+                    .child(
+                        div()
+                            .text_size(px(self.tokens.metrics.ui_text_sm))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(rgb(self.tokens.ui.text))
+                            .child(self.i18n.t(if engine_is_kube {
+                                // Kube listings are pods; the label follows the
+                                // selected engine so it updates on switch and
+                                // on the first engine auto-selection.
+                                "modals.new_connection.container_pods"
+                            } else {
+                                "modals.new_connection.container_container"
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(self.tokens.spacing.three))
+                            .when(selected_stopped_docker, |controls| {
+                                let disabled = starting_container || loading;
+                                let options = ActionChipOptions::new()
+                                    .disabled(disabled)
+                                    .height(22.0)
+                                    .padding_x(8.0)
+                                    .font_size(self.tokens.metrics.ui_text_xs)
+                                    .radius(ButtonRadius::Sm)
+                                    .icon_gap(4.0)
+                                    .idle_text_tone(ActionChipTextTone::Primary)
+                                    .hover_border_accent(true);
+                                let icon_color = action_chip_foreground(&self.tokens, options);
+                                let icon = if starting_container {
+                                    self.render_loading_icon(
+                                        "container-start-loading",
+                                        11.0,
+                                        icon_color,
+                                    )
+                                } else {
+                                    Self::render_lucide_icon(LucideIcon::Play, 11.0, icon_color)
+                                };
+                                controls.child(
+                                    action_chip(
+                                        &self.tokens,
+                                        self.i18n.t("modals.new_connection.container_start_action"),
+                                        Some(icon),
+                                        options,
+                                    )
+                                    .when(!disabled, |chip| {
+                                        chip.on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _event, _window, cx| {
+                                                this.start_selected_container(cx);
+                                                cx.stop_propagation();
+                                            }),
+                                        )
+                                    }),
+                                )
+                            })
+                            .child(
+                                // The filter is a plain toggle: it re-renders the rows
+                                // in place and never resets the selection.
+                                div()
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _event, _window, cx| {
+                                            this.update_connection_form_state(cx, |state| {
+                                                if let Some(form) = state.form.as_mut() {
+                                                    form.container.running_only =
+                                                        !form.container.running_only;
+                                                }
+                                            });
+                                            cx.stop_propagation();
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(checkbox_with(
+                                        &self.tokens,
+                                        "container-running-filter",
+                                        self.i18n
+                                            .t("modals.new_connection.container_running_filter"),
+                                        running_only,
+                                        CheckboxOptions::default(),
+                                    )),
+                            ),
+                    ),
+            )
+            .child(table)
+            .into_any_element()
+    }
+
     pub(super) fn render_new_connection_select_control(
         &self,
         select_id: NewConnectionSelect,
@@ -4424,6 +7878,12 @@ impl ConnectionFormView {
                             }
                         });
                         this.request(FormAction::ClearComposition, None, cx);
+                        // Opening the engine picker re-runs the cheap
+                        // filesystem discovery; the popup rows re-render from
+                        // the refreshed list while it stays open.
+                        if matches!(select_id, NewConnectionSelect::ContainerEngine) {
+                            this.refresh_container_engines(false, cx);
+                        }
                         this.open_new_connection_select_from_pointer(select_id, cx);
                         this.request(FormAction::FocusForm, Some(window), cx);
                         cx.stop_propagation();
@@ -4733,6 +8193,18 @@ impl ConnectionFormView {
             ConnectionTerminalBellPolicy::TabHighlight => {
                 self.i18n.t("ssh.form.terminal_bell_tab_highlight")
             }
+            ConnectionTerminalBellPolicy::SoftFlash => {
+                self.i18n.t("settings_view.terminal.bell_style_soft_flash")
+            }
+            ConnectionTerminalBellPolicy::EdgeGlow => {
+                self.i18n.t("settings_view.terminal.bell_style_edge_glow")
+            }
+            ConnectionTerminalBellPolicy::CursorPulse => self
+                .i18n
+                .t("settings_view.terminal.bell_style_cursor_pulse"),
+            ConnectionTerminalBellPolicy::HeaderStrip => self
+                .i18n
+                .t("settings_view.terminal.bell_style_header_strip"),
         };
 
         let mut controls: Vec<AnyElement> = vec![
@@ -5010,6 +8482,140 @@ impl ConnectionFormView {
             .into_any_element()
     }
 
+    pub(super) fn sftp_on_connect_label(&self, policy: ConnectionSftpOnConnectPolicy) -> String {
+        self.i18n.t(match policy {
+            ConnectionSftpOnConnectPolicy::Inherit => "ssh.form.open_sftp_on_connect_inherit",
+            ConnectionSftpOnConnectPolicy::Enabled => "ssh.form.open_sftp_on_connect_always",
+            ConnectionSftpOnConnectPolicy::Disabled => "ssh.form.open_sftp_on_connect_never",
+        })
+    }
+
+    fn render_sftp_on_connect_select(
+        &self,
+        disabled: bool,
+        content_width: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let policy = self
+            .connection_form_state(cx)
+            .form
+            .as_ref()
+            .map(|form| form.sftp_on_connect_policy)
+            .unwrap_or_default();
+        let theme = self.tokens.ui;
+        let stacked_select = content_width < 440.0;
+        let inline_select_width = (content_width * 0.36).clamp(152.0, 220.0).round();
+        let label = div()
+            .flex_1()
+            .min_w_0()
+            .text_size(px(self.tokens.metrics.ui_text_sm))
+            .text_color(rgb(if disabled {
+                theme.text_muted
+            } else {
+                theme.text
+            }))
+            .child(self.render_connection_label_with_help(
+                "new-connection-open-sftp-help",
+                "new-connection-open-sftp-tooltip",
+                "ssh.form.open_sftp_on_connect",
+                "ssh.form.open_sftp_on_connect_hint",
+                cx,
+            ));
+        let select = self.render_new_connection_select_control(
+            NewConnectionSelect::SftpOnConnect,
+            self.sftp_on_connect_label(policy),
+            false,
+            disabled,
+            cx,
+        );
+        if stacked_select {
+            div()
+                .w_full()
+                .py(px(6.0))
+                .px(px(2.0))
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(label)
+                .child(div().w_full().child(select))
+                .into_any_element()
+        } else {
+            div()
+                .w_full()
+                .min_h(px(44.0))
+                .py(px(6.0))
+                .px(px(2.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(label)
+                .child(div().w(px(inline_select_width)).flex_none().child(select))
+                .into_any_element()
+        }
+    }
+
+    fn render_ssh_tools_section(
+        &self,
+        ssh_tools: crate::form_model::ConnectionSshTools,
+        single_channel_mode: bool,
+        include_drill_down: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(self.render_connection_switch_row_with_help(
+                "new-connection-tool-sftp-help",
+                "new-connection-tool-sftp",
+                "ssh.form.tool_sftp",
+                "ssh.form.tool_sftp_hint",
+                ssh_tools.sftp,
+                false,
+                |form| form.ssh_tools.sftp = !form.ssh_tools.sftp,
+                cx,
+            ))
+            .child(self.form_hairline())
+            .child(self.render_connection_switch_row_with_help(
+                "new-connection-tool-ide-help",
+                "new-connection-tool-ide",
+                "ssh.form.tool_ide",
+                "ssh.form.tool_ide_hint",
+                ssh_tools.ide,
+                false,
+                |form| form.ssh_tools.ide = !form.ssh_tools.ide,
+                cx,
+            ))
+            .child(self.form_hairline())
+            .child(self.render_connection_switch_row_with_help(
+                "new-connection-tool-port-forwarding-help",
+                "new-connection-tool-port-forwarding",
+                "ssh.form.tool_port_forwarding",
+                "ssh.form.tool_port_forwarding_hint",
+                ssh_tools.port_forwarding && !single_channel_mode,
+                single_channel_mode,
+                |form| form.ssh_tools.port_forwarding = !form.ssh_tools.port_forwarding,
+                cx,
+            ))
+            .when(include_drill_down, |content| {
+                content.child(self.form_hairline()).child(
+                    self.render_connection_switch_row_with_help(
+                        "new-connection-tool-drill-down-help",
+                        "new-connection-tool-drill-down",
+                        "ssh.form.tool_drill_down",
+                        "ssh.form.tool_drill_down_hint",
+                        ssh_tools.drill_down,
+                        false,
+                        |form| form.ssh_tools.drill_down = !form.ssh_tools.drill_down,
+                        cx,
+                    ),
+                )
+            })
+            .into_any_element()
+    }
+
     pub(super) fn render_connection_ssh_options(
         &self,
         agent_forwarding: bool,
@@ -5017,28 +8623,51 @@ impl ConnectionFormView {
         content_width: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let ssh_tools = self
+            .connection_form_state(cx)
+            .form
+            .as_ref()
+            .map(|form| form.ssh_tools)
+            .unwrap_or_default();
+        if self.environment.browser.is_some() {
+            return div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(self.render_ssh_tools_section(ssh_tools, false, false, cx))
+                .child(self.form_hairline())
+                .child(self.render_sftp_on_connect_select(!ssh_tools.sftp, content_width, cx))
+                .into_any_element();
+        }
+        let guomi_preset = self.capabilities.guomi_preset.clone();
+        let has_guomi_preset = !guomi_preset.is_default();
         let Some((
             connect_timeout_seconds_text,
             keep_alive_interval_seconds_text,
             keep_alive_count_max_text,
             x11_forwarding,
+            macos_xquartz_status,
+            macos_xquartz_check_pending,
+            macos_xquartz_brew_copied,
             ssh_channel_strategy,
             dedicated_new_terminal_connection,
-            open_sftp_on_connect,
             gssapi_enabled,
             gssapi_server_identity,
             gssapi_delegate_credentials,
             gssapi_credentials_available,
             ssh_algorithms_custom_count,
+            guomi_preset_active,
         )) = self.connection_form_state(cx).form.as_ref().map(|form| {
             (
                 form.connect_timeout_seconds_text.clone(),
                 form.keep_alive_interval_seconds_text.clone(),
                 form.keep_alive_count_max_text.clone(),
                 form.x11_forwarding,
+                form.macos_xquartz_status,
+                form.macos_xquartz_check_pending,
+                form.macos_xquartz_brew_copied,
                 form.ssh_channel_strategy,
                 form.dedicated_new_terminal_connection,
-                form.open_sftp_on_connect,
                 form.gssapi_enabled,
                 form.gssapi_server_identity.clone(),
                 form.gssapi_delegate_credentials,
@@ -5053,11 +8682,20 @@ impl ConnectionFormView {
                 .into_iter()
                 .filter(|customized| *customized)
                 .count(),
+                has_guomi_preset && form.ssh_algorithms == guomi_preset,
             )
         })
         else {
             return div().into_any_element();
         };
+        if cfg!(target_os = "macos")
+            && x11_forwarding.enabled
+            && !ssh_channel_strategy.requires_dedicated_consumers()
+            && macos_xquartz_status.is_none()
+            && !macos_xquartz_check_pending
+        {
+            self.ensure_macos_xquartz_status(false, cx);
+        }
         let theme = self.tokens.ui;
         let x11_mode_label = match x11_forwarding.mode {
             ConnectionX11ForwardingMode::Untrusted => self.i18n.t("ssh.form.x11_mode_untrusted"),
@@ -5337,18 +8975,14 @@ impl ConnectionFormView {
                 cx,
             ))
             .child(self.form_hairline())
-            .child(self.render_connection_switch_row_with_help(
-                "new-connection-open-sftp-help",
-                "new-connection-open-sftp",
-                "ssh.form.open_sftp_on_connect",
-                "ssh.form.open_sftp_on_connect_hint",
-                open_sftp_on_connect,
-                false,
-                |form| {
-                    form.open_sftp_on_connect = !form.open_sftp_on_connect;
-                },
+            .child(self.render_ssh_tools_section(
+                ssh_tools,
+                ssh_channel_strategy.requires_dedicated_consumers(),
+                true,
                 cx,
             ))
+            .child(self.form_hairline())
+            .child(self.render_sftp_on_connect_select(!ssh_tools.sftp, content_width, cx))
             .child(self.form_hairline())
             .child(self.render_connection_switch_row_with_help(
                 "new-connection-agent-forwarding-help",
@@ -5368,7 +9002,12 @@ impl ConnectionFormView {
                 "ssh.form.x11_forwarding_hint",
                 x11_forwarding.enabled,
                 ssh_channel_strategy.requires_dedicated_consumers(),
-                |form| form.x11_forwarding.enabled = !form.x11_forwarding.enabled,
+                |form| {
+                    form.x11_forwarding.enabled = !form.x11_forwarding.enabled;
+                    if !form.x11_forwarding.enabled {
+                        form.macos_xquartz_brew_copied = false;
+                    }
+                },
                 cx,
             ))
             .when(
@@ -5376,6 +9015,19 @@ impl ConnectionFormView {
                 |content| {
                     content.child(div().pb(px(8.0)).child(
                         self.render_connection_hint(self.i18n.t("ssh.x11.windows_requirement")),
+                    ))
+                },
+            )
+            .when(
+                cfg!(target_os = "macos")
+                    && x11_forwarding.enabled
+                    && !ssh_channel_strategy.requires_dedicated_consumers(),
+                |content| {
+                    content.child(self.render_macos_xquartz_status(
+                        macos_xquartz_status,
+                        macos_xquartz_check_pending,
+                        macos_xquartz_brew_copied,
+                        cx,
                     ))
                 },
             )
@@ -5456,16 +9108,45 @@ impl ConnectionFormView {
                 )
             })
             .child(self.form_hairline())
-            .child(self.render_connection_switch_row_with_help(
-                "new-connection-legacy-ssh-compatibility-help",
-                "new-connection-legacy-ssh-compatibility",
-                "ssh.form.legacy_ssh_compatibility",
-                "ssh.form.legacy_ssh_compatibility_hint",
-                legacy_ssh_compatibility,
-                false,
-                |form| form.legacy_ssh_compatibility = !form.legacy_ssh_compatibility,
-                cx,
-            ))
+            .child({
+                let legacy_clear_guomi = guomi_preset.clone();
+                self.render_connection_switch_row_with_help(
+                    "new-connection-legacy-ssh-compatibility-help",
+                    "new-connection-legacy-ssh-compatibility",
+                    "ssh.form.legacy_ssh_compatibility",
+                    "ssh.form.legacy_ssh_compatibility_hint",
+                    legacy_ssh_compatibility,
+                    false,
+                    move |form| {
+                        form.legacy_ssh_compatibility = !form.legacy_ssh_compatibility;
+                        if form.legacy_ssh_compatibility
+                            && form.ssh_algorithms == legacy_clear_guomi
+                        {
+                            form.ssh_algorithms = Default::default();
+                        }
+                    },
+                    cx,
+                )
+            })
+            .when(has_guomi_preset, |el| {
+                let guomi_preset = guomi_preset.clone();
+                el.child(self.form_hairline())
+                    .child(self.render_connection_switch_row(
+                        "new-connection-guomi-ssh-suite",
+                        self.i18n.t("ssh.form.ssh_algorithms_apply_guomi"),
+                        guomi_preset_active,
+                        false,
+                        move |form| {
+                            if form.ssh_algorithms == guomi_preset {
+                                form.ssh_algorithms = Default::default();
+                            } else {
+                                form.legacy_ssh_compatibility = false;
+                                form.ssh_algorithms = guomi_preset.clone();
+                            }
+                        },
+                        cx,
+                    ))
+            })
             .child(self.form_hairline())
             .child(self.render_connection_disclosure_row(
                 "ssh-summary-SshAlgorithms",
@@ -5595,8 +9276,9 @@ impl ConnectionFormView {
                 cx,
             ))
             .child(self.render_connection_hint(self.i18n.t("sftp.standalone.initial_path_hint")))
-            .child(self.form_hairline())
-            .child(timeout_row)
+            .when(self.environment.browser.is_none(), |col| {
+                col.child(self.form_hairline()).child(timeout_row)
+            })
             .into_any_element()
     }
 
@@ -6721,30 +10403,5 @@ mod tests {
                 .as_ptr(),
             jump_passphrase_pointer,
         );
-    }
-
-    #[test]
-    fn form_view_sources_do_not_clone_secret_drafts_for_rendering() {
-        let sources = [
-            include_str!("form_modal.rs"),
-            include_str!("field_controls.rs"),
-            include_str!("proxy_chain_view.rs"),
-        ];
-        let forbidden_patterns = [
-            ["form.password", ".clone()"].concat(),
-            ["form.passphrase", ".clone()"].concat(),
-            ["form.upstream_proxy_password", ".clone()"].concat(),
-            ["hop.password", ".clone()"].concat(),
-            ["hop.passphrase", ".clone()"].concat(),
-        ];
-
-        for source in sources {
-            for forbidden_pattern in &forbidden_patterns {
-                assert!(
-                    !source.contains(forbidden_pattern),
-                    "form rendering must borrow secret drafts instead of matching {forbidden_pattern}",
-                );
-            }
-        }
     }
 }

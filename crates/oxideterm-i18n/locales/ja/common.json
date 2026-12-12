@@ -3,6 +3,10 @@
     "required": "接続する前に Mosh プラグインをインストールまたは有効にしてください。",
     "ready": "Mosh プラグインはインストール済みで有効です。"
   },
+  "et_plugin": {
+    "required": "接続する前に Eternal Terminal プラグインをインストールまたは有効化してください。",
+    "ready": "Eternal Terminal プラグインはインストールされ有効です。"
+  },
   "file_preview": {
     "entry_file_offset": "エントリーポイントのファイル位置",
     "subject": "主体",
@@ -120,6 +124,7 @@
     "placeholder": "検索または user@host を入力...",
     "no_results": "結果が見つかりません",
     "section_commands": "コマンド",
+    "section_quick_commands": "クイックコマンド",
     "section_connections": "保存済み接続",
     "section_sessions": "アクティブセッション",
     "quick_connect": "クイック接続",
@@ -142,9 +147,10 @@
     "placeholder_commands": "コマンドを検索...",
     "placeholder_sessions": "開いているタブを検索...",
     "placeholder_connections": "保存済み接続を検索...",
+    "placeholder_quick_commands": "クイックコマンドを検索...",
     "section_recent": "最近使用",
     "section_plugins": "プラグインコマンド",
-    "mode_hint": "> コマンド, @ タブ, # 接続",
+    "mode_hint": "> コマンド, ! クイックコマンド, @ タブ, # 接続",
     "cmd_next_tab": "次のタブ",
     "cmd_prev_tab": "前のタブ",
     "cmd_close_other_tabs": "他のタブを閉じる",
@@ -172,6 +178,9 @@
     "cmd_open_runtime": "ダッシュボードを開く",
     "cmd_health_check": "ヘルスチェックを実行",
     "health_result": "{{healthy}}/{{total}} 接続が正常",
+    "cmd_demo_session_status": "デモ端末の状態を表示",
+    "demo_session_status": "稼働中のデモ端末：{{total}} 件中 {{running}} 件",
+    "gateway_auth_unavailable": "このゲートウェイは SSH パスワードに対応していません。",
     "cmd_shell_launcher": "シェルランチャー",
     "cmd_detach_terminal": "ターミナルを切り離す",
     "cmd_cleanup_dead": "無効なセッションを削除",
@@ -220,6 +229,7 @@
     "status_connecting": "接続中"
   },
   "topology": {
+    "demo_workspace": "このデモワークスペースで使用中の SSH ホストとファイル接続先。",
     "button_title": "トポロジビュー",
     "title": "接続マトリックス",
     "system_status": "システムステータス: オンライン",
@@ -243,10 +253,28 @@
       "navigate_session": "アクティブセッションに移動",
       "new_terminal": "新規ターミナル",
       "open_sftp": "SFTPを開く",
-      "close_hint": "外側をクリックして閉じる"
+      "close_hint": "外側をクリックして閉じる",
+      "open_forwards": "ポートフォワードを開く",
+      "open_ide": "リモート IDE を開く",
+      "disconnect": "切断"
     },
     "controls": {
       "instructions": "スクロールでズーム · ドラッグでパン · ノードをダブルクリックでメニュー"
+    },
+    "canvas": {
+      "local_machine": "ローカル",
+      "no_forwards_session": "アクティブセッション · 転送なし",
+      "jump_hop_prefix": "経由 #",
+      "forwards_running": "{{active}} 件の転送が稼働中 · {{nodes}} ノード",
+      "filter_all": "すべて",
+      "filter_forwards": "転送",
+      "filter_attention": "要注意",
+      "fit_view": "全体表示",
+      "reset_layout": "レイアウトをリセット",
+      "zoom_in": "拡大",
+      "zoom_out": "縮小",
+      "new_connection": "新規接続",
+      "attention_title": "注意が必要な接続"
     }
   },
   "shortcuts_modal": {
@@ -298,6 +326,7 @@
     "marketplace_all": "すべて",
     "marketplace_updates_only": "更新可能のみ",
     "manager_title": "プラグイン管理",
+    "browser_catalog_description": "デスクトップ版の公式プラグインカタログを閲覧できます。ブラウザーのワークスペースではプラグインは実行されません。",
     "manager_description": "インストール済みプラグインの管理とレジストリの閲覧",
     "compatibility_title": "互換性",
     "manager_compatibility_notice": "ネイティブプラグインはマニフェスト、WASM、または別プロセスを使用できます。Tauri 版の旧 JavaScript プラグインは引き続き確認またはアンインストールできますが、ネイティブ版では実行できません。",
@@ -312,6 +341,7 @@
     "cloud_sync": {
       "causal": {
         "password_mismatch": "現在のパスワードは、この同期領域で使用したものと一致しません。元のパスワードを入力して保存してから、パスワードを変更してください。忘れた場合は、新しい名前空間を指定して、この端末の設定をアップロードしてください。",
+        "ssh_login_material_pending": "更新後の SSH パスワードまたは鍵のパスフレーズがないため、この端末の認証情報を保持しました。両方の端末で機密性の高い認証情報の同期を有効にし、更新元の端末を同期してから、ここで再試行してください。",
         "protocol_upgrade_required": "同期サーバーを新しいクラウド同期プロトコルに対応したバージョンに更新してから、再度同期してください。",
         "password_change_pending": "パスワードの変更が未完了です。前回入力した新しいパスワードで再試行してください。",
         "change_password": "同期パスワードを変更",
@@ -340,7 +370,11 @@
         "configuration": "設定",
         "protected": "保護された値",
         "current": "このデバイス",
-        "conflict_hint": "競合する項目のバージョンを選んでください。未選択の項目はこのデバイスの現在の値を保持します。"
+        "conflict_hint": "競合する項目のバージョンを選んでください。未選択の項目はこのデバイスの現在の値を保持します。",
+        "keep_all_current": "すべて現在を保持",
+        "use_all_remote": "すべてリモートを使用",
+        "field_presence": "存在状態",
+        "unresolved_remaining": "残り {{count}} 件の競合"
       },
       "panel_title": "Oxide クラウド同期",
       "backend": {
@@ -360,7 +394,8 @@
         "checking": "リモート確認中",
         "remote_update": "リモート更新あり",
         "conflict": "同期コンフリクト",
-        "error": "同期エラー"
+        "error": "同期エラー",
+        "unsaved_changes": "未保存の変更"
       },
       "actions": {
         "open_tab": "クラウド同期を開く",
@@ -385,7 +420,8 @@
         "microsoft_oauth_login": "Microsoft ログイン",
         "google_oauth_login": "Google ログイン",
         "import_local": "ローカルファイルからインポート",
-        "export_local": "ローカルファイルへエクスポート"
+        "export_local": "ローカルファイルへエクスポート",
+        "open_configure": "設定を開く"
       },
       "fields": {
         "backend": "バックエンド",
@@ -428,7 +464,9 @@
         "local_backup": "ローカルのバックアップと復元",
         "local_backup_description": "クラウド同期を設定せずに、暗号化された .oxide ファイルをバックアップまたは復元します。",
         "notes": "注意事項",
-        "version_info": "バージョン情報"
+        "version_info": "バージョン情報",
+        "encryption": "エンドツーエンド暗号化",
+        "diagnostics": "診断と同期対象"
       },
       "guide": {
         "webdav_title": "推奨の WebDAV 設定",
@@ -506,6 +544,7 @@
         "sync_ble_profiles": "BLE プロファイルを同期",
         "sync_telnet_profiles": "Telnet プロファイルを同期",
         "sync_mosh_profiles": "Mosh プロファイルを同期",
+        "sync_et_profiles": "Eternal Terminal プロファイルを同期",
         "sync_remote_desktop_profiles": "リモートデスクトップ接続を同期",
         "sync_app_settings": "アプリ設定を同期",
         "include_local_terminal_env_vars": "ローカル端末の環境変数を含める",
@@ -516,7 +555,8 @@
         "github_oauth_client_id": "GitHub OAuth Client ID",
         "microsoft_oauth_client_id": "Microsoft OAuth クライアント ID",
         "microsoft_access_token": "Microsoft アクセストークン",
-        "google_oauth_client_id": "Google OAuth クライアント ID"
+        "google_oauth_client_id": "Google OAuth クライアント ID",
+        "sync_container_profiles": "コンテナプロファイルを同期"
       },
       "auth": {
         "bearer": "Bearer",
@@ -550,13 +590,15 @@
         "ble_profiles_detail": "BLE デバイスプロファイルが含まれます。",
         "telnet_profiles_detail": "Telnet 接続プロファイルが含まれます。",
         "mosh_profiles_detail": "端末固有の認証情報を除いた Mosh 接続プロファイルが含まれます。",
+        "et_profiles_detail": "Eternal Terminal 接続プロファイルはデバイスローカルの認証情報なしで含まれます。",
         "app_settings_sections_detail": "選択済みセクション: {{sections}}",
         "app_settings_disabled_detail": "現在の同期範囲ではアプリケーション設定は除外されています。",
         "plugin_settings_all_detail": "同期可能なすべてのプラグイン設定が含まれます。",
         "plugin_settings_selected_detail": "選択済みプラグイン: {{plugins}}",
         "plugin_settings_disabled_detail": "現在の同期範囲ではプラグイン設定は除外されています。",
         "sensitive_credentials_enabled_detail": "暗号化された機密資格情報オブジェクトが含まれます。",
-        "sensitive_credentials_disabled_detail": "接続パスワード、鍵パスフレーズ、管理対象秘密鍵、AI キー、権限昇格資格情報は、機密資格情報同期を有効にするまで除外されます。"
+        "sensitive_credentials_disabled_detail": "接続パスワード、鍵パスフレーズ、管理対象秘密鍵、AI キー、権限昇格資格情報は、機密資格情報同期を有効にするまで除外されます。",
+        "container_profiles_detail": "コンテナ接続プロファイルが含まれます。"
       },
       "notes": {
         "upload_only": "自動同期はアップロードのみ行います。リモートの更新は常にユーザーの確認が必要です。",
@@ -594,6 +636,7 @@
         "missing_s3_access_key_id": "同期を実行する前に、S3 Access Key ID を設定してください。",
         "missing_s3_secret_access_key": "同期を実行する前に、S3 Secret Access Key を設定してください。",
         "missing_sync_password": "アップロードまたはインポートを実行する前に、同期パスワードを設定してください。",
+        "sync_decryption_failed": "リモートの同期データを復号できませんでした。同期パスワードが他のデバイスで設定したものと一致しているか確認してください（WebDAV などのアカウントパスワードではありません）。リモートファイルが破損していないかも確認してください。",
         "remote_changed_before_upload": "リモートのスナップショットが変更されています。アップロードする前に、プルしてプレビューしてください。",
         "remote_update_conflict_hint": "リモートリビジョン {{revision}} がローカルの記録と一致せず、ローカルに未同期の変更があります。",
         "etag_conflict_detected": "アップロード中にリモートのスナップショットが変更されました。リモートを確認してから再試行してください。",
@@ -724,6 +767,7 @@
         "ble_profiles_label": "BLE プロファイル",
         "telnet_profiles_label": "Telnet プロファイル",
         "mosh_profiles_label": "Mosh プロファイル",
+        "et_profiles_label": "Eternal Terminal プロファイル",
         "will_import": "インポート対象",
         "will_merge": "マージ対象",
         "will_replace": "置換対象",
@@ -745,6 +789,7 @@
         "toggle_ble_profiles": "BLE プロファイルをインポート ({{count}})",
         "toggle_telnet_profiles": "Telnet プロファイルをインポート ({{count}})",
         "toggle_mosh_profiles": "Mosh プロファイルをインポート ({{count}})",
+        "toggle_et_profiles": "Eternal Terminal プロファイルをインポート（{{count}}）",
         "toggle_remote_desktop_profiles": "リモートデスクトップ接続をインポート ({{count}})",
         "section_field_count": "{{count}} 項目",
         "section_general": "一般",
@@ -770,7 +815,9 @@
         "sensitive_summary_title": "機密資格情報",
         "profile_credential_actions": "{{name}}：保存済み認証情報 {{stored}} 件、削除要求 {{cleared}} 件。",
         "sensitive_remote_summary": "リモートの暗号化資格情報には {{connections}} 件の接続レコードと {{portableSecrets}} 件のポータブルシークレットが含まれます。値は常に非表示です。",
-        "sensitive_upload_summary": "{{passwords}} 件のパスワード、{{keyPassphrases}} 件の鍵パスフレーズ、{{managedKeys}} 件の管理鍵、{{managedKeyPassphrases}} 件の管理鍵パスフレーズ、{{portableSecrets}} 件のポータブルシークレットをアップロードします。"
+        "sensitive_upload_summary": "{{passwords}} 件のパスワード、{{keyPassphrases}} 件の鍵パスフレーズ、{{managedKeys}} 件の管理鍵、{{managedKeyPassphrases}} 件の管理鍵パスフレーズ、{{portableSecrets}} 件のポータブルシークレットをアップロードします。",
+        "container_profiles_label": "コンテナプロファイル",
+        "toggle_container_profiles": "コンテナプロファイルをインポート ({{count}})"
       },
       "confirm": {
         "import_title": "リモートスナップショットをインポートしますか？",
@@ -817,6 +864,7 @@
       },
       "history_empty": "同期履歴はまだありません。",
       "native_description": "OxideTerm 向けの暗号化されたセルフホスト同期。",
+      "browser_preview": "設定のプレビューです。変更はこのページ内にのみ反映され、データは同期されません。",
       "native_scope_summary": "既定で同期されるアプリ セクション: {{sections}}。",
       "native_service_pending": "組み込み同期サービスを互換レイヤーに接続しています。",
       "native_service_ready": "組み込み同期サービスは互換レイヤーに接続されています。",
@@ -916,6 +964,7 @@
         "protocols": "プロトコル",
         "parameters": "パラメーター",
         "confirmation": "確認ポリシー",
+        "send_enter": "Enter を送信",
         "port_path": "シリアルポートパス",
         "baud_rate": "ボーレート",
         "data_bits": "データビット",
@@ -934,7 +983,10 @@
         "tls_mode": "TLS モード",
         "tls_verification": "TLS 検証",
         "tls_server_name": "TLS サーバー名",
-        "setting_field": "設定フィールド"
+        "setting_field": "設定フィールド",
+        "container_name": "コンテナ名",
+        "engine": "エンジン",
+        "launch_mode": "起動モード"
       },
       "tabs": {
         "overview": "概要",
@@ -943,11 +995,21 @@
       },
       "overview": {
         "recent_history": "最近のアクティビティ",
-        "view_all_history": "すべての履歴を表示"
+        "view_all_history": "すべての履歴を表示",
+        "setup_title": "クラウド同期はまだ設定されていません",
+        "setup_description": "ストレージバックエンドを選択し暗号化パスワードを設定すると、デバイス間で接続と設定を同期できます。"
       }
     },
     "refresh": "更新",
     "open_plugins_dir": "ディレクトリを開く",
+    "local_import": "パッケージをインポート",
+    "local_import_inspecting": "プラグインアーカイブを検証中...",
+    "local_import_confirm": "インストール",
+    "local_import_replace_confirm": "上書きインストール",
+    "local_import_permissions": "要求される権限:",
+    "local_import_error": "プラグインパッケージのインポートに失敗しました: {{error}}",
+    "offline_marketplace_title": "オフラインモードではマーケットプレイスを利用できません",
+    "offline_marketplace_desc": "オンラインカタログへの接続は無効です。ローカルの .zip または .tar.gz プラグインパッケージをインポートしてください。",
     "wasm_runtime_unavailable": "この OxideTerm ビルドでは Wasm プラグインはサポートされていません。",
     "empty_title": "インストール済みプラグイン",
     "empty_description": "~/.oxideterm/plugins/ にプラグインフォルダを配置して始めましょう。",
@@ -1151,7 +1213,7 @@
     "internal_ownership_title": "ノード単位の所有権",
     "internal_ownership_description": "ひとつのターミナルを閉じても、無関係な SFTP、フォワーディング、編集、Host Tools の処理が暗黙に終了することはなくなりました。",
     "internal_security_title": "Pure Rust SSH と安全性を高めたシークレット管理",
-    "internal_security_description": "russh と ring、厳格なホストキー検証、OS キーチェーンへの保存、明確なシークレット境界が、従来のトランスポート層に代わります。",
+    "internal_security_description": "russh と aws-lc-rs、厳格なホストキー検証、OS キーチェーンへの保存、明確なシークレット境界が、従来のトランスポート層に代わります。",
     "internal_plugins_title": "ネイティブプラグイン基盤",
     "internal_plugins_description": "ネイティブマニフェスト、Wasm、プロセスランタイムが、従来の WebView ベースのプラグイン実行経路に代わります。",
     "internal_sync_title": "クラウド同期を標準搭載",
@@ -1215,6 +1277,9 @@
     "quick_start_desc": "すぐに始めましょう — ローカルターミナルを開く、サーバーに接続する、既存の SSH 設定をインポートする。",
     "open_terminal": "ターミナルを開く",
     "open_terminal_desc": "ローカルシェルセッションを起動",
+    "demo_terminal_desc": "デモワークスペースでターミナルを開く",
+    "browser_save_failed": "設定を保存できませんでした。このサイトでのデータ保存を許可して、もう一度お試しください。",
+    "gateway_terminal_desc": "接続中のゲートウェイでターミナルを開く",
     "new_connection": "新規接続",
     "new_connection_desc": "SSH サーバーに接続",
     "import_apps": "他のアプリからインポート",
@@ -1404,6 +1469,9 @@
     "confirm_close_all_desc": "{{count}} 個のタブをすべて閉じますか？アクティブな接続は切断されます。",
     "confirm_close_other_title": "他のタブを閉じる",
     "confirm_close_other_desc": "他の {{count}} 個のタブを閉じますか？アクティブな接続は切断されます。",
+    "web_close_tabs": "{{count}} 個のタブを閉じますか？ 閉じたタブの端末は出力を受信しなくなります。",
+    "close_terminals": "端末を閉じる",
+    "close_terminals_desc": "これらの端末（{{count}} 個）を閉じますか？ ほかのペインは開いたままになります。",
     "confirm_close_tabs_to_right_title": "右側のタブを閉じる",
     "confirm_close_tabs_to_right_desc": "右側の {{count}} 個のタブを閉じますか？アクティブな SSH セッションは切断されます。",
     "send_to_background": "バックグラウンドに送る",
@@ -1412,6 +1480,7 @@
   "remote_desktop": {
     "rdp_preview_title": "RDP プレビュー",
     "vnc_preview_title": "VNC プレビュー",
+    "spice_preview_title": "SPICE プレビュー",
     "provider_missing": "リモートデスクトッププロバイダーを利用できません。",
     "plugin_ready": "リモートデスクトップのプラグインはインストール済みで有効です。",
     "plugin_required": "接続する前にリモートデスクトップのプラグインをインストールまたは有効にしてください。",
@@ -1422,6 +1491,9 @@
     "resize_unknown": "サイズ変更は未検出",
     "fit_current_window": "現在のウィンドウに合わせる",
     "follow_window_size": "ウィンドウサイズに追従",
+    "stretch_to_fill": "ウィンドウに合わせて引き伸ばす",
+    "local_cursor": "ローカルポインターを使う",
+    "pointer_captured_release": "Esc キーでポインターを解放",
     "current_remote_size": "現在のリモートサイズ",
     "common_resolutions": "一般的な解像度",
     "size_unavailable": "サイズを取得できません",
@@ -1442,14 +1514,14 @@
     "capability_extended_mouse": "拡張マウスボタン",
     "capability_lock_sync": "ロックキー同期",
     "disconnect": "切断",
-    "certificate_unknown_title": "リモートデスクトップサーバー証明書を確認",
-    "certificate_unknown_description": "このサーバー証明書はまだ信頼されていません。資格情報を送信する前に SHA-256 フィンガープリントを照合してください。",
-    "certificate_changed_title": "リモートデスクトップサーバー証明書が変更されました",
-    "certificate_changed_description": "証明書が保存済みのフィンガープリントと一致しません。サーバーの変更または傍受の可能性があります。",
+    "certificate_unknown_title": "リモートデスクトップサーバーの確認",
+    "certificate_unknown_description": "資格情報を送信する前に、管理者に SHA-256 指紋を確認してください。",
+    "certificate_changed_title": "サーバーの指紋が変わりました",
+    "certificate_changed_description": "保存した指紋と一致しません。続行する前にサーバーの身元を確認してください。",
     "certificate_endpoint": "エンドポイント: {{endpoint}}",
     "certificate_presented_fingerprint": "提示された SHA-256 フィンガープリント",
     "certificate_saved_fingerprint": "保存済みの SHA-256 フィンガープリント",
-    "certificate_remember": "このデバイスで証明書を記憶する",
+    "certificate_remember": "この端末に指紋を保存",
     "certificate_trust": "信頼して続行",
     "vnc_anonymous_tls_title": "VNC サーバーの ID を検証できません",
     "vnc_anonymous_tls_description": "接続は暗号化されていますが、匿名 TLS では接続先サーバーの正当性を確認できません。この接続先とネットワークを信頼できる場合のみ続行してください。",
@@ -1481,7 +1553,31 @@
     "file_download_failed_remote": "VNC サーバーが要求されたファイルを提供できませんでした",
     "file_download_failed_local": "リモートファイルをローカルに保存できませんでした",
     "file_download_failed_protocol": "VNC ファイル転送の応答が無効でした",
-    "file_download_canceled": "リモートファイルのダウンロードをキャンセルしました"
+    "file_download_canceled": "リモートファイルのダウンロードをキャンセルしました",
+    "view_only_badge": "表示のみ",
+    "waiting_first_frame_title": "最初のリモートフレームを待機中",
+    "waiting_first_frame_desc": "ヘルパーは接続済みですが、デスクトップフレームがまだ届いていません。",
+    "frame_incomplete_title": "リモートフレームが不完全です",
+    "frame_incomplete_desc": "フレームバッファキャッシュを利用できませんでした。",
+    "status_idle": "リモートデスクトップは待機中です",
+    "status_connecting": "リモートデスクトップを開いています",
+    "status_reconnecting": "リモートデスクトップに再接続しています",
+    "status_disconnected": "リモートデスクトップが切断されました",
+    "status_default": "リモートデスクトップ",
+    "error_title": "リモートデスクトップに失敗しました",
+    "error_default_desc": "ヘルパーから接続失敗が報告されました。",
+    "spice_mount_iso": "ISO をマウント",
+    "spice_eject_iso": "ISO を取り出し",
+    "spice_upload_files": "ファイルを送信",
+    "spice_usb_devices": "USB デバイス",
+    "spice_usb_empty": "リダイレクト可能な USB デバイスはありません",
+    "spice_display_tuning": "表示設定",
+    "spice_image_compression": "画像圧縮",
+    "spice_video_codec": "ビデオコーデック",
+    "capability_spice_webdav": "WebDAV 共有フォルダ",
+    "capability_spice_usb_cdrom": "仮想 CD-ROM",
+    "capability_spice_usb_redirection": "USB リダイレクト",
+    "capability_spice_file_upload": "ファイル送信"
   },
   "portable_bootstrap": {
     "title": "ポータブルモード",
@@ -1500,6 +1596,20 @@
     "setup_pending": "ポータブルキーストアを作成しています...",
     "unlock_submit": "解除して続行",
     "unlock_pending": "ポータブルデータを解除しています..."
+  },
+  "vault_bootstrap": {
+    "title": "ローカル認証情報保管庫",
+    "setup_description": "システムのキーチェーンを利用できません。認証情報を保護するため、6 文字以上のマスターパスワードを設定してください。",
+    "unlock_description": "マスターパスワードを入力して、保存した認証情報のロックを解除してください。",
+    "retry_description": "この保管庫はシステムのキーチェーンで保護されています。キーチェーンのロックを解除するか、アクセスできる状態にしてから、もう一度お試しください。",
+    "password_label": "マスターパスワード",
+    "confirm_password_label": "マスターパスワードの確認",
+    "setup_pending": "保管庫を作成しています...",
+    "unlock_pending": "保管庫のロックを解除しています...",
+    "retry_submit": "システムのキーチェーンで再試行",
+    "retry_pending": "キーチェーンへのアクセスを再試行しています...",
+    "retry_failed": "システムのキーチェーンをまだ利用できません。",
+    "restart_required": "OxideTerm を再起動してワークスペースを開いてください。"
   },
   "local_session": {
     "directory": "開始ディレクトリ",

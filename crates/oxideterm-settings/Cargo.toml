@@ -5,15 +5,17 @@ workspace = true
 name = "oxideterm-settings"
 edition.workspace = true
 license.workspace = true
-version.workspace = true
-
+version = "0.1.0"
 [dependencies]
+oxideterm-environment = { path = "../oxideterm-environment" }
 anyhow.workspace = true
+oxideterm-plugin-manifest = { path = "../oxideterm-plugin-manifest" }
 oxideterm-render-policy = { path = "../oxideterm-render-policy" }
 oxideterm-terminal-semantic = { path = "../oxideterm-terminal-semantic", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 sys-locale.workspace = true
+tracing.workspace = true
 uuid.workspace = true
 web-time.workspace = true
 
@@ -21,6 +23,7 @@ web-time.workspace = true
 oxideterm-audit = { path = "../oxideterm-audit" }
 oxideterm-atomic-file = { path = "../oxideterm-atomic-file" }
 oxideterm-portable-runtime = { path = "../oxideterm-portable-runtime" }
+zeroize.workspace = true
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 uuid = { workspace = true, features = ["js"] }

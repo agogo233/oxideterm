@@ -219,6 +219,8 @@
       "telnet_control": "Controle Telnet",
       "mosh_connect": "Conectar Mosh",
       "mosh_disconnect": "Desconectar Mosh",
+      "et_connect": "Conectar Eternal Terminal",
+      "et_disconnect": "Desconectar Eternal Terminal",
       "serial_connect": "Conectar porta serial",
       "serial_disconnect": "Desconectar porta serial",
       "serial_send": "Enviar dados seriais",
@@ -279,6 +281,7 @@
       "host_trust_add": "Confiar na chave do host",
       "host_trust_remove": "Remover chave de host confiável",
       "connection_dispatch_receive": "Receber solicitação de conexão",
+      "show_target": "Mostrar no espaço de trabalho",
       "audit_view": "Ver auditoria",
       "credential_delete": "Excluir credencial",
       "ssh_node_state": "Alterar estado do nó SSH",
@@ -353,6 +356,7 @@
       "rdp": "RDP",
       "vnc": "VNC",
       "mosh": "Mosh",
+      "et": "Eternal Terminal",
       "telnet": "Telnet"
     },
     "objects": {
@@ -369,6 +373,7 @@
       "serial_profiles": "Perfis seriais",
       "telnet_profiles": "Perfis Telnet",
       "mosh_profiles": "Perfis Mosh",
+      "et_profiles": "Perfis Eternal Terminal",
       "sftp_profiles": "Perfis SFTP",
       "remote_desktop_profiles": "Perfis de área de trabalho remota",
       "ftp_profiles": "Perfis FTP"

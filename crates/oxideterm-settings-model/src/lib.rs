@@ -5,10 +5,11 @@
 //!
 //! This crate owns non-GPUI settings page behavior: AI profile mutations,
 //! provider refresh DTOs, reconnect option models, knowledge import rules,
-//! cloud sync form drafts, plugin setting draft conversion, and compact
-//! view-model helpers.
+//! cloud sync form drafts, plugin setting draft conversion, theme import and
+//! export, and compact view-model helpers.
 
 pub mod ai;
+pub mod browser_preferences;
 pub mod cloud_sync_form;
 pub mod input_draft;
 pub mod knowledge;

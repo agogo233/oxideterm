@@ -40,10 +40,9 @@ pub fn structured_manifest_format_supported(format: Option<&str>) -> bool {
     )
 }
 
-pub const MAX_REMOTE_SNAPSHOT_BYTES: usize = 10 * 1024 * 1024;
-pub const MAX_ROLLBACK_BACKUP_BYTES: usize = 2 * 1024 * 1024;
-pub const MAX_ROLLBACK_BACKUPS: usize = 5;
-pub const MAX_SYNC_HISTORY: usize = 50;
+pub const MAX_REMOTE_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_ROLLBACK_BACKUPS: usize = 20;
+pub const MAX_SYNC_HISTORY: usize = 200;
 pub const PREVIEW_RECORD_LIMIT: usize = 8;
 
 pub const APP_SECTION_GENERAL: &str = "general";
@@ -263,11 +262,15 @@ pub struct RawSyncScope {
     #[serde(default)]
     pub sync_serial_profiles: Option<bool>,
     #[serde(default)]
+    pub sync_container_profiles: Option<bool>,
+    #[serde(default)]
     pub sync_ble_profiles: Option<bool>,
     #[serde(default)]
     pub sync_telnet_profiles: Option<bool>,
     #[serde(default)]
     pub sync_mosh_profiles: Option<bool>,
+    #[serde(default)]
+    pub sync_et_profiles: Option<bool>,
     #[serde(default)]
     pub sync_remote_desktop_profiles: Option<bool>,
     #[serde(default)]
@@ -296,11 +299,15 @@ pub struct SyncScope {
     #[serde(default = "default_true")]
     pub sync_serial_profiles: bool,
     #[serde(default = "default_true")]
+    pub sync_container_profiles: bool,
+    #[serde(default = "default_true")]
     pub sync_ble_profiles: bool,
     #[serde(default = "default_true")]
     pub sync_telnet_profiles: bool,
     #[serde(default = "default_true")]
     pub sync_mosh_profiles: bool,
+    #[serde(default = "default_true")]
+    pub sync_et_profiles: bool,
     #[serde(default = "default_true")]
     pub sync_remote_desktop_profiles: bool,
     #[serde(default)]
@@ -335,11 +342,15 @@ pub struct LocalSyncMetadata {
     #[serde(default)]
     pub serial_profiles_revision: Option<String>,
     #[serde(default)]
+    pub container_profiles_revision: Option<String>,
+    #[serde(default)]
     pub ble_profiles_revision: Option<String>,
     #[serde(default)]
     pub telnet_profiles_revision: Option<String>,
     #[serde(default)]
     pub mosh_profiles_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub et_profiles_revision: Option<String>,
     #[serde(default)]
     pub remote_desktop_profiles_revision: Option<String>,
     #[serde(default)]
@@ -364,11 +375,15 @@ pub struct StructuredLocalState {
     #[serde(default)]
     pub serial_profiles: Option<String>,
     #[serde(default)]
+    pub container_profiles: Option<String>,
+    #[serde(default)]
     pub ble_profiles: Option<String>,
     #[serde(default)]
     pub telnet_profiles: Option<String>,
     #[serde(default)]
     pub mosh_profiles: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub et_profiles: Option<String>,
     #[serde(default)]
     pub remote_desktop_profiles: Option<String>,
     #[serde(default)]
@@ -391,11 +406,15 @@ pub struct StructuredDirtySections {
     #[serde(default)]
     pub serial_profiles: bool,
     #[serde(default)]
+    pub container_profiles: bool,
+    #[serde(default)]
     pub ble_profiles: bool,
     #[serde(default)]
     pub telnet_profiles: bool,
     #[serde(default)]
     pub mosh_profiles: bool,
+    #[serde(default)]
+    pub et_profiles: bool,
     #[serde(default)]
     pub remote_desktop_profiles: bool,
     #[serde(default)]
@@ -426,11 +445,15 @@ pub struct StructuredSectionRevisions {
     #[serde(default)]
     pub serial_profiles: Option<String>,
     #[serde(default)]
+    pub container_profiles: Option<String>,
+    #[serde(default)]
     pub ble_profiles: Option<String>,
     #[serde(default)]
     pub telnet_profiles: Option<String>,
     #[serde(default)]
     pub mosh_profiles: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub et_profiles: Option<String>,
     #[serde(default)]
     pub remote_desktop_profiles: Option<String>,
     #[serde(default)]
@@ -453,11 +476,15 @@ pub struct StructuredApplySelection {
     #[serde(default)]
     pub serial_profiles: bool,
     #[serde(default)]
+    pub container_profiles: bool,
+    #[serde(default)]
     pub ble_profiles: bool,
     #[serde(default)]
     pub telnet_profiles: bool,
     #[serde(default)]
     pub mosh_profiles: bool,
+    #[serde(default)]
+    pub et_profiles: bool,
     #[serde(default)]
     pub remote_desktop_profiles: bool,
     #[serde(default)]
@@ -490,11 +517,15 @@ pub struct StructuredManifestSections {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub serial_profiles: Option<StructuredObjectEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container_profiles: Option<StructuredObjectEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ble_profiles: Option<StructuredObjectEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub telnet_profiles: Option<StructuredObjectEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mosh_profiles: Option<StructuredObjectEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub et_profiles: Option<StructuredObjectEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub standalone_sftp_profiles: Option<StructuredObjectEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -559,6 +590,9 @@ pub fn normalize_sync_scope(
         sync_serial_profiles: scope
             .and_then(|scope| scope.sync_serial_profiles)
             .unwrap_or(true),
+        sync_container_profiles: scope
+            .and_then(|scope| scope.sync_container_profiles)
+            .unwrap_or(true),
         sync_ble_profiles: scope
             .and_then(|scope| scope.sync_ble_profiles)
             .unwrap_or(true),
@@ -567,6 +601,9 @@ pub fn normalize_sync_scope(
             .unwrap_or(true),
         sync_mosh_profiles: scope
             .and_then(|scope| scope.sync_mosh_profiles)
+            .unwrap_or(true),
+        sync_et_profiles: scope
+            .and_then(|scope| scope.sync_et_profiles)
             .unwrap_or(true),
         sync_remote_desktop_profiles: scope
             .and_then(|scope| scope.sync_remote_desktop_profiles)
@@ -647,6 +684,10 @@ pub fn build_structured_local_state(
             .sync_serial_profiles
             .then(|| local_metadata.serial_profiles_revision.clone())
             .flatten(),
+        container_profiles: scope
+            .sync_container_profiles
+            .then(|| local_metadata.container_profiles_revision.clone())
+            .flatten(),
         ble_profiles: scope
             .sync_ble_profiles
             .then(|| local_metadata.ble_profiles_revision.clone())
@@ -658,6 +699,10 @@ pub fn build_structured_local_state(
         mosh_profiles: scope
             .sync_mosh_profiles
             .then(|| local_metadata.mosh_profiles_revision.clone())
+            .flatten(),
+        et_profiles: scope
+            .sync_et_profiles
+            .then(|| local_metadata.et_profiles_revision.clone())
             .flatten(),
         remote_desktop_profiles: scope
             .sync_remote_desktop_profiles
@@ -690,6 +735,9 @@ pub fn compute_structured_dirty_sections(
         serial_profiles: scope.sync_serial_profiles
             && current_state.serial_profiles
                 != baseline_state.and_then(|state| state.serial_profiles.clone()),
+        container_profiles: scope.sync_container_profiles
+            && current_state.container_profiles
+                != baseline_state.and_then(|state| state.container_profiles.clone()),
         ble_profiles: scope.sync_ble_profiles
             && current_state.ble_profiles
                 != baseline_state.and_then(|state| state.ble_profiles.clone()),
@@ -699,6 +747,9 @@ pub fn compute_structured_dirty_sections(
         mosh_profiles: scope.sync_mosh_profiles
             && current_state.mosh_profiles
                 != baseline_state.and_then(|state| state.mosh_profiles.clone()),
+        et_profiles: scope.sync_et_profiles
+            && current_state.et_profiles
+                != baseline_state.and_then(|state| state.et_profiles.clone()),
         remote_desktop_profiles: scope.sync_remote_desktop_profiles
             && current_state.remote_desktop_profiles
                 != baseline_state.and_then(|state| state.remote_desktop_profiles.clone()),
@@ -756,9 +807,11 @@ pub fn compute_structured_dirty_sections(
         || dirty_sections.forwards
         || dirty_sections.quick_commands
         || dirty_sections.serial_profiles
+        || dirty_sections.container_profiles
         || dirty_sections.ble_profiles
         || dirty_sections.telnet_profiles
         || dirty_sections.mosh_profiles
+        || dirty_sections.et_profiles
         || dirty_sections.remote_desktop_profiles
         || dirty_sections.sensitive_credentials
         || dirty_sections.app_settings.values().any(|dirty| *dirty)
@@ -813,6 +866,11 @@ pub fn build_manifest_section_revisions(
             .serial_profiles
             .as_ref()
             .map(|entry| entry.revision.clone()),
+        container_profiles: manifest
+            .sections
+            .container_profiles
+            .as_ref()
+            .map(|entry| entry.revision.clone()),
         ble_profiles: manifest
             .sections
             .ble_profiles
@@ -826,6 +884,11 @@ pub fn build_manifest_section_revisions(
         mosh_profiles: manifest
             .sections
             .mosh_profiles
+            .as_ref()
+            .map(|entry| entry.revision.clone()),
+        et_profiles: manifest
+            .sections
+            .et_profiles
             .as_ref()
             .map(|entry| entry.revision.clone()),
         remote_desktop_profiles: manifest
@@ -872,6 +935,9 @@ pub fn merge_structured_baseline(
     if selection.serial_profiles {
         merged.serial_profiles = next_state.serial_profiles.clone();
     }
+    if selection.container_profiles {
+        merged.container_profiles = next_state.container_profiles.clone();
+    }
     if selection.ble_profiles {
         merged.ble_profiles = next_state.ble_profiles.clone();
     }
@@ -880,6 +946,9 @@ pub fn merge_structured_baseline(
     }
     if selection.mosh_profiles {
         merged.mosh_profiles = next_state.mosh_profiles.clone();
+    }
+    if selection.et_profiles {
+        merged.et_profiles = next_state.et_profiles.clone();
     }
     if selection.remote_desktop_profiles {
         merged.remote_desktop_profiles = next_state.remote_desktop_profiles.clone();
@@ -921,6 +990,9 @@ pub fn count_structured_upload_plan_units(
     if scope.sync_serial_profiles {
         total += usize::from(local_metadata.serial_profiles_revision.is_some());
     }
+    if scope.sync_container_profiles {
+        total += usize::from(local_metadata.container_profiles_revision.is_some());
+    }
     if scope.sync_ble_profiles {
         total += usize::from(local_metadata.ble_profiles_revision.is_some());
     }
@@ -929,6 +1001,9 @@ pub fn count_structured_upload_plan_units(
     }
     if scope.sync_mosh_profiles {
         total += usize::from(local_metadata.mosh_profiles_revision.is_some());
+    }
+    if scope.sync_et_profiles {
+        total += usize::from(local_metadata.et_profiles_revision.is_some());
     }
     if scope.sync_remote_desktop_profiles {
         total += usize::from(local_metadata.remote_desktop_profiles_revision.is_some());
@@ -976,6 +1051,10 @@ pub fn serial_profiles_object_path(revision: &str) -> String {
     format!("structured/serial-profiles/{revision}.json")
 }
 
+pub fn container_profiles_object_path(revision: &str) -> String {
+    format!("structured/container-profiles/{revision}.json")
+}
+
 pub fn ble_profiles_object_path(revision: &str) -> String {
     format!("structured/ble-profiles/{revision}.json")
 }
@@ -986,6 +1065,10 @@ pub fn telnet_profiles_object_path(revision: &str) -> String {
 
 pub fn mosh_profiles_object_path(revision: &str) -> String {
     format!("structured/mosh-profiles/{revision}.json")
+}
+
+pub fn et_profiles_object_path(revision: &str) -> String {
+    format!("structured/et-profiles/{revision}.json")
 }
 
 pub fn standalone_sftp_profiles_object_path(revision: &str) -> String {
@@ -1233,9 +1316,11 @@ mod tests {
             forwards: Some("fwd-1".into()),
             quick_commands: None,
             serial_profiles: None,
+            container_profiles: None,
             ble_profiles: None,
             telnet_profiles: None,
             mosh_profiles: None,
+            et_profiles: None,
             remote_desktop_profiles: None,
             sensitive_credentials: None,
             app_settings: BTreeMap::from([
@@ -1341,9 +1426,11 @@ mod tests {
             forwards: Some("fwd-old".into()),
             quick_commands: None,
             serial_profiles: None,
+            container_profiles: None,
             ble_profiles: None,
             telnet_profiles: None,
             mosh_profiles: None,
+            et_profiles: None,
             remote_desktop_profiles: None,
             sensitive_credentials: None,
             app_settings: BTreeMap::from([
@@ -1357,9 +1444,11 @@ mod tests {
             forwards: Some("fwd-new".into()),
             quick_commands: None,
             serial_profiles: None,
+            container_profiles: None,
             ble_profiles: None,
             telnet_profiles: None,
             mosh_profiles: None,
+            et_profiles: None,
             remote_desktop_profiles: None,
             sensitive_credentials: None,
             app_settings: BTreeMap::from([

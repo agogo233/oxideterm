@@ -23,6 +23,9 @@ impl WorkspaceApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !pane.read(cx).can_open_shell_ide() {
+            return;
+        }
         let existing = self
             .ide_workspace
             .read(cx)
@@ -56,13 +59,14 @@ impl WorkspaceApp {
         else {
             return;
         };
+        let fallback_cwd = self.pane_default_project_directory(pane_id, cx);
         let source_session = pane.read(cx).shared_session();
         let prompt = choice_dialog(
             self.tokens,
             ChoiceDialog {
                 title: self.i18n.t("terminal.shell_ide.convert"),
                 description: Some(self.i18n.t("terminal.shell_ide.confirm")),
-                choices: [
+                choices: vec![
                     self.i18n.t("terminal.shell_ide.commands"),
                     self.i18n.t("terminal.shell_ide.agent"),
                 ],
@@ -107,6 +111,7 @@ impl WorkspaceApp {
                             .get(&pane_id)
                             .ok_or(ShellOpenError::Failed)?;
                         if current != &pane
+                            || !pane.read(cx).can_open_shell_ide()
                             || !Arc::ptr_eq(&source_session, &pane.read(cx).shared_session())
                         {
                             return Err(ShellOpenError::Failed);
@@ -132,7 +137,7 @@ impl WorkspaceApp {
                     channel.retain_terminal(owner);
                     let mut released = channel.release_receiver();
                     let opened = fs
-                        .from_shell_channel(channel, access, Some(progress_tx))
+                        .from_shell_channel(channel, access, fallback_cwd, Some(progress_tx))
                         .await;
                     if opened.is_err() {
                         // A transport error can precede its asynchronous PTY cleanup.

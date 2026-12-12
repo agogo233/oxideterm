@@ -15,7 +15,6 @@ use oxideterm_terminal_graphics::TerminalGraphicsEvent;
 
 mod activity;
 mod backpressure;
-mod command_sender;
 mod history;
 #[cfg(test)]
 mod logical_context;
@@ -51,11 +50,7 @@ pub use tmux::{
 };
 
 pub use activity::TerminalActivityReceiver;
-pub use alacritty_terminal::term::TermMode;
-pub use command_sender::{
-    TerminalSenderFrame, TerminalSenderInputMode, TerminalSenderPacing, TerminalSenderPlan,
-    TerminalSenderPlanError, build_terminal_sender_plan,
-};
+pub use alacritty_terminal::term::{TermMode, UnicodeWidthPolicy};
 pub use editor_integration::{
     EMACS_FREE_TYPE_INTEGRATION_SOURCE, TerminalEditorApplication, TerminalEditorCapabilities,
     TerminalEditorClipboardEvent, TerminalEditorClipboardOperation, TerminalEditorIntegrationEvent,
@@ -68,6 +63,7 @@ pub use local_command::{
 };
 pub use local_shell::{
     LocalCommand, LocalPtyConfig, ShellInfo, default_shell, is_shell_executable, scan_shells,
+    scan_shells_fast,
 };
 pub use local_shell_integration::TerminalCwdIntegrationLaunchState;
 pub use oxideterm_modem_transfer::{
@@ -81,6 +77,10 @@ pub use oxideterm_terminal_emulator::{
     TerminalImageSnapshot, TerminalLogicalContext, TerminalLogicalContextRow,
     TerminalLogicalMember, TerminalRow, TerminalSearchMatch, TerminalSearchRange, TerminalSnapshot,
     TerminalStyleOrigin, TerminalUnderlineStyle,
+};
+pub use oxideterm_terminal_encoding::command_sender::{
+    TerminalSenderFrame, TerminalSenderInputMode, TerminalSenderPacing, TerminalSenderPlan,
+    TerminalSenderPlanError, build_terminal_sender_plan,
 };
 pub use oxideterm_terminal_encoding::{
     EncodingMismatchDetector, TERMINAL_ENCODINGS, TerminalEncoding,
@@ -98,7 +98,8 @@ pub use remote_shell_integration::{
     remove_remote_shell_integration,
 };
 pub use search::{
-    TerminalSearchOptions, TerminalSearchQuery, TerminalSearchResult, TerminalSearchSource,
+    TerminalFindContextRow, TerminalFindResult, TerminalSearchOptions, TerminalSearchQuery,
+    TerminalSearchResult, TerminalSearchSource,
 };
 pub use selection::TerminalSelectionRange;
 // Re-exported so UI layers can hold the scan adapter without depending on
@@ -111,10 +112,12 @@ pub use session::{
 pub use session::{
     BleConnectionStatus, BleGattCharacteristicInfo, BleGattError, BleGattHandle,
     BleGattServiceInfo, BleResolveError, BleResolveStage, BleResolvedLink, BleSessionConfig,
-    MoshConnectionStatus, MoshPredictionDisplay, MoshTerminalConfig, SerialControlLine,
-    SerialControlState, SerialDisplayMode, SerialError, SerialErrorCode, SerialFlowControl,
-    SerialLineEnding, SerialParity, SerialPortInfo, SerialRuntimeOptions, SerialSendMode,
-    SerialSessionConfig, SshPtySession, SshSessionConfig, TelnetControlCommand, TelnetLineEndings,
+    DockerExecSessionConfig, EtConnectionStatus, EtTerminalConfig, EtTerminalSession,
+    EtTerminalStatus, EtTunnelStatus, MoshConnectionStatus, MoshPredictionDisplay,
+    MoshTerminalConfig, ObservedInputOutcome, SerialControlLine, SerialControlState,
+    SerialDisplayMode, SerialError, SerialErrorCode, SerialFlowControl, SerialLineEnding,
+    SerialParity, SerialPortInfo, SerialRuntimeOptions, SerialSendMode, SerialSessionConfig,
+    SshPtySession, SshSessionConfig, SshShellReadiness, TelnetControlCommand, TelnetLineEndings,
     TelnetLoginCredentials, TelnetSessionConfig, TerminalDrainBudget, TerminalDrainReport,
     TerminalMagicKind, TerminalOutputProcessor, TerminalResize, TerminalSession,
     TerminalSessionBackend, TerminalSessionKind, TerminalSessionStatus,
@@ -133,6 +136,7 @@ pub use shell_integration::{
 };
 
 pub use oxideterm_terminal_emulator::TerminalPalette;
+pub use oxideterm_terminal_emulator::terminal_image_data_bytes;
 use oxideterm_terminal_emulator::{
     TerminalGraphicsState, TerminalSize,
     convert::{
@@ -154,10 +158,7 @@ use oxideterm_terminal_emulator::search::append_grid_line_text;
 use oxideterm_terminal_emulator::search::search_logical_line_matches;
 pub(crate) use oxideterm_terminal_emulator::search::search_matches_from_term;
 use process::{ProcessState, TerminalSignal, signal_process_group};
-#[cfg(windows)]
-use process_lifecycle::WindowsTerminalJob;
-#[cfg(not(windows))]
-use process_lifecycle::cleanup_local_pty_process_tree;
+use process_lifecycle::LocalPtyProcessTree;
 
 fn desktop_graphics_state() -> TerminalGraphicsState {
     TerminalGraphicsState::with_error_reporter(

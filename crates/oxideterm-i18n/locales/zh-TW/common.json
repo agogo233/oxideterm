@@ -3,6 +3,10 @@
     "required": "連線前請安裝或啟用 Mosh 外掛。",
     "ready": "Mosh 外掛已安裝並啟用。"
   },
+  "et_plugin": {
+    "required": "請先安裝或啟用 Eternal Terminal 外掛後再連線。",
+    "ready": "Eternal Terminal 外掛已安裝並啟用。"
+  },
   "file_preview": {
     "entry_file_offset": "進入點檔案偏移",
     "subject": "主體",
@@ -120,6 +124,7 @@
     "placeholder": "搜尋或輸入 user@host...",
     "no_results": "無匹配結果",
     "section_commands": "指令",
+    "section_quick_commands": "快捷命令",
     "section_connections": "已儲存連線",
     "section_sessions": "活躍工作階段",
     "quick_connect": "快速連線",
@@ -142,9 +147,10 @@
     "placeholder_commands": "搜尋命令...",
     "placeholder_sessions": "搜尋已開啟的標籤頁...",
     "placeholder_connections": "搜尋已儲存的連線...",
+    "placeholder_quick_commands": "搜尋快捷命令...",
     "section_recent": "最近使用",
     "section_plugins": "外掛命令",
-    "mode_hint": "輸入 > 命令, @ 標籤頁, # 連線",
+    "mode_hint": "輸入 > 命令, ! 快捷命令, @ 標籤頁, # 連線",
     "cmd_next_tab": "下一個分頁",
     "cmd_prev_tab": "上一個分頁",
     "cmd_close_other_tabs": "關閉其他分頁",
@@ -172,6 +178,9 @@
     "cmd_open_runtime": "開啟儀表板",
     "cmd_health_check": "執行健康檢查",
     "health_result": "{{healthy}}/{{total}} 個連線正常",
+    "cmd_demo_session_status": "查看示範終端機狀態",
+    "demo_session_status": "執行中的示範終端機：{{running}} / {{total}}",
+    "gateway_auth_unavailable": "此閘道不支援傳遞 SSH 密碼。",
     "cmd_shell_launcher": "Shell 啟動器",
     "cmd_detach_terminal": "分離終端",
     "cmd_cleanup_dead": "清理失效工作階段",
@@ -220,6 +229,7 @@
     "status_connecting": "連線中"
   },
   "topology": {
+    "demo_workspace": "目前示範工作區使用的 SSH 主機及檔案端點。",
     "button_title": "拓撲檢視",
     "title": "連線矩陣",
     "system_status": "系統狀態：線上",
@@ -243,10 +253,28 @@
       "navigate_session": "導覽至使用中的工作階段",
       "new_terminal": "新增終端機",
       "open_sftp": "開啟 SFTP",
-      "close_hint": "點擊外部以關閉"
+      "close_hint": "點擊外部以關閉",
+      "open_forwards": "開啟連接埠轉發",
+      "open_ide": "開啟遠端 IDE",
+      "disconnect": "中斷連線"
     },
     "controls": {
       "instructions": "捲動縮放 · 拖曳平移 · 雙擊節點開啟選單"
+    },
+    "canvas": {
+      "local_machine": "此電腦",
+      "no_forwards_session": "活躍工作階段 · 無連接埠轉發",
+      "jump_hop_prefix": "跳板 #",
+      "forwards_running": "{{active}} 條轉發執行中 · {{nodes}} 個活躍節點",
+      "filter_all": "全部",
+      "filter_forwards": "轉發",
+      "filter_attention": "異常",
+      "fit_view": "符合檢視",
+      "reset_layout": "重設版面",
+      "zoom_in": "放大",
+      "zoom_out": "縮小",
+      "new_connection": "新增連線",
+      "attention_title": "需要注意的連線"
     }
   },
   "shortcuts_modal": {
@@ -298,6 +326,7 @@
     "marketplace_all": "全部",
     "marketplace_updates_only": "僅顯示可更新",
     "manager_title": "外掛管理器",
+    "browser_catalog_description": "可瀏覽桌面版官方外掛目錄。瀏覽器工作區不會執行外掛。",
     "manager_description": "管理已安裝的外掛並瀏覽外掛倉庫",
     "compatibility_title": "相容性說明",
     "manager_compatibility_notice": "原生外掛可以使用外掛清單、WASM 或獨立處理程序。Tauri 版本的舊版 JavaScript 外掛仍可檢視或解除安裝，但無法在原生版本中執行。",
@@ -312,6 +341,7 @@
     "cloud_sync": {
       "causal": {
         "password_mismatch": "目前密碼與此同步空間已使用的密碼不一致。請填回原密碼並儲存，再變更同步密碼；若已忘記原密碼，請改用新的命名空間，再上傳本機設定。",
+        "ssh_login_material_pending": "缺少新版 SSH 登入憑證的密碼或金鑰密語，已保留本機憑證。請在兩台裝置上啟用敏感憑證同步，先同步來源裝置，再於本機重試。",
         "protocol_upgrade_required": "請將同步伺服器升級至支援新版雲端同步協定的版本，然後重新同步。",
         "password_change_pending": "上次密碼變更尚未完成，請使用上次的新密碼重試。",
         "change_password": "變更同步密碼",
@@ -340,7 +370,11 @@
         "configuration": "設定",
         "protected": "受保護的內容",
         "current": "目前裝置",
-        "conflict_hint": "請選擇衝突欄位的版本。未選擇的衝突會保留目前裝置的值。"
+        "conflict_hint": "請選擇衝突欄位的版本。未選擇的衝突會保留目前裝置的值。",
+        "keep_all_current": "全部保留本機",
+        "use_all_remote": "全部採用遠端",
+        "field_presence": "存在狀態",
+        "unresolved_remaining": "尚餘 {{count}} 項衝突待選擇"
       },
       "panel_title": "Oxide 雲端同步",
       "backend": {
@@ -360,7 +394,8 @@
         "checking": "正在檢查遠端",
         "remote_update": "發現遠端更新",
         "conflict": "同步衝突",
-        "error": "同步錯誤"
+        "error": "同步錯誤",
+        "unsaved_changes": "有未儲存變更"
       },
       "actions": {
         "open_tab": "開啟雲端同步",
@@ -385,7 +420,8 @@
         "microsoft_oauth_login": "Microsoft 登入",
         "google_oauth_login": "Google 登入",
         "import_local": "從本機檔案匯入",
-        "export_local": "匯出到本機檔案"
+        "export_local": "匯出到本機檔案",
+        "open_configure": "前往設定"
       },
       "fields": {
         "backend": "後端類型",
@@ -428,7 +464,9 @@
         "local_backup": "本機備份與還原",
         "local_backup_description": "無需設定雲端同步，即可透過加密的 .oxide 檔案備份或還原資料。",
         "notes": "注意事項",
-        "version_info": "版本資訊"
+        "version_info": "版本資訊",
+        "encryption": "端對端加密",
+        "diagnostics": "診斷與涵蓋說明"
       },
       "guide": {
         "webdav_title": "建議的 WebDAV 設定",
@@ -506,6 +544,7 @@
         "sync_ble_profiles": "同步 BLE 設定",
         "sync_telnet_profiles": "同步 Telnet 設定",
         "sync_mosh_profiles": "同步 Mosh 設定",
+        "sync_et_profiles": "同步 Eternal Terminal 設定檔",
         "sync_remote_desktop_profiles": "同步遠端桌面連線",
         "sync_app_settings": "同步應用程式設定",
         "include_local_terminal_env_vars": "包含本機終端環境變數",
@@ -516,7 +555,8 @@
         "github_oauth_client_id": "GitHub OAuth Client ID",
         "microsoft_oauth_client_id": "Microsoft OAuth Client ID",
         "microsoft_access_token": "Microsoft 存取權杖",
-        "google_oauth_client_id": "Google OAuth Client ID"
+        "google_oauth_client_id": "Google OAuth Client ID",
+        "sync_container_profiles": "同步容器設定檔"
       },
       "auth": {
         "bearer": "Bearer",
@@ -550,13 +590,15 @@
         "ble_profiles_detail": "BLE 裝置設定會參與同步。",
         "telnet_profiles_detail": "Telnet 連線設定會參與同步。",
         "mosh_profiles_detail": "Mosh 連線設定會參與同步，但不包含目前裝置的憑證。",
+        "et_profiles_detail": "包含 Eternal Terminal 連線設定檔，不包含本機憑證。",
         "app_settings_sections_detail": "已選取分組：{{sections}}",
         "app_settings_disabled_detail": "目前同步範圍已排除應用程式設定。",
         "plugin_settings_all_detail": "所有可同步外掛設定都會參與同步。",
         "plugin_settings_selected_detail": "已選取外掛：{{plugins}}",
         "plugin_settings_disabled_detail": "目前同步範圍已排除外掛設定。",
         "sensitive_credentials_enabled_detail": "加密後的敏感憑據物件會參與同步。",
-        "sensitive_credentials_disabled_detail": "連線密碼、金鑰密碼、託管私鑰、AI 金鑰和提權憑據會被排除，直到啟用敏感憑據同步。"
+        "sensitive_credentials_disabled_detail": "連線密碼、金鑰密碼、託管私鑰、AI 金鑰和提權憑據會被排除，直到啟用敏感憑據同步。",
+        "container_profiles_detail": "包含容器連線設定檔。"
       },
       "notes": {
         "upload_only": "自動同步只會自動上傳。發現遠端更新後，仍然需要使用者明確確認。",
@@ -594,6 +636,7 @@
         "missing_s3_access_key_id": "請先設定 S3 Access Key ID，再執行同步。",
         "missing_s3_secret_access_key": "請先設定 S3 Secret Access Key，再執行同步。",
         "missing_sync_password": "請先設定同步密碼，再執行上傳或匯入。",
+        "sync_decryption_failed": "無法解密雲端同步資料。請確認「同步密碼」與另一台裝置上設定的同步密碼一致（並非 WebDAV 等儲存服務帳號密碼），或檢查雲端檔案是否已損壞。",
         "remote_changed_before_upload": "遠端快照已經變化，請先拉取並預覽，再決定是否繼續上傳。",
         "remote_update_conflict_hint": "遠端版本 {{revision}} 與本機紀錄不一致，而且本機還有未同步改動。",
         "etag_conflict_detected": "上傳過程中遠端快照已變化。請先檢查遠端再重試。",
@@ -724,6 +767,7 @@
         "ble_profiles_label": "BLE 設定",
         "telnet_profiles_label": "Telnet 設定",
         "mosh_profiles_label": "Mosh 設定",
+        "et_profiles_label": "Eternal Terminal 設定檔",
         "will_import": "將匯入",
         "will_merge": "將合併",
         "will_replace": "將取代",
@@ -745,6 +789,7 @@
         "toggle_ble_profiles": "匯入 BLE 設定（{{count}}）",
         "toggle_telnet_profiles": "匯入 Telnet 設定（{{count}}）",
         "toggle_mosh_profiles": "匯入 Mosh 設定（{{count}}）",
+        "toggle_et_profiles": "匯入 Eternal Terminal 設定檔（{{count}}）",
         "toggle_remote_desktop_profiles": "匯入遠端桌面連線（{{count}}）",
         "section_field_count": "{{count}} 個欄位",
         "section_general": "一般",
@@ -770,7 +815,9 @@
         "sensitive_summary_title": "敏感憑證",
         "profile_credential_actions": "{{name}}：{{stored}} 項已儲存憑證，{{cleared}} 項刪除請求。",
         "sensitive_remote_summary": "遠端加密憑證包含 {{connections}} 個連線記錄和 {{portableSecrets}} 個可攜密鑰。具體值一律隱藏。",
-        "sensitive_upload_summary": "將上傳 {{passwords}} 個密碼、{{keyPassphrases}} 個密鑰口令、{{managedKeys}} 個託管密鑰、{{managedKeyPassphrases}} 個託管密鑰口令和 {{portableSecrets}} 個可攜密鑰。"
+        "sensitive_upload_summary": "將上傳 {{passwords}} 個密碼、{{keyPassphrases}} 個密鑰口令、{{managedKeys}} 個託管密鑰、{{managedKeyPassphrases}} 個託管密鑰口令和 {{portableSecrets}} 個可攜密鑰。",
+        "container_profiles_label": "容器設定檔",
+        "toggle_container_profiles": "匯入容器設定檔（{{count}}）"
       },
       "confirm": {
         "import_title": "確認匯入遠端快照？",
@@ -817,6 +864,7 @@
       },
       "history_empty": "尚無同步記錄。",
       "native_description": "用於 OxideTerm 的加密自託管同步。",
+      "browser_preview": "設定預覽。變更只在本頁有效，不會連線或同步遠端資料。",
       "native_scope_summary": "預設同步的應用程式區段：{{sections}}。",
       "native_service_pending": "正在將內建同步服務連接到相容層。",
       "native_service_ready": "內建同步服務已連接到相容層。",
@@ -916,6 +964,7 @@
         "protocols": "協定",
         "parameters": "參數",
         "confirmation": "確認策略",
+        "send_enter": "傳送 Enter",
         "port_path": "序列埠路徑",
         "baud_rate": "波特率",
         "data_bits": "資料位元",
@@ -934,7 +983,10 @@
         "tls_mode": "TLS 模式",
         "tls_verification": "TLS 驗證",
         "tls_server_name": "TLS 伺服器名稱",
-        "setting_field": "設定欄位"
+        "setting_field": "設定欄位",
+        "container_name": "容器名稱",
+        "engine": "引擎",
+        "launch_mode": "啟動方式"
       },
       "tabs": {
         "overview": "概覽",
@@ -943,11 +995,21 @@
       },
       "overview": {
         "recent_history": "近期活動",
-        "view_all_history": "查看所有歷史"
+        "view_all_history": "查看所有歷史",
+        "setup_title": "尚未設定雲端同步",
+        "setup_description": "選擇儲存後端並設定加密同步密碼，即可在多裝置間加密同步連線與設定。"
       }
     },
     "refresh": "重新整理",
     "open_plugins_dir": "開啟目錄",
+    "local_import": "本機匯入外掛",
+    "local_import_inspecting": "正在驗證外掛壓縮檔...",
+    "local_import_confirm": "確認安裝",
+    "local_import_replace_confirm": "覆蓋安裝",
+    "local_import_permissions": "要求權限：",
+    "local_import_error": "匯入本機外掛套件失敗：{{error}}",
+    "offline_marketplace_title": "離線模式下外掛市集無法使用",
+    "offline_marketplace_desc": "已停用線上外掛目錄請求，可直接點選下方按鈕匯入本機 .zip 或 .tar.gz 外掛安裝套件。",
     "wasm_runtime_unavailable": "此 OxideTerm 建置不包含 Wasm 外掛支援。",
     "empty_title": "已安裝外掛",
     "empty_description": "將外掛資料夾放入 ~/.oxideterm/plugins/ 即可開始使用。",
@@ -1151,7 +1213,7 @@
     "internal_ownership_title": "節點層級擁有權",
     "internal_ownership_description": "關閉單一終端時，不再連帶終止無關的 SFTP、轉發、編輯或 Host Tools 工作。",
     "internal_security_title": "Pure Rust SSH 與更安全的機密資料處理",
-    "internal_security_description": "russh 搭配 ring、嚴格的主機金鑰驗證、作業系統鑰匙圈儲存，以及明確的機密資料邊界，取代舊有傳輸層。",
+    "internal_security_description": "russh 搭配 aws-lc-rs、嚴格的主機金鑰驗證、作業系統鑰匙圈儲存，以及明確的機密資料邊界，取代舊有傳輸層。",
     "internal_plugins_title": "原生外掛程式架構",
     "internal_plugins_description": "原生資訊清單、Wasm 與程序執行環境，取代舊有的 WebView 外掛程式執行路徑。",
     "internal_sync_title": "內建雲端同步",
@@ -1215,6 +1277,9 @@
     "quick_start_desc": "立即上手 — 開啟本地終端、連線到遠端伺服器，或匯入現有的 SSH 設定。",
     "open_terminal": "開啟終端",
     "open_terminal_desc": "啟動本地 Shell 工作階段",
+    "demo_terminal_desc": "開啟示範工作區的終端機",
+    "browser_save_failed": "無法儲存設定。請允許此網站儲存資料後再試一次。",
+    "gateway_terminal_desc": "在已連線的閘道上開啟終端機",
     "new_connection": "新增連線",
     "new_connection_desc": "連線到 SSH 伺服器",
     "import_apps": "從其他應用程式匯入",
@@ -1404,6 +1469,9 @@
     "confirm_close_all_desc": "關閉全部 {{count}} 個標籤頁？活動連接將被斷開。",
     "confirm_close_other_title": "關閉其他標籤頁",
     "confirm_close_other_desc": "關閉其他 {{count}} 個標籤頁？活動連接將被斷開。",
+    "web_close_tabs": "關閉這 {{count}} 個分頁？其中的終端機將停止接收輸出。",
+    "close_terminals": "關閉終端機",
+    "close_terminals_desc": "關閉這 {{count}} 個終端機？其他窗格將保持開啟。",
     "confirm_close_tabs_to_right_title": "關閉右側標籤頁",
     "confirm_close_tabs_to_right_desc": "要關閉右側的 {{count}} 個標籤頁嗎？活動中的 SSH 工作階段將被中斷。",
     "send_to_background": "移至背景",
@@ -1412,6 +1480,7 @@
   "remote_desktop": {
     "rdp_preview_title": "RDP 預覽",
     "vnc_preview_title": "VNC 預覽",
+    "spice_preview_title": "SPICE 預覽",
     "provider_missing": "遠端桌面提供器無法使用。",
     "plugin_ready": "遠端桌面外掛已安裝並啟用。",
     "plugin_required": "連線前請安裝或啟用遠端桌面外掛。",
@@ -1422,6 +1491,9 @@
     "resize_unknown": "尚未偵測到尺寸調整能力",
     "fit_current_window": "適應目前視窗",
     "follow_window_size": "跟隨視窗大小",
+    "stretch_to_fill": "拉伸填滿視窗",
+    "local_cursor": "使用本機指標",
+    "pointer_captured_release": "按 Esc 釋放滑鼠",
     "current_remote_size": "目前遠端尺寸",
     "common_resolutions": "常用解析度",
     "size_unavailable": "尺寸無法使用",
@@ -1442,14 +1514,14 @@
     "capability_extended_mouse": "延伸滑鼠按鍵",
     "capability_lock_sync": "鎖定鍵同步",
     "disconnect": "中斷連線",
-    "certificate_unknown_title": "驗證遠端桌面伺服器憑證",
-    "certificate_unknown_description": "此伺服器憑證尚未受信任。傳送憑證前，請核對 SHA-256 指紋。",
-    "certificate_changed_title": "遠端桌面伺服器憑證已變更",
-    "certificate_changed_description": "此憑證與已儲存的指紋不再相符。這可能表示伺服器已更換，也可能存在攔截風險。",
+    "certificate_unknown_title": "核對遠端桌面伺服器身分",
+    "certificate_unknown_description": "傳送登入憑證前，請向管理員核對 SHA-256 指紋。",
+    "certificate_changed_title": "遠端桌面伺服器的指紋已變更",
+    "certificate_changed_description": "目前指紋與儲存的不符。請先確認伺服器是否更換了憑證或金鑰。",
     "certificate_endpoint": "端點：{{endpoint}}",
     "certificate_presented_fingerprint": "伺服器提供的 SHA-256 指紋",
     "certificate_saved_fingerprint": "已儲存的 SHA-256 指紋",
-    "certificate_remember": "在此裝置上記住此憑證",
+    "certificate_remember": "在此裝置記住此指紋",
     "certificate_trust": "信任並繼續",
     "vnc_anonymous_tls_title": "VNC 伺服器身分未經驗證",
     "vnc_anonymous_tls_description": "連線已加密，但匿名 TLS 無法證明您連線的是哪台伺服器。僅在信任此端點和網路時繼續。",
@@ -1481,7 +1553,31 @@
     "file_download_failed_remote": "VNC 伺服器無法提供要求的檔案",
     "file_download_failed_local": "無法將遠端檔案儲存到本機",
     "file_download_failed_protocol": "VNC 檔案傳輸回應無效",
-    "file_download_canceled": "已取消遠端檔案下載"
+    "file_download_canceled": "已取消遠端檔案下載",
+    "view_only_badge": "僅檢視",
+    "waiting_first_frame_title": "正在等待首個遠端畫面",
+    "waiting_first_frame_desc": "輔助處理程序已連線，但尚未收到桌面畫面訊框。",
+    "frame_incomplete_title": "遠端畫面不完整",
+    "frame_incomplete_desc": "影格緩衝區快取無法使用。",
+    "status_idle": "遠端桌面閒置中",
+    "status_connecting": "正在開啟遠端桌面",
+    "status_reconnecting": "正在重新連線遠端桌面",
+    "status_disconnected": "遠端桌面已中斷連線",
+    "status_default": "遠端桌面",
+    "error_title": "遠端桌面連線失敗",
+    "error_default_desc": "輔助處理程序回報了連線失敗。",
+    "spice_mount_iso": "掛載 ISO",
+    "spice_eject_iso": "退出 ISO",
+    "spice_upload_files": "傳送檔案",
+    "spice_usb_devices": "USB 裝置",
+    "spice_usb_empty": "目前沒有可重新導向的 USB 裝置",
+    "spice_display_tuning": "畫質與編碼",
+    "spice_image_compression": "影像壓縮",
+    "spice_video_codec": "視訊編解碼器",
+    "capability_spice_webdav": "WebDAV 共享資料夾",
+    "capability_spice_usb_cdrom": "虛擬光碟機",
+    "capability_spice_usb_redirection": "USB 重新導向",
+    "capability_spice_file_upload": "檔案上傳"
   },
   "portable_bootstrap": {
     "title": "可攜模式",
@@ -1500,6 +1596,20 @@
     "setup_pending": "正在建立可攜金鑰庫...",
     "unlock_submit": "解鎖並繼續",
     "unlock_pending": "正在解鎖可攜資料..."
+  },
+  "vault_bootstrap": {
+    "title": "本機憑證庫",
+    "setup_description": "無法使用系統鑰匙圈。請設定至少 6 個字元的主密碼，以保護已儲存的憑證。",
+    "unlock_description": "輸入主密碼以解鎖已儲存的憑證。",
+    "retry_description": "本機憑證庫受到系統鑰匙圈保護。請解鎖鑰匙圈或恢復存取權限，再試一次。",
+    "password_label": "主密碼",
+    "confirm_password_label": "確認主密碼",
+    "setup_pending": "正在建立憑證庫...",
+    "unlock_pending": "正在解鎖憑證庫...",
+    "retry_submit": "重試系統鑰匙圈",
+    "retry_pending": "正在重試系統鑰匙圈...",
+    "retry_failed": "仍無法使用系統鑰匙圈。",
+    "restart_required": "請重新啟動 OxideTerm 以開啟工作區。"
   },
   "local_session": {
     "directory": "啟動目錄",

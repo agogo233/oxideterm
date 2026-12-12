@@ -1,5 +1,6 @@
 {
   "terminal": {
+    "demo_shell_welcome": "Terminal de démonstration dans le navigateur. Tapez help pour afficher les commandes.",
     "ssh_latency": {
       "measured": "Temps aller-retour SSH : {{millis}} ms, réseau et réponse du serveur compris. Mis à jour il y a {{seconds}} s.",
       "pending": "Mesure de la latence SSH…",
@@ -101,6 +102,10 @@
     },
     "paste": {
       "edit_title": "Modifier avant de coller",
+      "clipboard_read_failed": "Impossible de lire le presse-papiers. Utilisez le raccourci clavier pour coller.",
+      "send_by_line": "Envoyer ligne par ligne",
+      "stop_sending": "Arrêter l’envoi",
+      "interrupted": "{{sent}} lignes entièrement envoyées. Envoi interrompu à la ligne {{line}}.",
       "strip_fence": "Retirer les délimiteurs du bloc de code",
       "undo": "Annuler",
       "redo": "Rétablir",
@@ -206,6 +211,10 @@
       "player_empty": "No playback output yet"
     },
     "session_log": {
+      "select_directory": "Choisir le dossier des journaux de session",
+      "directory_prompt_title": "Confirmer l’emplacement du journal",
+      "remember_directory": "Mémoriser cet emplacement et ne plus demander",
+      "remember_failed": "Impossible de mémoriser l’emplacement du journal",
       "title": "Journal de session",
       "started": "Journal de session démarré",
       "start_failed": "Impossible de démarrer le journal de session",
@@ -361,6 +370,7 @@
       "protocol_local": "Local",
       "protocol_ssh": "SSH",
       "protocol_mosh": "Mosh",
+      "protocol_et": "Eternal Terminal",
       "protocol_telnet": "Telnet",
       "protocol_serial": "Série",
       "protocol_tmux": "tmux",
@@ -377,6 +387,10 @@
       "parameter_optional": "Optionnel",
       "confirmation_always": "Toujours confirmer avant l’exécution",
       "confirmation_inherit": "Utiliser la règle de confirmation globale",
+      "send_enter_on": "Envoyer Entrée (exécuter immédiatement)",
+      "send_enter_off": "Envoyer uniquement le texte (sans Entrée)",
+      "text_only_badge": "Texte seul",
+      "send_text": "Envoyer le texte",
       "execution_title": "Exécuter {{name}}",
       "preview": "Aperçu par cible",
       "preview_contains_secrets": "L’aperçu de la commande est masqué car il contient une valeur secrète",
@@ -640,7 +654,7 @@
       "sftp": "SFTP",
       "convert": "Convertir en IDE",
       "return": "Retour au terminal",
-      "confirm": "Confirmez que le terminal affiche une invite shell sans saisie en attente. Les commandes ou l’agent utilisent l’utilisateur, le conteneur et le dossier actuels. La saisie est suspendue jusqu’au retour depuis l’IDE.",
+      "confirm": "Seuls les shells Linux sont pris en charge. Continuez depuis une invite de commande vide.",
       "failed": "Impossible de démarrer l’accès aux fichiers. Vérifiez le shell et les prérequis. Reconnectez le terminal si sa restauration a échoué.",
       "preparing": "Démarrage du service de fichiers IDE ; la saisie du terminal est suspendue…",
       "ssh": "SSH",
@@ -655,8 +669,49 @@
       "connection_failed": "Échec de la connexion BLE : {error}",
       "runtime_init_failed": "Échec de l'initialisation du runtime BLE",
       "adapter_index_out_of_range": "L'index de l'adaptateur Bluetooth {n} est hors plage",
+      "write_failed": "Échec de l’écriture Bluetooth. Reconnectez l’appareil pour envoyer d’autres données.",
       "service_not_found": "Service {uuid} introuvable",
       "no_notify_write_pair": "Le service sélectionné n'a pas de paire de caractéristiques notify+write"
+    },
+    "performance_overlay": {
+      "tier_boost": "Boost",
+      "tier_normal": "Normal",
+      "tier_idle": "Inactif",
+      "backend_local": "Local",
+      "backend_ssh": "SSH",
+      "backend_telnet": "Telnet",
+      "backend_mosh": "Mosh",
+      "backend_et": "ET",
+      "backend_serial": "Série",
+      "backend_ble": "BLE",
+      "backend_container": "Conteneur",
+      "expand": "Développer le diagnostic",
+      "collapse": "Réduire le diagnostic",
+      "copy": "Copier l'instantané",
+      "copied": "Instantané de diagnostic copié",
+      "section_render": "Rendu",
+      "section_input": "Latence d'entrée",
+      "section_io": "E/S et vidage",
+      "section_activity": "Activité",
+      "frame": "Image",
+      "snapshot": "Instantané",
+      "layout": "Mise en page",
+      "paint": "Peinture",
+      "cache_hit": "Cache",
+      "scrollback": "Historique",
+      "memory": "Mémoire term.",
+      "writes_per_sec": "Écr./s",
+      "pending": "En attente",
+      "drained": "Vidé",
+      "max_chunk": "Bloc max",
+      "drain": "Vidage",
+      "drain_p95": "Vidage P95",
+      "processing": "Traitement",
+      "lock_wait": "Attente verrou",
+      "scroll_snapshot": "Défilement",
+      "search": "Recherche",
+      "image_prepare": "Images",
+      "lines_unit": "lignes"
     }
   },
   "search": {
@@ -672,5 +727,18 @@
   },
   "workspace": {
     "new_local_terminal": "Nouveau terminal local"
+  },
+  "local_shell": {
+    "background": {
+      "kill": "Terminer",
+      "lines": "lignes",
+      "resume": "Reprendre",
+      "title": "Sessions en arrière-plan"
+    },
+    "toast": {
+      "attached": "Session reprise",
+      "detached": "Session mise en arrière-plan",
+      "detached_desc": "{{shell}} s’exécute en arrière-plan"
+    }
   }
 }

@@ -12,6 +12,145 @@ use oxideterm_theme::theme_by_id;
 struct RemoteDesktopSessionTestRoot;
 
 #[gpui::test]
+async fn desktop_gesture_returns_current_pixels_and_yields_drag_to_local_input(
+    cx: &mut TestAppContext,
+) {
+    use oxideterm_public_mcp::calls::{DesktopGesture, PublicDesktopMouseButton};
+    let window = cx.add_window(|_, _| RemoteDesktopSessionTestRoot);
+    let (tx, rx) = mpsc::channel();
+    let protocol = RemoteDesktopProtocol::Rdp;
+    let provider = builtin_preview_provider_registry()
+        .unwrap()
+        .get_for_protocol(protocol)
+        .unwrap()
+        .clone();
+    let frame = |byte| RemoteDesktopHelperEvent::Frame {
+        frame: RemoteDesktopFrame::new(
+            RemoteDesktopSize {
+                width: 8,
+                height: 1,
+            },
+            RemoteDesktopFrameFormat::Bgra8,
+            [byte, byte, byte, 255].repeat(8),
+        )
+        .with_graphics_epoch(2),
+    };
+    let session = cx.new(|_| {
+        let mut session = RemoteDesktopSessionEntity::new(
+            TabId(17),
+            preview_remote_desktop_profile(protocol),
+            provider,
+            None,
+            PathBuf::new(),
+            RemoteDesktopFrameDeliverySlot::new(),
+            window.into(),
+        );
+        session.worker = Some(RemoteDesktopWorkerOwner::new(tx, thread::spawn(|| {})));
+        session.state.apply_event(frame(1));
+        session.geometry.update(
+            Some(gpui::Bounds::new(
+                point(px(0.), px(0.)),
+                size(px(8.), px(1.)),
+            )),
+            session.state.frame_size(),
+            None,
+            1.0,
+        );
+        session
+    });
+    let run = |action, cx: &mut TestAppContext| {
+        session.update(cx, |s, cx| {
+            s.run_public_mcp_gesture(2, action, || false, cx).unwrap()
+        })
+    };
+    let chord = run(
+        DesktopGesture::KeyChord {
+            code: "s".into(),
+            ctrl: true,
+            alt: false,
+            shift: false,
+            meta: false,
+        },
+        cx,
+    );
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(16));
+    cx.run_until_parked();
+    for state in [
+        RemoteDesktopKeyState::Pressed,
+        RemoteDesktopKeyState::Released,
+    ] {
+        assert!(
+            matches!(rx.try_recv().unwrap(), RemoteDesktopHelperRequest::Key {key, state: actual}
+            if actual == state && key.code == "s" && key.ctrl)
+        );
+    }
+    session.update(cx, |s, _| s.state.apply_event(frame(7)));
+    cx.executor().advance_clock(Duration::from_millis(50));
+    assert_eq!(chord.await.unwrap().bgra_bytes, [7, 7, 7, 255].repeat(8));
+
+    let click = run(
+        DesktopGesture::Click {
+            x: 4,
+            y: 0,
+            button: PublicDesktopMouseButton::Right,
+        },
+        cx,
+    );
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(500));
+    assert_eq!(click.await.unwrap().bgra_bytes, [7, 7, 7, 255].repeat(8));
+    for edge in [
+        RemoteDesktopMouseButtonState::Pressed,
+        RemoteDesktopMouseButtonState::Released,
+    ] {
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            RemoteDesktopHelperRequest::MouseMove { x: 4, y: 0 }
+        ));
+        assert!(
+            matches!(rx.try_recv().unwrap(), RemoteDesktopHelperRequest::MouseButton {
+            button: RemoteDesktopMouseButton::Right, state } if state == edge)
+        );
+    }
+
+    let drag = run(
+        DesktopGesture::Drag {
+            from_x: 7,
+            from_y: 0,
+            to_x: 0,
+            to_y: 0,
+            button: PublicDesktopMouseButton::Left,
+        },
+        cx,
+    );
+    cx.run_until_parked();
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        RemoteDesktopHelperRequest::MouseMove { x: 7, y: 0 }
+    ));
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        RemoteDesktopHelperRequest::MouseButton {
+            state: RemoteDesktopMouseButtonState::Pressed,
+            ..
+        }
+    ));
+    assert!(session.update(cx, |s, _| s.handle_mouse_move(point(px(1.), px(0.)), None)));
+    cx.executor().advance_clock(Duration::from_millis(16));
+    assert_eq!(drag.await.unwrap_err(), "Desktop gesture interrupted");
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        RemoteDesktopHelperRequest::ReleaseAllInputs
+    ));
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        RemoteDesktopHelperRequest::MouseMove { x: 1, y: 0 }
+    ));
+    assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+}
+
+#[gpui::test]
 fn display_topology_owns_size_until_the_last_external_screen_is_removed(cx: &mut TestAppContext) {
     let window = cx.add_window(|_, _| RemoteDesktopSessionTestRoot);
     let mut profile = preview_remote_desktop_profile(RemoteDesktopProtocol::Rdp);
@@ -436,6 +575,35 @@ fn missing_remote_desktop_password_requests_credentials_once_per_attempt(cx: &mu
 }
 
 #[gpui::test]
+fn stretched_frame_accepts_clicks_in_the_previous_letterbox(cx: &mut TestAppContext) {
+    let cx = cx.add_empty_window();
+    let tokens = ThemeTokens::from_builtin(theme_by_id("default"));
+    let geometry = SharedRemoteDesktopGeometry::default();
+    let mut state = RemoteDesktopViewState::new("Desktop", RemoteDesktopProtocol::Vnc);
+    state.apply_event(RemoteDesktopHelperEvent::Frame {
+        frame: RemoteDesktopFrame::new(
+            RemoteDesktopSize {
+                width: 20,
+                height: 20,
+            },
+            RemoteDesktopFrameFormat::Bgra8,
+            [0, 0, 0, 255].repeat(400),
+        ),
+    });
+    let mut draw = |state: &RemoteDesktopViewState| {
+        cx.draw(
+            point(px(0.0), px(0.0)),
+            size(px(400.0), px(200.0)),
+            |_, _| remote_desktop_surface_with_geometry(&tokens, state, Some(geometry.clone())),
+        );
+        geometry.map_window_point(point(px(20.0), px(100.0)))
+    };
+    assert_eq!(draw(&state), None);
+    state.stretch_to_fill = true;
+    assert_eq!(draw(&state), Some(RemoteDesktopMappedPoint { x: 1, y: 10 }));
+}
+
+#[gpui::test]
 fn initial_layout_probe_starts_rdp_and_vnc_before_first_delivery(cx: &mut TestAppContext) {
     let (_, cx) = cx.add_window_view(|_window, _cx| RemoteDesktopSessionTestRoot);
     let tokens = ThemeTokens::from_builtin(theme_by_id("default"));
@@ -554,7 +722,7 @@ fn rdp_activation_announces_files_without_paste_and_does_not_echo_remote_files(
                 vec![local_path.clone()].into(),
             ))],
         });
-        session.update(cx, |session, cx| session.bind_file_clipboard(window, cx));
+        session.update(cx, |session, cx| session.bind_local_clipboard(window, cx));
         session
     });
     assert!(
@@ -569,7 +737,7 @@ fn rdp_activation_announces_files_without_paste_and_does_not_echo_remote_files(
         }
         _ => panic!("activation must advertise files without injecting a paste shortcut"),
     }
-    window.update(|_, cx| session.update(cx, |session, cx| session.sync_local_file_clipboard(cx)));
+    window.update(|_, cx| session.update(cx, |session, cx| session.sync_local_clipboard(cx)));
     assert!(
         rx.try_recv().is_err(),
         "the same file selection must not be announced twice"
@@ -595,7 +763,7 @@ fn rdp_activation_announces_files_without_paste_and_does_not_echo_remote_files(
                     .and_then(|item| remote_desktop_clipboard_paths_from_item(&item)),
                 Some(vec![remote_path])
             );
-            session.sync_local_file_clipboard(cx);
+            session.sync_local_clipboard(cx);
         })
     });
     assert!(
@@ -610,12 +778,57 @@ fn rdp_activation_announces_files_without_paste_and_does_not_echo_remote_files(
                     vec![PathBuf::from("/tmp/not-shared.txt")].into(),
                 ))],
             });
-            session.sync_local_file_clipboard(cx);
+            session.sync_local_clipboard(cx);
         })
     });
     assert!(
         rx.try_recv().is_err(),
         "disabled file sharing must block automatic announcements"
+    );
+
+    // Local text must still sync automatically even when file sharing is off.
+    window.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("hello from mac".into()));
+            session.sync_local_clipboard(cx);
+        })
+    });
+    match rx.try_recv().unwrap() {
+        RemoteDesktopHelperRequest::ClipboardText { text } => {
+            assert_eq!(text, "hello from mac");
+        }
+        _ => panic!("local text must be advertised via ClipboardText without injecting paste"),
+    }
+    window.update(|_, cx| session.update(cx, |session, cx| session.sync_local_clipboard(cx)));
+    assert!(
+        rx.try_recv().is_err(),
+        "the same local text must not be announced twice"
+    );
+
+    // Remote text written to the local clipboard must not echo back to RDP.
+    window.update(|window, cx| {
+        session.update(cx, |session, cx| {
+            session
+                .delivery_tx
+                .send(RemoteDesktopWorkerDelivery::Event {
+                    tab_id: session.tab_id,
+                    generation: session.worker_generation,
+                    event: RemoteDesktopHelperEvent::ClipboardText {
+                        text: "copied on windows".into(),
+                    },
+                })
+                .unwrap();
+            session.poll_deliveries(window, cx);
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|item| item.text()),
+                Some("copied on windows".to_string())
+            );
+            session.sync_local_clipboard(cx);
+        })
+    });
+    assert!(
+        rx.try_recv().is_err(),
+        "remote clipboard text must not be echoed back to RDP"
     );
 }
 
@@ -677,15 +890,43 @@ fn hidden_rdp_and_vnc_sessions_apply_control_deliveries(cx: &mut TestAppContext)
             }
             session.schedule_window_event(DesktopWindowDelivery::Mailbox(1), cx);
         });
+        cx.update(|cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("active-session-text".into()))
+        });
         cx.run_until_parked();
 
         assert_eq!(
             cx.read_from_clipboard().and_then(|item| item.text()),
-            Some(format!("hidden-{protocol:?}"))
+            Some("active-session-text".to_string()),
+            "hidden session must not overwrite the OS clipboard"
         );
+        assert!(matches!(
+            cx.read(|cx| session.read(cx).public_mcp_clipboard.as_ref().map(|entry| match entry {
+                RemoteDesktopPublicClipboard::Text(text) => Some(text.as_str().to_owned()),
+                _ => None,
+            })),
+            Some(Some(text)) if text == format!("hidden-{protocol:?}")
+        ));
         assert_eq!(
             events.try_recv().unwrap(),
             RemoteDesktopSessionEvent::ClipboardTransferFailed
+        );
+
+        session.update(cx, |session, cx| {
+            session
+                .delivery_tx
+                .send(RemoteDesktopWorkerDelivery::Event {
+                    tab_id,
+                    generation: 1,
+                    event: RemoteDesktopHelperEvent::Disconnected { reason: None },
+                })
+                .unwrap();
+            session.schedule_window_event(DesktopWindowDelivery::Mailbox(1), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| session.read(cx).state.snapshot().status),
+            RemoteDesktopSessionStatus::Disconnected
         );
 
         session.update(cx, |session, cx| {
@@ -719,7 +960,8 @@ fn hidden_rdp_and_vnc_sessions_apply_control_deliveries(cx: &mut TestAppContext)
         cx.run_until_parked();
         assert_eq!(
             cx.read(|cx| session.read(cx).state.snapshot().status),
-            RemoteDesktopSessionStatus::Disconnected
+            RemoteDesktopSessionStatus::Failed,
+            "trailing Disconnected must preserve a prior hidden transport failure"
         );
 
         let clipboard_path =
@@ -739,12 +981,11 @@ fn hidden_rdp_and_vnc_sessions_apply_control_deliveries(cx: &mut TestAppContext)
             session.schedule_window_event(DesktopWindowDelivery::Mailbox(1), cx);
         });
         cx.run_until_parked();
-        let clipboard_item = cx.read_from_clipboard().unwrap();
-        assert!(matches!(
-            clipboard_item.entries().first(),
-            Some(ClipboardEntry::ExternalPaths(paths))
-                if paths.paths() == std::slice::from_ref(&clipboard_path)
-        ));
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            Some("active-session-text".to_string()),
+            "hidden file completion must not overwrite the OS clipboard"
+        );
 
         session.update(cx, |session, cx| {
             session
@@ -763,11 +1004,15 @@ fn hidden_rdp_and_vnc_sessions_apply_control_deliveries(cx: &mut TestAppContext)
             session.schedule_window_event(DesktopWindowDelivery::Mailbox(1), cx);
         });
         cx.run_until_parked();
-        assert!(matches!(
-            cx.read_from_clipboard()
-                .and_then(|item| item.entries.into_iter().next()),
-            Some(ClipboardEntry::Image(_))
-        ));
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            Some("active-session-text".to_string()),
+            "hidden image delivery must not overwrite the OS clipboard"
+        );
+        assert!(cx.read(|cx| matches!(
+            session.read(cx).public_mcp_clipboard,
+            Some(RemoteDesktopPublicClipboard::Image { .. })
+        )));
     }
 }
 
@@ -892,10 +1137,11 @@ fn connected_frames_notify_the_panel_without_notifying_session_observers(cx: &mu
             &session,
             &desktops,
             |_| {
-                Some((
-                    oxideterm_theme::default_tokens(),
-                    oxideterm_i18n::I18n::new(oxideterm_i18n::Locale::En),
-                ))
+                Some(RemoteDesktopPanelAppearance {
+                    tokens: oxideterm_theme::default_tokens(),
+                    i18n: oxideterm_i18n::I18n::new(oxideterm_i18n::Locale::En),
+                    has_background: false,
+                })
             },
             |_, _, _, _| None,
             |_, _, _| {},
@@ -1045,7 +1291,7 @@ fn remote_desktop_plugin_removal_stops_only_its_sessions_and_blocks_missing_laun
         .enumerate()
     {
         let tab_id = TabId(index as u64 + 100);
-        let mut provider = oxideterm_remote_desktop::builtin_provider_manifest(protocol);
+        let mut provider = oxideterm_remote_desktop::builtin_provider_manifest(protocol).unwrap();
         provider.id = format!("com.oxideterm.remote-desktop.{}", protocol.provider_id());
         let (request_tx, request_rx) = mpsc::channel();
         let (completed_tx, completed_rx) = mpsc::channel();
@@ -1192,4 +1438,113 @@ fn shutdown_after_window_close_releases_worker_and_secrets_once(cx: &mut TestApp
     assert!(request_rx.try_recv().is_err());
     let password_consumed = cx.read(|cx| session.read(cx).password.is_none());
     assert!(password_consumed);
+}
+
+#[gpui::test]
+fn audio_playback_state_coordinates_host_arbitration_and_releases_on_stop_or_disconnect(
+    cx: &mut TestAppContext,
+) {
+    let window = cx.add_window(|_window, _cx| RemoteDesktopSessionTestRoot);
+    let protocol = RemoteDesktopProtocol::Rdp;
+    let profile = preview_remote_desktop_profile(protocol);
+    let provider = builtin_preview_provider_registry()
+        .unwrap()
+        .get_for_protocol(protocol)
+        .cloned()
+        .unwrap();
+    let (request_tx, request_rx) = mpsc::channel();
+    let tab_id = TabId(33);
+    let session = cx.new(|_cx| {
+        let mut session = RemoteDesktopSessionEntity::new(
+            tab_id,
+            profile,
+            provider,
+            None,
+            PathBuf::new(),
+            RemoteDesktopFrameDeliverySlot::new(),
+            window.into(),
+        );
+        session.worker_generation = 1;
+        session.worker = Some(RemoteDesktopWorkerOwner::new(
+            request_tx,
+            thread::spawn(|| {}),
+        ));
+        session
+    });
+
+    let delivery_tx = cx.read(|cx| session.read(cx).delivery_tx.clone());
+    delivery_tx
+        .send(RemoteDesktopWorkerDelivery::Event {
+            tab_id,
+            generation: 1,
+            event: RemoteDesktopHelperEvent::AudioPlaybackState {
+                active: true,
+                generation: 5,
+            },
+        })
+        .unwrap();
+
+    let (changed, lease_active) = window
+        .update(cx, |_, window, cx| {
+            session.update(cx, |session, cx| {
+                let outcome = session.poll_deliveries(window, cx);
+                (outcome.changed, session.audio_routing_lease.is_active())
+            })
+        })
+        .unwrap();
+    assert!(!changed);
+    assert!(lease_active);
+    assert_eq!(
+        request_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+        RemoteDesktopHelperRequest::AudioRoutingReady { generation: 5 }
+    );
+
+    // Stopping remote playback immediately releases the host arbitration lease.
+    delivery_tx
+        .send(RemoteDesktopWorkerDelivery::Event {
+            tab_id,
+            generation: 1,
+            event: RemoteDesktopHelperEvent::AudioPlaybackState {
+                active: false,
+                generation: 0,
+            },
+        })
+        .unwrap();
+    let lease_active = window
+        .update(cx, |_, window, cx| {
+            session.update(cx, |session, cx| {
+                let _ = session.poll_deliveries(window, cx);
+                session.audio_routing_lease.is_active()
+            })
+        })
+        .unwrap();
+    assert!(!lease_active);
+
+    // Re-acquiring followed by helper disconnect must also release arbitration.
+    delivery_tx
+        .send(RemoteDesktopWorkerDelivery::Event {
+            tab_id,
+            generation: 1,
+            event: RemoteDesktopHelperEvent::AudioPlaybackState {
+                active: true,
+                generation: 6,
+            },
+        })
+        .unwrap();
+    delivery_tx
+        .send(RemoteDesktopWorkerDelivery::Event {
+            tab_id,
+            generation: 1,
+            event: RemoteDesktopHelperEvent::Disconnected { reason: None },
+        })
+        .unwrap();
+    let lease_active = window
+        .update(cx, |_, window, cx| {
+            session.update(cx, |session, cx| {
+                let _ = session.poll_deliveries(window, cx);
+                session.audio_routing_lease.is_active()
+            })
+        })
+        .unwrap();
+    assert!(!lease_active);
 }

@@ -31,7 +31,9 @@ use super::page::{KnowledgeDocumentsChanged, KnowledgePage};
 
 mod navigation;
 mod operations;
+mod runbook;
 mod state;
+pub use runbook::{KnowledgeRunResult, KnowledgeRunTarget, KnowledgeRunTargetOption};
 use state::KnowledgeNavigatorSnapshot;
 pub use state::{KnowledgeWorkspaceEntity, knowledge_preview_group};
 
@@ -116,6 +118,10 @@ pub struct KnowledgeBindings {
     pub input: Rc<dyn Fn(KnowledgeInputRequest, &mut Window, &mut App)>,
     pub request: Rc<dyn Fn(KnowledgeRequest, Option<&mut Window>, &mut App)>,
     pub embedding_job: Rc<dyn Fn(&App) -> Option<Result<super::page::EmbeddingJob, String>>>,
+    pub run_targets: Rc<dyn Fn(&App) -> Vec<KnowledgeRunTargetOption>>,
+    pub execute_runbook:
+        Rc<dyn Fn(KnowledgeRunTarget, String, &mut App) -> Task<KnowledgeRunResult>>,
+    pub open_runbook_in_terminal: Rc<dyn Fn(KnowledgeRunTarget, String, &mut Window, &mut App)>,
 }
 
 #[derive(Clone)]
@@ -193,6 +199,10 @@ impl KnowledgeViews {
     }
 }
 
+/// The navigator has finished reading the library. Other views can reuse its collection list.
+pub struct KnowledgeLibrarySnapshot(pub Result<Arc<Vec<oxideterm_ai::RagCollectionResponse>>, ()>);
+impl gpui::EventEmitter<KnowledgeLibrarySnapshot> for KnowledgeWorkspaceView {}
+
 pub struct KnowledgeWorkspaceView {
     state: Entity<KnowledgeWorkspaceEntity>,
     bindings: KnowledgeBindings,
@@ -201,6 +211,7 @@ pub struct KnowledgeWorkspaceView {
     i18n: I18n,
     has_background: bool,
     knowledge_workspace_list_state: ListState,
+    runbook: runbook::KnowledgeRunbookState,
 }
 
 impl Render for KnowledgeWorkspaceView {
@@ -282,6 +293,7 @@ impl KnowledgeWorkspaceView {
                 .overdraw(),
             )
             .measure_all(),
+            runbook: runbook::KnowledgeRunbookState::default(),
         }
     }
 
@@ -741,9 +753,18 @@ impl KnowledgeWorkspaceView {
                     loaded: true,
                     ..KnowledgeNavigatorSnapshot::default()
                 });
-                let refresh_again = workspace.state.update(cx, |knowledge, _cx| {
+                let refresh_again = workspace.state.update(cx, |knowledge, _| {
                     knowledge.install_navigator_snapshot(generation, snapshot)
                 });
+                let current = &workspace.state.read(cx).navigator_snapshot;
+                if current.loaded {
+                    let collections = if current.error.is_some() {
+                        Err(())
+                    } else {
+                        Ok(Arc::clone(&current.collections))
+                    };
+                    cx.emit(KnowledgeLibrarySnapshot(collections));
+                }
                 if refresh_again {
                     workspace.refresh_knowledge_navigator(true, cx);
                 }
@@ -1062,7 +1083,7 @@ impl KnowledgeWorkspaceView {
         let navigator_error = if let Some(error) = self.state.read(cx).metadata_error.clone() {
             Some(error)
         } else if let Some(error) = self.status(cx).error {
-            Some(error.to_owned())
+            Some(error)
         } else if navigator_snapshot.error.is_some() {
             Some(labels.navigator_load_failed.clone())
         } else {
@@ -1238,7 +1259,8 @@ impl KnowledgeWorkspaceView {
                     .text_size(px(self.tokens.metrics.ui_text_sm))
                     .text_color(rgb(self.tokens.ui.text_muted))
                     .child(message)
-            });
+            })
+            .children(self.render_runbook_drawer(cx));
         let leave_labels = labels;
         let leave_confirmation = (pending_switch || pending_close || pending_app_quit).then(|| {
             let title = if pending_app_quit {

@@ -5,14 +5,15 @@ workspace = true
 name = "oxideterm-gpui-terminal-view"
 edition.workspace = true
 license.workspace = true
-version.workspace = true
-
+version = "0.1.0"
 [features]
 bench = []
 
 [dependencies]
 foldhash.workspace = true
 gpui.workspace = true
+oxideterm-gpui-editor = { path = "../oxideterm-gpui-editor" }
+oxideterm-i18n = { path = "../oxideterm-i18n" }
 oxideterm-gpui-ui = { path = "../oxideterm-gpui-ui" }
 oxideterm-settings = { path = "../oxideterm-settings" }
 oxideterm-terminal-emulator = { path = "../oxideterm-terminal-emulator" }

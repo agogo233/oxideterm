@@ -9,6 +9,9 @@ pub(super) use controls::{group_select, labelled_select, select_trigger, track_s
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NewConnectionSelect {
+    LoginCredential,
+    JumpLoginCredential,
+    SecondaryLoginCredential,
     Totp,
     JumpTotp,
     Group,
@@ -39,12 +42,16 @@ pub enum NewConnectionSelect {
     TerminalDeleteSequence,
     TelnetInputLineEnding,
     TelnetOutputLineEnding,
+    ContainerEngine,
+    ContainerNamespace,
+    ContainerPodContainer,
     BleInputLineEnding,
     BleOutputLineEnding,
     BleSendMode,
     BleDisplayMode,
     TerminalSemanticScheme,
     TerminalHighlightRuleSet,
+    SftpOnConnect,
     TerminalSessionLogPolicy,
     TerminalBellPolicy,
     X11ForwardingMode,
@@ -74,6 +81,13 @@ impl NewConnectionSelect {
 
 pub fn select_anchor_id(select_id: NewConnectionSelect) -> SelectAnchorId {
     match select_id {
+        NewConnectionSelect::SecondaryLoginCredential => {
+            SelectAnchorId::NewConnectionSecondaryLoginCredential
+        }
+        NewConnectionSelect::LoginCredential => SelectAnchorId::NewConnectionLoginCredential,
+        NewConnectionSelect::JumpLoginCredential => {
+            SelectAnchorId::NewConnectionJumpLoginCredential
+        }
         NewConnectionSelect::Totp => SelectAnchorId::NewConnectionTotp,
         NewConnectionSelect::JumpTotp => SelectAnchorId::NewConnectionJumpTotp,
         NewConnectionSelect::Group => SelectAnchorId::NewConnectionGroup,
@@ -112,6 +126,11 @@ pub fn select_anchor_id(select_id: NewConnectionSelect) -> SelectAnchorId {
         }
         NewConnectionSelect::LocalShell => SelectAnchorId::NewConnectionLocalShell,
         NewConnectionSelect::SerialPort => SelectAnchorId::NewConnectionSerialPort,
+        NewConnectionSelect::ContainerEngine => SelectAnchorId::NewConnectionContainerEngine,
+        NewConnectionSelect::ContainerNamespace => SelectAnchorId::NewConnectionContainerNamespace,
+        NewConnectionSelect::ContainerPodContainer => {
+            SelectAnchorId::NewConnectionContainerPodContainer
+        }
         NewConnectionSelect::BleAdapter => SelectAnchorId::NewConnectionBleAdapter,
         NewConnectionSelect::SerialDataBits => SelectAnchorId::NewConnectionSerialDataBits,
         NewConnectionSelect::SerialStopBits => SelectAnchorId::NewConnectionSerialStopBits,
@@ -142,6 +161,7 @@ pub fn select_anchor_id(select_id: NewConnectionSelect) -> SelectAnchorId {
         NewConnectionSelect::TerminalHighlightRuleSet => {
             SelectAnchorId::NewConnectionTerminalHighlightRuleSet
         }
+        NewConnectionSelect::SftpOnConnect => SelectAnchorId::NewConnectionSftpOnConnect,
         NewConnectionSelect::TerminalSessionLogPolicy => {
             SelectAnchorId::NewConnectionTerminalSessionLogPolicy
         }

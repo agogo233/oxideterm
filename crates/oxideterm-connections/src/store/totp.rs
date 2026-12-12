@@ -599,6 +599,7 @@ impl ConnectionStore {
                 return Err(TotpError::SaveFailed);
             }
             self.data = candidate.data;
+            self.revision.observe(candidate.revision.observed());
             let _ = self.retry_persisted_keychain_cleanup();
             Ok(id)
         })();
@@ -622,6 +623,7 @@ impl ConnectionStore {
                     .iter()
                     .map(|p| p.id.clone())
                     .collect(),
+                et_ids: self.data.et_profiles.iter().map(|p| p.id.clone()).collect(),
                 sftp_ids: self
                     .data
                     .standalone_sftp_profiles
@@ -650,6 +652,7 @@ impl ConnectionStore {
                 .retain(|entry| entry.id != id);
             candidate.save().map_err(|_| TotpError::SaveFailed)?;
             self.data = candidate.data;
+            self.revision.observe(candidate.revision.observed());
             let _ = self.retry_persisted_keychain_cleanup();
             Ok(())
         })();
@@ -692,6 +695,11 @@ impl ConnectionStore {
                 .mosh_profiles
                 .iter()
                 .any(|p| selection.mosh_ids.contains(&p.id) && hops_use(&p.proxy_chain))
+            || self
+                .data
+                .et_profiles
+                .iter()
+                .any(|p| selection.et_ids.contains(&p.id) && hops_use(&p.proxy_chain))
             || self.data.standalone_sftp_profiles.iter().any(|p| {
                 selection.sftp_ids.contains(&p.id)
                     && (hops_use(&p.proxy_chain)

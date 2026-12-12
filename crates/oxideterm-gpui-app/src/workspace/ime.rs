@@ -30,7 +30,10 @@ use super::session_manager::{SessionManagerInput, SessionManagerState};
 use super::sftp::SftpInput;
 use super::sidebar::{ai_input_line_index_for_offset, ai_input_visual_lines};
 use super::terminal_git::TerminalGitPanelSection;
-use oxideterm_gpui_host_tools::HostToolsPlainTextImeFrame;
+use oxideterm_gpui_host_tools::{
+    HOST_REDIS_VALUE_EDITOR_LINE_HEIGHT, HOST_REDIS_VALUE_EDITOR_VERTICAL_PADDING,
+    HostToolsPlainTextImeFrame,
+};
 use oxideterm_gpui_settings_view::SettingsInput;
 use oxideterm_gpui_ui::{
     tauri_ui_font_family,
@@ -218,6 +221,7 @@ struct WorkspaceCaretState {
     active_target: Option<WorkspaceImeTarget>,
     visibility: WorkspaceCaretVisibility,
     pause: Option<CaretBlinkPause>,
+    window_active_and_visible: bool,
 }
 
 impl WorkspaceCaretState {
@@ -227,7 +231,17 @@ impl WorkspaceCaretState {
             active_target: None,
             visibility,
             pause: None,
+            window_active_and_visible: true,
         }
+    }
+
+    fn set_window_active_and_visible(&mut self, active_and_visible: bool) -> bool {
+        if self.window_active_and_visible == active_and_visible {
+            return false;
+        }
+        self.window_active_and_visible = active_and_visible;
+        self.visibility.set_visible(true);
+        true
     }
 
     fn sync_active_target(&mut self, target: Option<WorkspaceImeTarget>) -> bool {
@@ -256,6 +270,9 @@ impl WorkspaceCaretState {
     }
 
     fn next_tick_delay(&self, now: Instant) -> Option<std::time::Duration> {
+        if !self.window_active_and_visible {
+            return None;
+        }
         let target = self
             .active_target
             .filter(|target| ime_target_should_blink_caret(*target))?;
@@ -324,6 +341,17 @@ impl WorkspaceInputEntity {
     pub(super) fn pause_settings_caret_until(&mut self, until: Instant, cx: &mut Context<Self>) {
         if self.caret.pause_settings_caret(until) {
             self.restart_blink_task(cx);
+        }
+    }
+
+    pub(super) fn set_window_active_and_visible(
+        &mut self,
+        active_and_visible: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.caret.set_window_active_and_visible(active_and_visible) {
+            self.restart_blink_task(cx);
+            cx.notify();
         }
     }
 
@@ -398,7 +426,7 @@ pub(super) fn workspace_ime_target_for_plain_host_tools_input(
         HostToolsTextInput::ContainerRunCommand => {
             Some(WorkspaceImeTarget::HostContainerRunCommand)
         }
-        HostToolsTextInput::RedisPassword => Some(WorkspaceImeTarget::HostRedisPassword),
+        HostToolsTextInput::RedisPassword => None,
         HostToolsTextInput::RedisRename => Some(WorkspaceImeTarget::HostRedisRename),
         HostToolsTextInput::RedisSetValue => Some(WorkspaceImeTarget::HostRedisSetValue),
         HostToolsTextInput::RedisSetValueField => Some(WorkspaceImeTarget::HostRedisSetValueField),
@@ -517,7 +545,7 @@ impl WorkspaceImeTarget {
             Self::HostLogSearch => 10,
             Self::HostTmuxSearch => 11,
             Self::HostTmuxDialogInput => 12,
-            Self::HostMuxDialog => 28,
+            Self::HostMuxDialog => 45,
             Self::HostPortSearch => 13,
             Self::HostScheduleSearch => 14,
             Self::HostFilesystemSearch => 15,
@@ -566,11 +594,6 @@ impl WorkspaceImeTarget {
         TextInputAnchorId(id)
     }
 }
-
-/// Redis value editor renders one line per value line, so hit-testing must use
-/// the same line box and top inset as the renderer.
-pub(crate) const HOST_REDIS_VALUE_EDITOR_LINE_HEIGHT: f32 = 18.0;
-pub(crate) const HOST_REDIS_VALUE_EDITOR_VERTICAL_PADDING: f32 = 8.0;
 
 pub(super) struct WorkspaceImeElement {
     view: Entity<WorkspaceApp>,
@@ -1202,6 +1225,7 @@ impl WorkspaceApp {
         let anchor_id = target.anchor_id();
         let anchors = self.text_input_anchors.clone();
         oxideterm_gpui_sftp::SftpDialogIme {
+            field: None,
             anchor_id,
             viewport: anchors.viewport(anchor_id),
             caret_visible: self.input_caret.visible(),
@@ -1237,16 +1261,6 @@ impl WorkspaceApp {
         })
     }
 
-    pub(super) fn host_filesystem_search_frame(
-        &self,
-        cx: &App,
-    ) -> oxideterm_gpui_host_tools::FilesystemSearchFrame {
-        let input = HostToolsTextInput::FilesystemSearch;
-        self.host_tools_plain_text_ime_frame(input, cx)
-            .expect("filesystem search is a non-secret Host Tools input")
-            .into_filesystem_search(self.host_tools.read(cx).ui.input_is_focused(input))
-    }
-
     pub(super) fn show_active_input_caret(&mut self, cx: &mut Context<Self>) {
         self.workspace_input
             .update(cx, |input, cx| input.show_caret(cx));
@@ -1254,6 +1268,41 @@ impl WorkspaceApp {
 
     pub(super) fn notify_ime_target(&self, target: WorkspaceImeTarget, cx: &mut Context<Self>) {
         match target {
+            WorkspaceImeTarget::HostProcessSearch
+            | WorkspaceImeTarget::HostProcessRenice
+            | WorkspaceImeTarget::HostDockerSearch
+            | WorkspaceImeTarget::HostServiceSearch
+            | WorkspaceImeTarget::HostLogSearch
+            | WorkspaceImeTarget::HostTmuxSearch
+            | WorkspaceImeTarget::HostPortSearch
+            | WorkspaceImeTarget::HostScheduleSearch
+            | WorkspaceImeTarget::HostFilesystemSearch
+            | WorkspaceImeTarget::HostPackageSearch
+            | WorkspaceImeTarget::HostContainerSearch
+            | WorkspaceImeTarget::HostRedisSearch
+            | WorkspaceImeTarget::HostRedisPassword => {
+                App::notify(cx, self.host_tools_panel.entity_id());
+                return;
+            }
+            WorkspaceImeTarget::HostContainerDialog
+            | WorkspaceImeTarget::HostContainerDialogRegistry
+            | WorkspaceImeTarget::HostContainerRunName
+            | WorkspaceImeTarget::HostContainerRunPorts
+            | WorkspaceImeTarget::HostContainerRunVolumes
+            | WorkspaceImeTarget::HostContainerRunCommand
+            | WorkspaceImeTarget::HostTmuxDialogInput
+            | WorkspaceImeTarget::HostMuxDialog
+            | WorkspaceImeTarget::HostRedisRename
+            | WorkspaceImeTarget::HostRedisTtl
+            | WorkspaceImeTarget::HostRedisSetValue
+            | WorkspaceImeTarget::HostRedisSetValueField
+            | WorkspaceImeTarget::HostRedisCreateKeyName
+            | WorkspaceImeTarget::HostRedisCreateKeyValue
+            | WorkspaceImeTarget::HostRedisCreateKeyField
+            | WorkspaceImeTarget::HostRedisCreateKeyTtl => {
+                App::notify(cx, self.host_tool_dialogs.entity_id());
+                return;
+            }
             WorkspaceImeTarget::CommandPalette => {
                 App::notify(cx, self.palette_surface.entity_id());
                 return;
@@ -1881,15 +1930,19 @@ impl WorkspaceApp {
             }
             return false;
         };
-        let text_len = text.encode_utf16().count();
+        let rendered_text = self.ime_rendered_geometry_text(target, cx);
+        let boundary_text = rendered_text
+            .as_deref()
+            .map_or(text.as_str(), String::as_str);
+        let text_len = boundary_text.encode_utf16().count();
         let range = if event.click_count >= 3 {
             if ime_target_accepts_newline(target) {
-                line_range_for_utf16_offset(&text, index)
+                line_range_for_utf16_offset(boundary_text, index)
             } else {
                 0..text_len
             }
         } else {
-            word_range_for_utf16_offset(&text, index)
+            word_range_for_utf16_offset(boundary_text, index)
         };
         self.selected_ime_target = None;
         self.selected_ime_range = Some(WorkspaceImeSelection {
@@ -2117,6 +2170,11 @@ impl WorkspaceApp {
                 target, &text, bounds, position, relative_x, window, cx,
             ));
         }
+        if let Some(draft) = self.ime_rendered_geometry_text(target, cx) {
+            let shaped = self.shape_ime_text(target, draft.as_str(), window);
+            let byte_index = shaped.closest_index_for_x(relative_x.clamp(px(0.0), shaped.width));
+            return Some(utf16_offset_for_byte_index(draft.as_str(), byte_index));
+        }
         Some(self.ime_index_for_relative_x(target, &text, relative_x, window))
     }
 
@@ -2266,6 +2324,10 @@ impl WorkspaceApp {
                 | SettingsInput::TerminalLineHeight
                 | SettingsInput::TerminalPaddingHorizontal
                 | SettingsInput::TerminalPaddingVertical
+                | SettingsInput::TerminalCursorTrailOpacity
+                | SettingsInput::TerminalCursorTrailFastDecayMs
+                | SettingsInput::TerminalCursorTrailSlowDecayMs
+                | SettingsInput::TerminalCursorTrailStartThreshold
                 | SettingsInput::IdeFontWeight
                 | SettingsInput::IdeFontSize
                 | SettingsInput::IdeLineHeight,
@@ -2291,22 +2353,80 @@ impl WorkspaceApp {
         position_x - centered_text_left
     }
 
+    /// Returns a short-lived zeroizing copy of the plaintext value for a secret
+    /// target only when the user has explicitly revealed it in the UI.
+    fn revealed_secret_text_for_ime_target(
+        &self,
+        target: WorkspaceImeTarget,
+        cx: &App,
+    ) -> Option<Zeroizing<String>> {
+        match target {
+            WorkspaceImeTarget::NewConnection(field) => {
+                let flow = self.connections.flow.read(cx);
+                if !flow.form_secret_field_visible(field) {
+                    return None;
+                }
+                flow.form_input_value(field)
+                    .map(|value| Zeroizing::new(value.to_owned()))
+            }
+            WorkspaceImeTarget::Settings(SettingsInput::AiMcpAuthToken) => {
+                let settings = self.settings_workspace.read(cx);
+                if !settings
+                    .ai_mcp
+                    .draft()
+                    .is_some_and(|draft| draft.show_auth_token)
+                {
+                    return None;
+                }
+                settings
+                    .settings_entity_input_value(SettingsInput::AiMcpAuthToken)
+                    .map(|value| Zeroizing::new(value.to_owned()))
+            }
+            _ => None,
+        }
+    }
+
+    /// Returns the text eligible for clipboard copy/cut on the given target.
+    /// Masked secret inputs return `None` so neither plaintext nor mask bullets
+    /// are written to the system clipboard.
+    fn clipboard_text_for_ime_target(
+        &self,
+        target: WorkspaceImeTarget,
+        cx: &App,
+    ) -> Option<Zeroizing<String>> {
+        if !ime_target_is_secret(target) {
+            return self.text_for_ime_target(target, cx).map(Zeroizing::new);
+        }
+        if let Some(input) = host_tools_dialog_input(target) {
+            return self
+                .host_tools
+                .read(cx)
+                .ui
+                .input_value(input)
+                .map(|value| Zeroizing::new(value.to_owned()));
+        }
+        self.revealed_secret_text_for_ime_target(target, cx)
+    }
+
     /// The bytes the target's input painted into its viewport, in the same
-    /// UTF-16 coordinates the platform uses. A dialog input borrows its draft
-    /// from its zeroizing owner only to measure caret and candidate geometry:
-    /// nothing here is handed to the platform, whose frame keeps receiving the
-    /// projected mask.
+    /// UTF-16 coordinates the platform uses. Plaintext-rendered dialog drafts
+    /// and explicitly revealed secret fields borrow their plaintext only to
+    /// measure local caret, selection, and candidate geometry: nothing here is
+    /// handed to the platform IME frame, which keeps receiving the mask.
     fn ime_rendered_geometry_text(
         &self,
         target: WorkspaceImeTarget,
         cx: &App,
     ) -> Option<Zeroizing<String>> {
-        let input = host_tools_dialog_input(target)?;
-        let value = {
-            let host_tools = self.host_tools.read(cx);
-            host_tools.ui.input_value(input)?.to_owned()
+        let mut text = if let Some(input) = host_tools_dialog_input(target) {
+            let value = {
+                let host_tools = self.host_tools.read(cx);
+                host_tools.ui.input_value(input)?.to_owned()
+            };
+            Zeroizing::new(value)
+        } else {
+            self.revealed_secret_text_for_ime_target(target, cx)?
         };
-        let mut text = Zeroizing::new(value);
         if let Some(marked) = self.marked_text_state_for_target(target, cx) {
             replace_utf16(
                 &mut text,
@@ -3189,13 +3309,18 @@ impl WorkspaceApp {
         let Some(target) = self.active_ime_target(cx) else {
             return false;
         };
-        let Some(text) = self.text_for_ime_target(target, cx) else {
+        if self.text_for_ime_target(target, cx).is_none() {
             return false;
-        };
+        }
         let selection = self.ime_selected_range_for_target(target, cx);
         match copy_shortcut_owner_for_target(target, selection.as_ref()) {
             CopyShortcutOwner::SelectedRange(range) => {
-                cx.write_to_clipboard(ClipboardItem::new_string(utf16_slice(&text, range)));
+                // Masked secret inputs decline clipboard export without leaking
+                // plaintext or writing mask bullets.
+                if let Some(text) = self.clipboard_text_for_ime_target(target, cx) {
+                    let selected = Zeroizing::new(utf16_slice(text.as_str(), range));
+                    cx.write_to_clipboard(ClipboardItem::new_string(selected.as_str().to_owned()));
+                }
                 true
             }
             CopyShortcutOwner::FocusedEditableInput => true,
@@ -3207,17 +3332,23 @@ impl WorkspaceApp {
         let Some(target) = self.active_ime_target(cx) else {
             return false;
         };
-        let Some(text) = self.text_for_ime_target(target, cx) else {
+        if self.text_for_ime_target(target, cx).is_none() {
             return false;
-        };
+        }
         let Some(range) = self
             .ime_selected_range_for_target(target, cx)
             .filter(|range| range.start < range.end)
         else {
             return true;
         };
+        // Masked secret inputs decline clipboard export and preserve the draft
+        // rather than deleting text that could not be copied.
+        let Some(text) = self.clipboard_text_for_ime_target(target, cx) else {
+            return true;
+        };
         let caret = range.start;
-        cx.write_to_clipboard(ClipboardItem::new_string(utf16_slice(&text, range.clone())));
+        let selected = Zeroizing::new(utf16_slice(text.as_str(), range.clone()));
+        cx.write_to_clipboard(ClipboardItem::new_string(selected.as_str().to_owned()));
         self.replace_ime_target_text(target, Some(range), "", Some(caret), cx);
         self.clear_ime_selection();
         self.set_ime_selection_from_anchor(target, caret, caret);
@@ -3464,12 +3595,15 @@ impl WorkspaceApp {
         text: &str,
         cx: &mut Context<Self>,
     ) {
-        let changed = self.host_tools.update(cx, |host_tools, _cx| {
-            host_tools.replace_text_input(input, replacement_range, text)
+        let changed = self.host_tools.update(cx, |host_tools, cx| {
+            let changed = host_tools.replace_text_input(input, replacement_range, text);
+            if changed {
+                cx.notify();
+            }
+            changed
         });
         if changed {
             self.show_active_input_caret(cx);
-            cx.notify();
         }
     }
 
@@ -4073,6 +4207,7 @@ fn is_terminal_tab(tab: &oxideterm_workspace::Tab) -> bool {
         oxideterm_workspace::TabKind::LocalTerminal
             | oxideterm_workspace::TabKind::SshTerminal
             | oxideterm_workspace::TabKind::MoshTerminal
+            | oxideterm_workspace::TabKind::EtTerminal
     )
 }
 
@@ -4134,13 +4269,7 @@ fn ime_target_is_read_only(target: WorkspaceImeTarget) -> bool {
 fn ime_target_is_secret(target: WorkspaceImeTarget) -> bool {
     matches!(
         target,
-        WorkspaceImeTarget::NewConnection(
-            NewConnectionField::Password
-                | NewConnectionField::Passphrase
-                | NewConnectionField::UpstreamProxyPassword
-                | NewConnectionField::JumpPassword
-                | NewConnectionField::JumpPassphrase
-        ) | WorkspaceImeTarget::KeyboardInteractive(_)
+        WorkspaceImeTarget::KeyboardInteractive(_)
             | WorkspaceImeTarget::HostTmuxDialogInput
             | WorkspaceImeTarget::HostMuxDialog
             // Every Redis editor buffer that holds server data is zeroizing;
@@ -4153,7 +4282,8 @@ fn ime_target_is_secret(target: WorkspaceImeTarget) -> bool {
             | WorkspaceImeTarget::HostRedisCreateKeyValue
             | WorkspaceImeTarget::HostRedisCreateKeyField
             | WorkspaceImeTarget::HostRedisCreateKeyTtl
-    ) || matches!(target, WorkspaceImeTarget::Settings(input) if input.is_secret())
+    ) || matches!(target, WorkspaceImeTarget::NewConnection(field) if field.is_secret())
+        || matches!(target, WorkspaceImeTarget::Settings(input) if input.is_secret())
         || matches!(target, WorkspaceImeTarget::SessionManager(input) if input.is_secret())
         || matches!(
             target,
@@ -4656,7 +4786,7 @@ mod tests {
     }
 
     #[test]
-    fn plain_host_tools_ime_frame_rejects_secret_dialog_inputs() {
+    fn plain_host_tools_ime_frame_rejects_credential_and_command_inputs() {
         assert_eq!(
             workspace_ime_target_for_plain_host_tools_input(HostToolsTextInput::ProcessRenice),
             Some(WorkspaceImeTarget::HostProcessRenice)
@@ -4664,6 +4794,7 @@ mod tests {
         for input in [
             HostToolsTextInput::TmuxDialog,
             HostToolsTextInput::MuxDialog,
+            HostToolsTextInput::RedisPassword,
         ] {
             assert_eq!(workspace_ime_target_for_plain_host_tools_input(input), None);
         }
@@ -4771,6 +4902,13 @@ mod tests {
             WorkspaceImeTarget::Settings(SettingsInput::AiProviderApiKey(0)),
             WorkspaceImeTarget::NewConnection(NewConnectionField::Password),
             WorkspaceImeTarget::NewConnection(NewConnectionField::UpstreamProxyPassword),
+            WorkspaceImeTarget::NewConnection(NewConnectionField::StandaloneSftpSecondaryPassword),
+            WorkspaceImeTarget::NewConnection(
+                NewConnectionField::StandaloneSftpSecondaryPassphrase,
+            ),
+            WorkspaceImeTarget::NewConnection(
+                NewConnectionField::StandaloneSftpSecondaryUpstreamProxyPassword,
+            ),
             WorkspaceImeTarget::KeyboardInteractive(0),
             WorkspaceImeTarget::HostTmuxDialogInput,
             WorkspaceImeTarget::HostRedisPassword,
@@ -4844,6 +4982,7 @@ mod tests {
             HostToolsTextInput::LogSearch,
             HostToolsTextInput::TmuxSearch,
             HostToolsTextInput::TmuxDialog,
+            HostToolsTextInput::MuxDialog,
             HostToolsTextInput::PortSearch,
             HostToolsTextInput::ScheduleSearch,
             HostToolsTextInput::FilesystemSearch,
@@ -4868,18 +5007,12 @@ mod tests {
         ];
         let mut anchor_ids = std::collections::BTreeSet::new();
         for input in inputs {
-            let Some(target) = workspace_ime_target_for_plain_host_tools_input(input) else {
-                // Dialog drafts edited by the Entity's own editor own no
-                // text-input anchor here.
-                assert_eq!(input, HostToolsTextInput::TmuxDialog);
-                continue;
-            };
+            let target = super::modal::host_target(input);
             assert!(
                 anchor_ids.insert(target.anchor_id().0),
                 "{input:?} shares a text-input anchor id with another target"
             );
         }
-        assert_eq!(anchor_ids.len(), inputs.len() - 1);
     }
 
     #[test]
@@ -5020,5 +5153,155 @@ mod tests {
             copy_shortcut_owner_for_target(WorkspaceImeTarget::ReadOnlyText(1), Some(&(4..4))),
             CopyShortcutOwner::NextOwner
         );
+    }
+
+    #[gpui::test]
+    fn revealed_secret_inputs_copy_and_cut_plaintext_while_masked_inputs_block_clipboard(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::AppContext as _;
+
+        cx.executor().allow_parking();
+        let (shell, cx) = cx.add_window_view(|window, cx| {
+            let workspace = cx.new(|cx| super::WorkspaceApp::new(window, cx, None, None).unwrap());
+            crate::workspace::window_shell::WorkspaceWindowShell::new(workspace, window, cx)
+        });
+        let workspace = shell.read_with(cx, |shell, _| shell.session_entity());
+
+        let password = "p@ss-密😄123";
+        let target = WorkspaceImeTarget::NewConnection(NewConnectionField::Password);
+
+        // Set up an active connection form with a saved password loaded into the draft.
+        cx.update(|window, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string("sentinel".to_string()));
+            workspace.update(cx, |workspace, cx| {
+                workspace.connections.flow.update(cx, |flow, cx| {
+                    let mut form = oxideterm_gpui_connections::NewConnectionForm::default();
+                    form.focused_field = NewConnectionField::Password;
+                    form.field_focused = true;
+                    form.password_loaded = true;
+                    form.password_from_store = true;
+                    form.password_visible = false;
+                    flow.form.replace_with_new_form(form);
+                    assert!(flow.replace_form_input(
+                        NewConnectionField::Password,
+                        None,
+                        password,
+                        cx,
+                    ));
+                });
+                assert_eq!(workspace.active_ime_target(cx), Some(target));
+                assert!(workspace.select_all_active_text_input(cx));
+
+                // Masked password must neither leak plaintext nor overwrite clipboard with bullets.
+                assert!(workspace.copy_active_text_input(cx));
+                assert_eq!(
+                    cx.read_from_clipboard().and_then(|item| item.text()),
+                    Some("sentinel".to_string())
+                );
+                assert!(workspace.cut_active_text_input(cx));
+                assert_eq!(
+                    cx.read_from_clipboard().and_then(|item| item.text()),
+                    Some("sentinel".to_string())
+                );
+                assert_eq!(
+                    workspace
+                        .connections
+                        .flow
+                        .read(cx)
+                        .form_input_value(NewConnectionField::Password),
+                    Some(password)
+                );
+                assert!(workspace.ime_rendered_geometry_text(target, cx).is_none());
+
+                // Clicking the eye icon reveals the password in the UI while platform IME stays masked.
+                workspace.connections.flow.update(cx, |flow, cx| {
+                    let form = flow.form.form.as_mut().unwrap();
+                    form.password_visible = true;
+                    cx.notify();
+                });
+                let ime_projection = workspace.text_for_ime_target(target, cx).unwrap();
+                assert!(!ime_projection.contains("p@ss"));
+                assert_eq!(
+                    ime_projection.encode_utf16().count(),
+                    password.encode_utf16().count()
+                );
+                assert_eq!(
+                    workspace
+                        .ime_rendered_geometry_text(target, cx)
+                        .as_deref()
+                        .map(String::as_str),
+                    Some(password)
+                );
+
+                // Copying a revealed password writes the exact plaintext, including CJK and astral chars.
+                assert!(workspace.select_all_active_text_input(cx));
+                assert!(workspace.copy_active_text_input(cx));
+                assert_eq!(
+                    cx.read_from_clipboard().and_then(|item| item.text()),
+                    Some(password.to_string())
+                );
+
+                // Partial UTF-16 range cut exports the selected slice and removes only that slice.
+                // "p@ss-" is 5 UTF-16 units; "密😄" is 1 + 2 = 3 UTF-16 units (range 5..8).
+                workspace.set_ime_selection_from_anchor(target, 5, 8);
+                assert!(workspace.cut_active_text_input(cx));
+                assert_eq!(
+                    cx.read_from_clipboard().and_then(|item| item.text()),
+                    Some("密😄".to_string())
+                );
+                assert_eq!(
+                    workspace
+                        .connections
+                        .flow
+                        .read(cx)
+                        .form_input_value(NewConnectionField::Password),
+                    Some("p@ss-123")
+                );
+
+                // Close the connection form and verify SettingsInput::AiMcpAuthToken follows the same rule.
+                workspace.connections.flow.update(cx, |flow, cx| {
+                    flow.form.clear();
+                    cx.notify();
+                });
+                workspace.open_settings_tab(window, cx);
+                let mcp_target = WorkspaceImeTarget::Settings(SettingsInput::AiMcpAuthToken);
+                let token = "mcp-secret-token";
+                workspace.settings_workspace.update(cx, |settings, cx| {
+                    settings.open_ai_mcp(cx);
+                    settings.update_ai_mcp(
+                        |draft| {
+                            draft.auth_token = token.to_string();
+                            draft.show_auth_token = false;
+                        },
+                        cx,
+                    );
+                    settings.focus_settings_entity_input(SettingsInput::AiMcpAuthToken, cx);
+                });
+                assert_eq!(workspace.active_ime_target(cx), Some(mcp_target));
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string("sentinel-mcp".to_string()));
+                assert!(workspace.select_all_active_text_input(cx));
+                assert!(workspace.copy_active_text_input(cx));
+                assert_eq!(
+                    cx.read_from_clipboard().and_then(|item| item.text()),
+                    Some("sentinel-mcp".to_string())
+                );
+
+                workspace.settings_workspace.update(cx, |settings, cx| {
+                    settings.update_ai_mcp(|draft| draft.show_auth_token = true, cx);
+                });
+                assert!(
+                    !workspace
+                        .text_for_ime_target(mcp_target, cx)
+                        .unwrap()
+                        .contains(token)
+                );
+                assert!(workspace.copy_active_text_input(cx));
+                assert_eq!(
+                    cx.read_from_clipboard().and_then(|item| item.text()),
+                    Some(token.to_string())
+                );
+            });
+        });
     }
 }

@@ -27,8 +27,10 @@ pub enum PaletteSection {
     QuickConnect,
     Recent,
     Commands,
+    QuickCommands,
     Sessions,
     Connections,
+    Discovery,
     Transfers,
     Reconnects,
     #[allow(dead_code)]
@@ -99,11 +101,9 @@ pub enum PaletteStep {
 
 pub fn resolve_command_palette_selected_index<A>(
     ranked_items: &[RankedItem<A>],
-    selected_index: usize,
+    selected_index: Option<usize>,
 ) -> Option<usize> {
-    if ranked_items.is_empty() {
-        return None;
-    }
+    let selected_index = selected_index?;
     if let Some(item) = ranked_items.get(selected_index)
         && !item.item.disabled
     {
@@ -305,8 +305,10 @@ pub fn section_label_key(section: PaletteSection) -> &'static str {
         PaletteSection::QuickConnect => "command_palette.quick_connect",
         PaletteSection::Recent => "command_palette.section_recent",
         PaletteSection::Commands => "command_palette.section_commands",
+        PaletteSection::QuickCommands => "command_palette.section_quick_commands",
         PaletteSection::Sessions => "command_palette.section_sessions",
         PaletteSection::Connections => "command_palette.section_connections",
+        PaletteSection::Discovery => "settings_view.discovery.title",
         PaletteSection::Transfers => "sftp.queue.title",
         PaletteSection::Reconnects => "sidebar.background_tasks.reconnecting",
         PaletteSection::Plugins => "command_palette.section_plugins",
@@ -320,6 +322,7 @@ pub fn command_palette_placeholder_key(mode: PaletteMode) -> &'static str {
         PaletteMode::Commands => "command_palette.placeholder_commands",
         PaletteMode::Sessions => "command_palette.placeholder_sessions",
         PaletteMode::Connections => "command_palette.placeholder_connections",
+        PaletteMode::QuickCommands => "command_palette.placeholder_quick_commands",
     }
 }
 
@@ -330,6 +333,7 @@ pub fn rank_commands<A: Clone>(
     quick_connect: Option<PaletteItem<A>>,
     mru: &[String],
     mut command_items: Vec<PaletteItem<A>>,
+    mut quick_command_items: Vec<PaletteItem<A>>,
     mut session_items: Vec<PaletteItem<A>>,
     mut connection_items: Vec<PaletteItem<A>>,
     mut plugin_items: Vec<PaletteItem<A>>,
@@ -353,6 +357,7 @@ pub fn rank_commands<A: Clone>(
         let mut by_id = HashMap::<String, PaletteItem<A>>::new();
         for item in command_items
             .iter()
+            .chain(quick_command_items.iter())
             .chain(session_items.iter())
             .chain(connection_items.iter())
             .chain(plugin_items.iter())
@@ -373,6 +378,7 @@ pub fn rank_commands<A: Clone>(
         }
         if !recent_ids.is_empty() {
             command_items.retain(|item| !recent_ids.contains(&item.id));
+            quick_command_items.retain(|item| !recent_ids.contains(&item.id));
             session_items.retain(|item| !recent_ids.contains(&item.id));
             connection_items.retain(|item| !recent_ids.contains(&item.id));
             plugin_items.retain(|item| !recent_ids.contains(&item.id));
@@ -382,6 +388,9 @@ pub fn rank_commands<A: Clone>(
 
     if matches!(mode, PaletteMode::All | PaletteMode::Commands) {
         ranked.extend(rank_palette_section(command_items, &query));
+    }
+    if matches!(mode, PaletteMode::All | PaletteMode::QuickCommands) {
+        ranked.extend(rank_palette_section(quick_command_items, &query));
     }
     if matches!(mode, PaletteMode::All | PaletteMode::Sessions) {
         ranked.extend(rank_palette_section(session_items, &query));

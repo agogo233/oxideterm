@@ -17,8 +17,10 @@ pub(super) enum WelcomeRecentKind {
     Serial,
     Telnet,
     Mosh,
+    Et,
     Rdp,
     Vnc,
+    Spice,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -28,6 +30,7 @@ pub(super) enum WelcomeRecentTarget {
     Serial(String),
     Telnet(String),
     Mosh(String),
+    Et(String),
     RemoteDesktop(String),
 }
 
@@ -86,6 +89,15 @@ pub(super) fn welcome_recent_connections(
             last_used_at: profile.last_used_at?,
         })
     }));
+    recent.extend(store.et_profiles().iter().filter_map(|profile| {
+        Some(WelcomeRecentConnection {
+            name: profile.name.clone(),
+            subtitle: format!("{}@{}:{}", profile.username, profile.host, profile.ssh_port),
+            kind: WelcomeRecentKind::Et,
+            target: WelcomeRecentTarget::Et(profile.id.clone()),
+            last_used_at: profile.last_used_at?,
+        })
+    }));
     recent.extend(
         store
             .remote_desktop_profiles()
@@ -103,6 +115,7 @@ pub(super) fn welcome_recent_connections(
                     kind: match profile.protocol {
                         RemoteDesktopProtocol::Rdp => WelcomeRecentKind::Rdp,
                         RemoteDesktopProtocol::Vnc => WelcomeRecentKind::Vnc,
+                        RemoteDesktopProtocol::Spice => WelcomeRecentKind::Spice,
                     },
                     target: WelcomeRecentTarget::RemoteDesktop(profile.id.clone()),
                     last_used_at: profile.last_used_at?,

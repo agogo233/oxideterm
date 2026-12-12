@@ -88,6 +88,7 @@ pub struct TerminalElement<H> {
     transition_colors: Option<TerminalTransitionColors>,
     dilation_settle_row: Option<usize>,
     cursor_visible: bool,
+    cursor_trail: Option<TerminalCursorTrail>,
     marked_text: Option<String>,
     marked_text_caret_utf16: Option<usize>,
     ghost_text: Option<String>,
@@ -120,6 +121,8 @@ pub struct TerminalElement<H> {
     scrollbar_display_offset: f32,
     scrollbar_visible: bool,
     scrollbar_active: bool,
+    scrollbar_opacity: f32,
+    scrollbar_emphasis: f32,
     scroll_y_offset: Pixels,
     scroll_x_offset: Pixels,
     command_mark_gutter_width: f32,
@@ -222,7 +225,8 @@ pub struct BatchedTextRun {
 
 #[derive(Default)]
 struct TerminalTextRunCache {
-    layout: OnceLock<Arc<LineLayout>>,
+    double_cell: bool,
+    layout: OnceLock<Option<Arc<LineLayout>>>,
     paint: LinePaintCache,
 }
 
@@ -252,6 +256,36 @@ pub struct TerminalCursor {
     pub row: usize,
     pub col: usize,
     pub shape: TerminalCursorShape,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TerminalCursorTrail {
+    /// Four quad vertices in clockwise order, in grid-local logical pixels relative to grid origin.
+    pub vertices: [(f32, f32); 4],
+    /// 24-bit RGB color (`0xRRGGBB`).
+    pub color: u32,
+    /// Opacity in `0.0..=1.0`.
+    pub opacity: f32,
+}
+
+/// Resolves the displayed visual column and cell span (1 or 2 for wide cells)
+/// for a logical cursor column, matching `TerminalElement` BiDi row layout.
+pub fn terminal_visual_cursor_cell(
+    row: &oxideterm_terminal_emulator::TerminalRow,
+    logical_col: usize,
+    bidi_enabled: bool,
+) -> (usize, usize) {
+    let visual_col = bidi_enabled
+        .then(|| visual_line_for_row_if_bidi(row))
+        .flatten()
+        .map(|line| line.visual_col_for_logical_col(logical_col))
+        .unwrap_or(logical_col);
+    let cell_span = row
+        .cells
+        .get(logical_col)
+        .filter(|cell| cell.wide)
+        .map_or(1, |_| 2);
+    (visual_col, cell_span)
 }
 
 #[derive(Clone, Copy)]
@@ -302,6 +336,7 @@ struct TerminalRowTextRun {
 }
 
 struct PendingTerminalRowTextRun {
+    simple_han: bool,
     col: usize,
     text: String,
     cells: usize,
@@ -312,11 +347,13 @@ struct PendingTerminalRowTextRun {
 
 impl PendingTerminalRowTextRun {
     fn finish(self, previous: Option<&TerminalRowTextRun>) -> TerminalRowTextRun {
+        let double_cell = self.simple_han && self.cells > 2;
         let cache = previous
             .filter(|run| {
                 // `TerminalTextRunCache.layout` depends only on glyph shaping inputs;
                 // `DecorationRun` colors are supplied at paint time and keyed inside `LinePaintCache`.
                 run.col == self.col
+                    && run.cache.double_cell == double_cell
                     && run.cells == self.cells
                     && run.text.as_ref() == self.text
                     && run.style.len == self.style.len
@@ -326,7 +363,12 @@ impl PendingTerminalRowTextRun {
                     && run.style.strikethrough == self.style.strikethrough
             })
             .map(|run| run.cache.clone())
-            .unwrap_or_else(|| Arc::new(TerminalTextRunCache::default()));
+            .unwrap_or_else(|| {
+                Arc::new(TerminalTextRunCache {
+                    double_cell,
+                    ..Default::default()
+                })
+            });
         TerminalRowTextRun {
             col: self.col,
             text: SharedString::from(self.text),
@@ -434,9 +476,10 @@ where
 {
     fn new(capacity: usize) -> Self {
         let capacity = capacity.max(1);
+        // Grow on demand (matching `clear()`) so idle panes do not pre-reserve full cache tables.
         Self {
-            entries: FastHashMap::with_capacity(capacity),
-            insertion_order: VecDeque::with_capacity(capacity),
+            entries: FastHashMap::new(),
+            insertion_order: VecDeque::new(),
             capacity,
         }
     }
@@ -761,6 +804,7 @@ impl<H: 'static> TerminalElement<H> {
             transition_colors: None,
             dilation_settle_row: None,
             cursor_visible,
+            cursor_trail: None,
             marked_text,
             marked_text_caret_utf16: None,
             search_query,
@@ -793,6 +837,8 @@ impl<H: 'static> TerminalElement<H> {
             scrollbar_display_offset,
             scrollbar_visible: false,
             scrollbar_active: false,
+            scrollbar_opacity: 1.0,
+            scrollbar_emphasis: 0.0,
             scroll_y_offset: px(0.0),
             scroll_x_offset: px(0.0),
             command_mark_gutter_width: 0.0,
@@ -930,11 +976,27 @@ impl<H: 'static> TerminalElement<H> {
 
     pub fn scrollbar_active(mut self, active: bool) -> Self {
         self.scrollbar_active = active;
+        self.scrollbar_emphasis = if active { 1.0 } else { 0.0 };
         self
     }
 
     pub fn scrollbar_visible(mut self, visible: bool) -> Self {
         self.scrollbar_visible = visible;
+        self
+    }
+
+    pub fn scrollbar_opacity(mut self, opacity: f32) -> Self {
+        self.scrollbar_opacity = opacity.clamp(0.0, 1.0);
+        self
+    }
+
+    pub fn scrollbar_emphasis(mut self, emphasis: f32) -> Self {
+        self.scrollbar_emphasis = emphasis.clamp(0.0, 1.0);
+        self
+    }
+
+    pub fn cursor_trail(mut self, trail: Option<TerminalCursorTrail>) -> Self {
+        self.cursor_trail = trail;
         self
     }
 
@@ -1207,6 +1269,9 @@ impl<H: crate::TerminalCanvasHost> Element for TerminalElement<H> {
                         );
                     }
                 }
+                if let Some(trail) = self.cursor_trail {
+                    paint_cursor_trail(trail, origin, window);
+                }
                 let glyph_edge_mode = if cfg!(target_os = "macos")
                     && !self.transparent_background
                     && layout.images.is_empty()
@@ -1329,7 +1394,8 @@ impl<H: crate::TerminalCanvasHost> Element for TerminalElement<H> {
                 },
             );
         }
-        if self.scrollbar_visible
+        if (self.scrollbar_visible || self.scrollbar_opacity > 0.001)
+            && self.scrollbar_opacity > 0.001
             && let Some(scrollbar) = layout.scrollbar
         {
             paint_scrollbar(
@@ -1337,7 +1403,8 @@ impl<H: crate::TerminalCanvasHost> Element for TerminalElement<H> {
                 viewport_origin,
                 grid_viewport_width,
                 self.theme.foreground,
-                self.scrollbar_active,
+                self.scrollbar_opacity,
+                self.scrollbar_emphasis,
                 window,
             );
         }
