@@ -58,7 +58,7 @@ impl PublicMcpHost {
             .unwrap_or(0);
         let mut host = Self {
             endpoint_url: None,
-            startup_error: registry_error,
+            startup_error: registry_error.clone(),
             server: None,
             port_draft: preferred_port.to_string(),
             client_registry_ready,
