@@ -1149,6 +1149,8 @@ impl WorkspaceApp {
             sftp_surface_leases: HashMap::new(),
             standalone_sftp_tabs: HashMap::new(),
             standalone_sftp_sessions: HashMap::new(),
+            sftp_consoles: HashMap::new(),
+            pending_sftp_console_standalone_profiles: HashSet::new(),
             ftp_sessions: HashMap::new(),
             container_file_sessions: HashMap::new(),
             dedicated_sftp_connections: Arc::new(parking_lot::Mutex::new(HashMap::new())),
@@ -1684,6 +1686,9 @@ impl WorkspaceApp {
                 backend_container: self
                     .i18n
                     .t("terminal.performance_overlay.backend_container"),
+                backend_sftp_console: self
+                    .i18n
+                    .t("terminal.performance_overlay.backend_sftp_console"),
                 expand: self.i18n.t("terminal.performance_overlay.expand"),
                 collapse: self.i18n.t("terminal.performance_overlay.collapse"),
                 copy: self.i18n.t("terminal.performance_overlay.copy"),
