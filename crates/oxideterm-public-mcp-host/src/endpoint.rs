@@ -92,7 +92,11 @@ impl PublicMcpHost {
     }
 
     pub fn is_running(&self) -> bool {
-        self.server.is_some()
+        // Report the listener's real health, not merely whether a handle is still retained:
+        // the accept loop can end on its own while the handle is still alive.
+        self.server
+            .as_ref()
+            .is_some_and(PublicMcpHttpServer::is_running)
     }
 
     fn start_server(
@@ -215,7 +219,11 @@ impl PublicMcpHost {
         let preferred_port = read_endpoint_state(&path)
             .map(|state| state.preferred_port)
             .unwrap_or(0);
-        let _ = persist_endpoint_state(&path, 0, preferred_port);
+        // A failed save would silently lose the preferred port on the next start, so surface it.
+        if let Err(error) = persist_endpoint_state(&path, 0, preferred_port) {
+            tracing::warn!(%error, "failed to persist idle Public MCP endpoint state");
+            self.record_action_error(error.to_string());
+        }
         self.server.take();
         self.endpoint_url = None;
     }
@@ -543,7 +551,9 @@ impl Drop for PublicMcpHost {
 fn read_endpoint_state(path: &Path) -> Option<PublicMcpEndpointState> {
     let bytes = std::fs::read(path).ok()?;
     let state: PublicMcpEndpointState = serde_json::from_slice(&bytes).ok()?;
-    (state.version == 1 && state.port != 0).then_some(state)
+    // A stopped endpoint keeps port == 0 but must retain its preferred port across restarts,
+    // so a record with a preferred port is valid even when nothing is currently listening.
+    (state.version == 1 && (state.port != 0 || state.preferred_port != 0)).then_some(state)
 }
 
 fn public_mcp_endpoint_state_path(settings_path: &Path) -> PathBuf {
