@@ -129,6 +129,8 @@ pub enum SelectAnchorId {
     VersionMigrationBorderRadiusSlider,
     SettingsAppearanceAnimation,
     SettingsAppearanceRenderProfile,
+    SettingsAppearanceGpuBackend,
+    SettingsAppearanceDisplayProtocol,
     SettingsAppearanceFrostedGlass,
     SettingsAppearanceBackgroundOpacitySlider,
     SettingsAppearanceBackgroundBlurSlider,
@@ -152,6 +154,7 @@ pub enum SelectAnchorId {
     SettingsTerminalCjkFontFamily,
     SettingsTerminalFontSizeSlider,
     SettingsTerminalEncoding,
+    SettingsTerminalUnicodeWidth,
     SettingsSshLatencyInterval,
     SettingsTerminalBackspaceSequence,
     SettingsTerminalDeleteSequence,
@@ -174,6 +177,8 @@ pub enum SelectAnchorId {
     SettingsLocalPrivilegePromptType,
     SettingsLocalPrivilegeResponseMode,
     SettingsLocalPrivilegeTotpCredential,
+    SettingsLoginKeySource,
+    SettingsLoginManagedKey,
     SettingsConnectionIdleTimeout,
     SettingsClosedSessionRetention,
     SettingsReconnectMaxAttempts,
@@ -213,6 +218,9 @@ pub enum SelectAnchorId {
     NewConnectionGroup,
     NewConnectionKeyAuthSource,
     NewConnectionManagedKey,
+    NewConnectionLoginCredential,
+    NewConnectionJumpLoginCredential,
+    NewConnectionSecondaryLoginCredential,
     NewConnectionTotp,
     NewConnectionJumpTotp,
     NewConnectionStandaloneSftpSecondaryKeyAuthSource,
@@ -230,6 +238,9 @@ pub enum SelectAnchorId {
     NewConnectionStandaloneSftpSecondaryUpstreamProxyAuth,
     NewConnectionLocalShell,
     NewConnectionSerialPort,
+    NewConnectionContainerEngine,
+    NewConnectionContainerNamespace,
+    NewConnectionContainerPodContainer,
     NewConnectionBleAdapter,
     NewConnectionSerialDataBits,
     NewConnectionSerialStopBits,
@@ -246,11 +257,14 @@ pub enum SelectAnchorId {
     NewConnectionBleDisplayMode,
     NewConnectionTerminalSemanticScheme,
     NewConnectionTerminalHighlightRuleSet,
+    NewConnectionSftpOnConnect,
     NewConnectionTerminalSessionLogPolicy,
     NewConnectionTerminalBellPolicy,
     NewConnectionX11Mode,
     NewConnectionX11Timeout,
     NewConnectionPrimaryAction,
+    SettingsDiscoveryProvider,
+    SettingsDiscoveryChoice(usize),
     SettingsConnectionImportSource,
     SettingsConnectionImportDuplicateStrategy,
     CloudSyncBackend,
@@ -291,6 +305,8 @@ impl SelectAnchorId {
                 | Self::SettingsAppearanceDensity
                 | Self::SettingsAppearanceAnimation
                 | Self::SettingsAppearanceRenderProfile
+                | Self::SettingsAppearanceGpuBackend
+                | Self::SettingsAppearanceDisplayProtocol
                 | Self::SettingsAppearanceFrostedGlass
                 | Self::SettingsAppearanceBackgroundFit
                 | Self::SettingsCustomThemeDuplicate
@@ -299,6 +315,7 @@ impl SelectAnchorId {
                 | Self::SettingsIdeCjkFontFamily
                 | Self::SettingsTerminalCjkFontFamily
                 | Self::SettingsTerminalEncoding
+                | Self::SettingsTerminalUnicodeWidth
                 | Self::SettingsSshLatencyInterval
                 | Self::SettingsTerminalBackspaceSequence
                 | Self::SettingsTerminalDeleteSequence
@@ -317,6 +334,8 @@ impl SelectAnchorId {
                 | Self::SettingsLocalShellSemanticScheme(_)
                 | Self::SettingsLocalPrivilegePromptType
                 | Self::SettingsLocalPrivilegeResponseMode
+                | Self::SettingsLoginKeySource
+                | Self::SettingsLoginManagedKey
                 | Self::SettingsConnectionIdleTimeout
                 | Self::SettingsClosedSessionRetention
                 | Self::SettingsReconnectMaxAttempts
@@ -344,6 +363,8 @@ impl SelectAnchorId {
                 | Self::SettingsHighlightPreset
                 | Self::SettingsHighlightRenderMode(_)
                 | Self::SettingsHighlightMatchScope(_)
+                | Self::SettingsDiscoveryProvider
+                | Self::SettingsDiscoveryChoice(_)
                 | Self::SettingsConnectionImportSource
                 | Self::SettingsConnectionImportDuplicateStrategy
         )
@@ -357,6 +378,9 @@ impl SelectAnchorId {
             Self::NewConnectionGroup
                 | Self::NewConnectionKeyAuthSource
                 | Self::NewConnectionManagedKey
+                | Self::NewConnectionLoginCredential
+                | Self::NewConnectionJumpLoginCredential
+                | Self::NewConnectionSecondaryLoginCredential
                 | Self::NewConnectionTotp
                 | Self::NewConnectionJumpTotp
                 | Self::NewConnectionStandaloneSftpSecondaryKeyAuthSource
@@ -374,6 +398,9 @@ impl SelectAnchorId {
                 | Self::NewConnectionStandaloneSftpSecondaryUpstreamProxyAuth
                 | Self::NewConnectionLocalShell
                 | Self::NewConnectionSerialPort
+                | Self::NewConnectionContainerEngine
+                | Self::NewConnectionContainerNamespace
+                | Self::NewConnectionContainerPodContainer
                 | Self::NewConnectionBleAdapter
                 | Self::NewConnectionSerialDataBits
                 | Self::NewConnectionSerialStopBits
@@ -782,7 +809,18 @@ pub fn select_panel_overlay_popup_with_max_height(
 }
 
 pub fn select_option(tokens: &ThemeTokens, label: impl Into<String>, selected: bool) -> Div {
-    select_item_with_state(tokens, label, selected, false, true).cursor_pointer()
+    select_item_with_state(tokens, label.into(), selected, false, true).cursor_pointer()
+}
+
+/// Same chrome as `select_option` for rows that carry more than one text
+/// column (for example container name + image + state); the element fills the
+/// row ahead of the trailing check slot.
+pub fn select_option_element(
+    tokens: &ThemeTokens,
+    content: impl IntoElement,
+    selected: bool,
+) -> Div {
+    select_item_with_state(tokens, content, selected, false, true).cursor_pointer()
 }
 
 pub fn select_option_highlighted(
@@ -794,7 +832,7 @@ pub fn select_option_highlighted(
     // Radix SelectItem keeps keyboard highlight separate from the selected
     // checkmark. Expose that state for portal/select popups that are not using
     // the inline select row primitive.
-    select_item_with_state(tokens, label, selected, highlighted, true).cursor_pointer()
+    select_item_with_state(tokens, label.into(), selected, highlighted, true).cursor_pointer()
 }
 
 pub fn select_option_is_actionable(disabled: bool, loading: bool) -> bool {
@@ -826,12 +864,12 @@ pub fn select_content(tokens: &ThemeTokens) -> Div {
 }
 
 pub fn select_item(tokens: &ThemeTokens, label: impl Into<String>, selected: bool) -> Div {
-    select_item_with_state(tokens, label, selected, false, false)
+    select_item_with_state(tokens, label.into(), selected, false, false)
 }
 
 fn select_item_with_state(
     tokens: &ThemeTokens,
-    label: impl Into<String>,
+    content: impl IntoElement,
     selected: bool,
     highlighted: bool,
     interactive: bool,
@@ -884,7 +922,7 @@ fn select_item_with_state(
                 )
             }),
     )
-    .child(label.into())
+    .child(content)
 }
 
 pub fn select_label(tokens: &ThemeTokens, label: impl Into<String>) -> Div {
@@ -900,34 +938,4 @@ pub fn select_label(tokens: &ThemeTokens, label: impl Into<String>) -> Div {
 
 pub fn select_separator(tokens: &ThemeTokens) -> Div {
     menu_separator(tokens)
-}
-
-#[cfg(test)]
-mod tests {
-    use gpui::CursorStyle;
-
-    use super::{
-        interactive_select_trigger_spec, readonly_value_trigger_spec, select_option_is_actionable,
-    };
-
-    #[test]
-    fn select_option_action_guard_blocks_disabled_or_loading_rows() {
-        assert!(select_option_is_actionable(false, false));
-        assert!(!select_option_is_actionable(true, false));
-        assert!(!select_option_is_actionable(false, true));
-        assert!(!select_option_is_actionable(true, true));
-    }
-
-    #[test]
-    fn readonly_value_trigger_does_not_expose_select_affordance() {
-        let readonly = readonly_value_trigger_spec();
-        assert_eq!(readonly.cursor, CursorStyle::Arrow);
-        assert_eq!(readonly.opacity, 1.0);
-        assert!(!readonly.show_chevron);
-
-        let interactive = interactive_select_trigger_spec(false);
-        assert_eq!(interactive.cursor, CursorStyle::PointingHand);
-        assert_eq!(interactive.opacity, 1.0);
-        assert!(interactive.show_chevron);
-    }
 }

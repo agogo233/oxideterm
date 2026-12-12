@@ -25,6 +25,7 @@ pub fn settings_tab_from_ai_section(section: &str) -> Option<SettingsTab> {
         "terminal" => Some(SettingsTab::Terminal),
         "appearance" => Some(SettingsTab::Appearance),
         "local" | "local_terminal" => Some(SettingsTab::Terminal),
+        "discovery" => Some(SettingsTab::Discovery),
         "connections" | "connection_manager" => Some(SettingsTab::Connections),
         "privilege" | "privilege_credentials" | "sudo" | "su" => Some(SettingsTab::Privilege),
         "ssh" | "ssh_keys" => Some(SettingsTab::Connections),
@@ -68,6 +69,8 @@ impl SettingsSelectAnchorExt for SettingsSelect {
             Self::AppearanceDensity => SelectAnchorId::SettingsAppearanceDensity,
             Self::AppearanceAnimation => SelectAnchorId::SettingsAppearanceAnimation,
             Self::AppearanceRenderProfile => SelectAnchorId::SettingsAppearanceRenderProfile,
+            Self::AppearanceGpuBackend => SelectAnchorId::SettingsAppearanceGpuBackend,
+            Self::AppearanceDisplayProtocol => SelectAnchorId::SettingsAppearanceDisplayProtocol,
             Self::AppearanceFrostedGlass => SelectAnchorId::SettingsAppearanceFrostedGlass,
             Self::AppearanceBackgroundFit => SelectAnchorId::SettingsAppearanceBackgroundFit,
             Self::CustomThemeDuplicate => SelectAnchorId::SettingsCustomThemeDuplicate,
@@ -76,6 +79,7 @@ impl SettingsSelectAnchorExt for SettingsSelect {
             Self::TerminalFontFamily => SelectAnchorId::SettingsTerminalFontFamily,
             Self::TerminalCjkFontFamily => SelectAnchorId::SettingsTerminalCjkFontFamily,
             Self::TerminalEncoding => SelectAnchorId::SettingsTerminalEncoding,
+            Self::TerminalUnicodeWidth => SelectAnchorId::SettingsTerminalUnicodeWidth,
             Self::SshLatencyInterval => SelectAnchorId::SettingsSshLatencyInterval,
             Self::TerminalBackspaceSequence => SelectAnchorId::SettingsTerminalBackspaceSequence,
             Self::TerminalDeleteSequence => SelectAnchorId::SettingsTerminalDeleteSequence,
@@ -104,6 +108,8 @@ impl SettingsSelectAnchorExt for SettingsSelect {
             Self::LocalPrivilegeTotpCredential => {
                 SelectAnchorId::SettingsLocalPrivilegeTotpCredential
             }
+            Self::LoginKeySource => SelectAnchorId::SettingsLoginKeySource,
+            Self::LoginManagedKey => SelectAnchorId::SettingsLoginManagedKey,
             Self::ConnectionIdleTimeout => SelectAnchorId::SettingsConnectionIdleTimeout,
             Self::ClosedSessionRetention => SelectAnchorId::SettingsClosedSessionRetention,
             Self::ReconnectMaxAttempts => SelectAnchorId::SettingsReconnectMaxAttempts,
@@ -137,6 +143,8 @@ impl SettingsSelectAnchorExt for SettingsSelect {
             Self::HighlightPreset => SelectAnchorId::SettingsHighlightPreset,
             Self::HighlightRenderMode(index) => SelectAnchorId::SettingsHighlightRenderMode(index),
             Self::HighlightMatchScope(index) => SelectAnchorId::SettingsHighlightMatchScope(index),
+            Self::DiscoveryProvider => SelectAnchorId::SettingsDiscoveryProvider,
+            Self::DiscoveryChoice(index) => SelectAnchorId::SettingsDiscoveryChoice(index),
             Self::ConnectionImportSource => SelectAnchorId::SettingsConnectionImportSource,
             Self::ConnectionImportDuplicateStrategy => {
                 SelectAnchorId::SettingsConnectionImportDuplicateStrategy

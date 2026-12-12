@@ -551,9 +551,6 @@ fn log_environment_summary(settings: &PersistedSettings, trigger: &'static str) 
         terminal_renderer = ?settings.terminal.renderer,
         adaptive_renderer = ?settings.terminal.adaptive_renderer,
         frosted_glass = ?settings.appearance.frosted_glass,
-        update_channel = ?settings.general.update_channel,
-        update_source = ?settings.general.update_source,
-        update_proxy_mode = ?settings.general.update_proxy.mode,
         upstream_proxy_configured = settings.network.upstream_proxy.is_some(),
         debug_logging = settings.diagnostics.debug_logging,
         "OxideTerm runtime environment"

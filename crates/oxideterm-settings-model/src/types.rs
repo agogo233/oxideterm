@@ -33,6 +33,7 @@ pub enum SettingsTab {
     Terminal,
     Appearance,
     Connections,
+    Discovery,
     Privilege,
     Network,
     Sftp,
@@ -92,6 +93,8 @@ pub enum SettingsSelect {
     AppearanceDensity,
     AppearanceAnimation,
     AppearanceRenderProfile,
+    AppearanceGpuBackend,
+    AppearanceDisplayProtocol,
     AppearanceFrostedGlass,
     AppearanceBackgroundFit,
     CustomThemeDuplicate,
@@ -100,6 +103,7 @@ pub enum SettingsSelect {
     TerminalFontFamily,
     TerminalCjkFontFamily,
     TerminalEncoding,
+    TerminalUnicodeWidth,
     SshLatencyInterval,
     TerminalBackspaceSequence,
     TerminalDeleteSequence,
@@ -122,6 +126,8 @@ pub enum SettingsSelect {
     LocalPrivilegePromptType,
     LocalPrivilegeResponseMode,
     LocalPrivilegeTotpCredential,
+    LoginKeySource,
+    LoginManagedKey,
     ConnectionIdleTimeout,
     ClosedSessionRetention,
     ReconnectMaxAttempts,
@@ -149,6 +155,8 @@ pub enum SettingsSelect {
     HighlightPreset,
     HighlightRenderMode(usize),
     HighlightMatchScope(usize),
+    DiscoveryProvider,
+    DiscoveryChoice(usize),
     ConnectionImportSource,
     ConnectionImportDuplicateStrategy,
 }
@@ -200,6 +208,11 @@ pub enum SettingsInput {
     TerminalLineHeight,
     TerminalPaddingHorizontal,
     TerminalPaddingVertical,
+    TerminalCursorTrailColor,
+    TerminalCursorTrailOpacity,
+    TerminalCursorTrailFastDecayMs,
+    TerminalCursorTrailSlowDecayMs,
+    TerminalCursorTrailStartThreshold,
     IdeFontWeight,
     IdeCustomFontFamily,
     IdeCjkFontFamily,
@@ -217,6 +230,11 @@ pub enum SettingsInput {
     LocalPrivilegeLabel,
     LocalPrivilegeUsernameHint,
     LocalPrivilegeSecret,
+    LoginName,
+    LoginKey,
+    LoginCertificate,
+    LoginAgentEndpoint,
+    LoginSecret,
     TotpName,
     TotpSecret,
     TotpPattern,
@@ -228,6 +246,7 @@ pub enum SettingsInput {
     ConnectionDefaultUsername,
     ConnectionDefaultPort,
     ConnectionImportTargetGroup,
+    ConnectionImportMasterPassword,
     KnownHostsSearch,
     NetworkProxyHost,
     NetworkProxyPort,
@@ -323,6 +342,9 @@ pub enum SettingsInput {
     PortableCurrentPassword,
     PortableNewPassword,
     PortableConfirmPassword,
+    VaultCurrentPassword,
+    VaultNewPassword,
+    VaultConfirmPassword,
     AppLockCurrentPassword,
     AppLockNewPassword,
     AppLockConfirmPassword,
@@ -341,6 +363,9 @@ pub enum SettingsInput {
     ManagedKeyPastePrivateKey,
     ManagedKeyPastePassphrase,
     ManagedKeyRenameName,
+    DiscoveryField(usize),
+    DiscoverySecret(usize),
+    DiscoveryMultiline(usize),
     PluginSetting(usize),
 }
 
@@ -457,6 +482,7 @@ impl SettingsTab {
             Self::Ide,
             Self::Keybindings,
             Self::Connections,
+            Self::Discovery,
             Self::Sftp,
             Self::Privilege,
             Self::Network,
@@ -473,6 +499,7 @@ impl SettingsTab {
             Self::Terminal => "terminal",
             Self::Appearance => "appearance",
             Self::Connections => "connections",
+            Self::Discovery => "discovery",
             Self::Privilege => "privilege",
             Self::Network => "network",
             Self::Sftp => "sftp",
@@ -496,6 +523,7 @@ impl SettingsTab {
             &[Self::Terminal, Self::Ide, Self::Keybindings],
             &[
                 Self::Connections,
+                Self::Discovery,
                 Self::Sftp,
                 Self::Privilege,
                 Self::Network,
@@ -512,6 +540,7 @@ impl SettingsTab {
             Self::Terminal => "settings.terminal.title",
             Self::Appearance => "settings_view.tabs.appearance",
             Self::Connections => "settings_view.connections.keys_and_connections_title",
+            Self::Discovery => "settings_view.discovery.title",
             Self::Privilege => "settings_view.tabs.privilege",
             Self::Network => "settings_view.tabs.network",
             Self::Sftp => "settings_view.tabs.sftp",
@@ -530,6 +559,7 @@ impl SettingsTab {
             Self::Terminal => "settings_view.terminal.title",
             Self::Appearance => "settings_view.appearance.title",
             Self::Connections => "settings_view.connections.keys_and_connections_title",
+            Self::Discovery => "settings_view.discovery.title",
             Self::Privilege => "settings_view.credentials.title",
             Self::Network => "settings_view.network.title",
             Self::Sftp => "settings_view.sftp.title",
@@ -548,6 +578,7 @@ impl SettingsTab {
             Self::Terminal => "settings_view.terminal.description",
             Self::Appearance => "settings_view.appearance.description",
             Self::Connections => "settings_view.connections.keys_and_connections_description",
+            Self::Discovery => "settings_view.discovery.description",
             Self::Privilege => "settings_view.credentials.description",
             Self::Network => "settings_view.network.description",
             Self::Sftp => "settings_view.sftp.description",
@@ -566,7 +597,7 @@ impl SettingsTab {
             Self::Terminal => SettingsTabIcon::Terminal,
             Self::Connections => SettingsTabIcon::Shield,
             Self::Privilege => SettingsTabIcon::Key,
-            Self::Network => SettingsTabIcon::Network,
+            Self::Discovery | Self::Network => SettingsTabIcon::Network,
             Self::Ide => SettingsTabIcon::Code2,
             Self::Ai => SettingsTabIcon::Sparkles,
             Self::Knowledge => SettingsTabIcon::BookOpen,
@@ -592,7 +623,8 @@ impl SettingsInput {
         // render controls cannot drift when new settings fields are added.
         matches!(
             self,
-            Self::TerminalCommandBarFocusHandoff
+            Self::DiscoveryMultiline(_)
+                | Self::TerminalCommandBarFocusHandoff
                 | Self::TerminalCommandSpecsJson
                 | Self::TerminalTriggerArguments
                 | Self::TerminalTriggerTooltipText
@@ -639,6 +671,11 @@ impl SettingsInput {
             Self::TerminalLineHeight => 2,
             Self::TerminalPaddingHorizontal => 22,
             Self::TerminalPaddingVertical => 23,
+            Self::TerminalCursorTrailColor => 36_000,
+            Self::TerminalCursorTrailOpacity => 36_001,
+            Self::TerminalCursorTrailFastDecayMs => 36_002,
+            Self::TerminalCursorTrailSlowDecayMs => 36_003,
+            Self::TerminalCursorTrailStartThreshold => 36_004,
             Self::IdeFontWeight => 34_010,
             Self::IdeCustomFontFamily => 34_011,
             Self::IdeCjkFontFamily => 34_012,
@@ -656,6 +693,11 @@ impl SettingsInput {
             Self::LocalPrivilegeLabel => 31_000,
             Self::LocalPrivilegeUsernameHint => 31_001,
             Self::LocalPrivilegeSecret => 31_002,
+            Self::LoginName => 31_014,
+            Self::LoginKey => 31_015,
+            Self::LoginCertificate => 31_016,
+            Self::LoginSecret => 31_017,
+            Self::LoginAgentEndpoint => 31_018,
             Self::TotpName => 31_010,
             Self::TotpSecret => 31_011,
             Self::TotpPattern => 31_012,
@@ -667,6 +709,7 @@ impl SettingsInput {
             Self::ConnectionDefaultUsername => 9,
             Self::ConnectionDefaultPort => 10,
             Self::ConnectionImportTargetGroup => 20,
+            Self::ConnectionImportMasterPassword => 31_021,
             Self::KnownHostsSearch => 31_020,
             Self::NetworkProxyHost => 32_000,
             Self::NetworkProxyPort => 32_001,
@@ -764,6 +807,9 @@ impl SettingsInput {
             Self::PortableCurrentPassword => 28_000,
             Self::PortableNewPassword => 28_001,
             Self::PortableConfirmPassword => 28_002,
+            Self::VaultCurrentPassword => 28_200,
+            Self::VaultNewPassword => 28_201,
+            Self::VaultConfirmPassword => 28_202,
             Self::AppLockCurrentPassword => 28_100,
             Self::AppLockNewPassword => 28_101,
             Self::AppLockConfirmPassword => 28_102,
@@ -782,14 +828,25 @@ impl SettingsInput {
             Self::ManagedKeyPastePrivateKey => 30_004,
             Self::ManagedKeyPastePassphrase => 30_005,
             Self::ManagedKeyRenameName => 30_006,
+            Self::DiscoveryField(index)
+            | Self::DiscoverySecret(index)
+            | Self::DiscoveryMultiline(index) => (1 << 48) + index as u64,
             Self::PluginSetting(index) => PLUGIN_SETTING_INPUT_ANCHOR_BASE + index as u64,
         }
+    }
+
+    pub fn is_vault_password(self) -> bool {
+        matches!(
+            self,
+            Self::VaultCurrentPassword | Self::VaultNewPassword | Self::VaultConfirmPassword
+        )
     }
 
     pub fn is_secret(self) -> bool {
         matches!(
             self,
             Self::AiProviderApiKey(_)
+                | Self::DiscoverySecret(_)
                 | Self::AiMcpAuthToken
                 | Self::CloudSyncToken
                 | Self::CloudSyncGitToken
@@ -802,14 +859,19 @@ impl SettingsInput {
                 | Self::PortableCurrentPassword
                 | Self::PortableNewPassword
                 | Self::PortableConfirmPassword
+                | Self::VaultCurrentPassword
+                | Self::VaultNewPassword
+                | Self::VaultConfirmPassword
                 | Self::AppLockCurrentPassword
                 | Self::AppLockNewPassword
                 | Self::AppLockConfirmPassword
                 | Self::LocalPrivilegeSecret
+                | Self::LoginSecret
                 | Self::TotpSecret
                 | Self::ManagedKeyFilePassphrase
                 | Self::ManagedKeyPastePrivateKey
                 | Self::ManagedKeyPastePassphrase
+                | Self::ConnectionImportMasterPassword
                 | Self::NetworkProxyPassword
         )
     }
@@ -865,6 +927,98 @@ pub enum SettingsBackgroundTabIcon {
     Rocket,
     Settings,
     Terminal,
+}
+
+pub fn background_tab_options() -> &'static [(&'static str, &'static str, SettingsBackgroundTabIcon)]
+{
+    // Keys correspond to tab content, not individual pane or session IDs.
+    &[
+        (
+            "terminal",
+            "settings_view.terminal.bg_tab_terminal",
+            SettingsBackgroundTabIcon::Terminal,
+        ),
+        (
+            "local_terminal",
+            "settings_view.terminal.bg_tab_local",
+            SettingsBackgroundTabIcon::Monitor,
+        ),
+        (
+            "file_manager",
+            "settings_view.terminal.bg_tab_files",
+            SettingsBackgroundTabIcon::Folder,
+        ),
+        (
+            "graphics",
+            "settings_view.terminal.bg_tab_graphics",
+            SettingsBackgroundTabIcon::Monitor,
+        ),
+        (
+            "runtime",
+            "settings_view.terminal.bg_tab_runtime",
+            SettingsBackgroundTabIcon::Gauge,
+        ),
+        (
+            "connection_monitor",
+            "settings_view.terminal.bg_tab_monitor",
+            SettingsBackgroundTabIcon::Activity,
+        ),
+        (
+            "topology",
+            "settings_view.terminal.bg_tab_topology",
+            SettingsBackgroundTabIcon::Network,
+        ),
+        (
+            "notification_center",
+            "settings_view.terminal.bg_tab_notifications",
+            SettingsBackgroundTabIcon::Bell,
+        ),
+        (
+            "sftp",
+            "settings_view.terminal.bg_tab_sftp",
+            SettingsBackgroundTabIcon::FolderInput,
+        ),
+        (
+            "ide",
+            "settings_view.terminal.bg_tab_ide",
+            SettingsBackgroundTabIcon::Code2,
+        ),
+        (
+            "forwards",
+            "settings_view.terminal.bg_tab_forwards",
+            SettingsBackgroundTabIcon::ArrowLeftRight,
+        ),
+        (
+            "session_manager",
+            "settings_view.terminal.bg_tab_sessions",
+            SettingsBackgroundTabIcon::ListTree,
+        ),
+        (
+            "plugin_manager",
+            "settings_view.terminal.bg_tab_plugins",
+            SettingsBackgroundTabIcon::Puzzle,
+        ),
+        (
+            "plugin",
+            "settings_view.terminal.bg_tab_plugin",
+            SettingsBackgroundTabIcon::Puzzle,
+        ),
+        (
+            "cloud_sync",
+            "settings_view.terminal.bg_tab_cloud_sync",
+            SettingsBackgroundTabIcon::Cloud,
+        ),
+        (
+            "remote_desktop",
+            "settings_view.terminal.bg_tab_remote_desktop",
+            SettingsBackgroundTabIcon::Monitor,
+        ),
+        (
+            "settings",
+            "settings_view.terminal.bg_tab_settings",
+            SettingsBackgroundTabIcon::Settings,
+        ),
+    ]
 }
 
 #[cfg(test)]

@@ -6,15 +6,19 @@ use oxideterm_settings::{
     AiThinkingStyle, AnimationSpeed, BackgroundFit, ConflictAction,
     CursorStyle as SettingsCursorStyle, FontFamily, IdeAgentMode, Language, PersistedSettings,
     TerminalBackspaceSequence, TerminalDeleteSequence, TerminalEncoding, TerminalRightClickAction,
-    TerminalSessionLogFileMode, UiDensity,
+    TerminalSessionLogFileMode, TerminalUnicodeWidthMode, UiDensity,
 };
-pub use oxideterm_settings_model::theme_display_name;
+pub use oxideterm_settings_model::{background_tab_options, theme_display_name};
 use oxideterm_theme::BUILT_IN_THEMES;
 
-use crate::{SettingsBackgroundTabIcon, SettingsSlider};
+use crate::SettingsSlider;
 
 pub fn set_terminal_cursor_blink(settings: &mut PersistedSettings, value: bool) {
     settings.terminal.cursor_blink = value;
+}
+
+pub fn set_terminal_cursor_trail_enabled(settings: &mut PersistedSettings, value: bool) {
+    settings.terminal.cursor_trail.enabled = value;
 }
 
 pub fn set_show_terminal_performance_overlay(settings: &mut PersistedSettings, value: bool) {
@@ -113,6 +117,10 @@ pub fn set_free_type_mode(settings: &mut PersistedSettings, value: bool) {
 
 pub fn set_font_ligatures(settings: &mut PersistedSettings, value: bool) {
     settings.terminal.font_ligatures = value;
+}
+
+pub fn set_terminal_session_log_ask_directory(settings: &mut PersistedSettings, value: bool) {
+    settings.terminal.session_log.ask_directory = value;
 }
 
 pub fn set_terminal_session_log_automatic(settings: &mut PersistedSettings, value: bool) {
@@ -225,6 +233,14 @@ pub fn terminal_encoding_options() -> &'static [TerminalEncoding] {
     ]
 }
 
+pub fn terminal_unicode_width_options() -> &'static [TerminalUnicodeWidthMode] {
+    &[
+        TerminalUnicodeWidthMode::Codepoint,
+        TerminalUnicodeWidthMode::Auto,
+        TerminalUnicodeWidthMode::Grapheme,
+    ]
+}
+
 pub fn terminal_backspace_sequence_options() -> &'static [TerminalBackspaceSequence] {
     &[
         TerminalBackspaceSequence::Delete,
@@ -278,99 +294,6 @@ pub fn is_supported_background_image(path: &Path) -> bool {
     // Keep callers on the established settings-view API while validation lives
     // beside the gallery storage implementation.
     oxideterm_settings::is_supported_background_image(path)
-}
-
-pub fn background_tab_options() -> &'static [(&'static str, &'static str, SettingsBackgroundTabIcon)]
-{
-    // Mirrors native `tab_background_key` so every renderable tab kind can be
-    // enabled or disabled from Appearance settings.
-    &[
-        (
-            "terminal",
-            "settings_view.terminal.bg_tab_terminal",
-            SettingsBackgroundTabIcon::Terminal,
-        ),
-        (
-            "local_terminal",
-            "settings_view.terminal.bg_tab_local",
-            SettingsBackgroundTabIcon::Monitor,
-        ),
-        (
-            "file_manager",
-            "settings_view.terminal.bg_tab_files",
-            SettingsBackgroundTabIcon::Folder,
-        ),
-        (
-            "graphics",
-            "settings_view.terminal.bg_tab_graphics",
-            SettingsBackgroundTabIcon::Monitor,
-        ),
-        (
-            "runtime",
-            "settings_view.terminal.bg_tab_runtime",
-            SettingsBackgroundTabIcon::Gauge,
-        ),
-        (
-            "connection_monitor",
-            "settings_view.terminal.bg_tab_monitor",
-            SettingsBackgroundTabIcon::Activity,
-        ),
-        (
-            "topology",
-            "settings_view.terminal.bg_tab_topology",
-            SettingsBackgroundTabIcon::Network,
-        ),
-        (
-            "notification_center",
-            "settings_view.terminal.bg_tab_notifications",
-            SettingsBackgroundTabIcon::Bell,
-        ),
-        (
-            "sftp",
-            "settings_view.terminal.bg_tab_sftp",
-            SettingsBackgroundTabIcon::FolderInput,
-        ),
-        (
-            "ide",
-            "settings_view.terminal.bg_tab_ide",
-            SettingsBackgroundTabIcon::Code2,
-        ),
-        (
-            "forwards",
-            "settings_view.terminal.bg_tab_forwards",
-            SettingsBackgroundTabIcon::ArrowLeftRight,
-        ),
-        (
-            "session_manager",
-            "settings_view.terminal.bg_tab_sessions",
-            SettingsBackgroundTabIcon::ListTree,
-        ),
-        (
-            "plugin_manager",
-            "settings_view.terminal.bg_tab_plugins",
-            SettingsBackgroundTabIcon::Puzzle,
-        ),
-        (
-            "plugin",
-            "settings_view.terminal.bg_tab_plugin",
-            SettingsBackgroundTabIcon::Puzzle,
-        ),
-        (
-            "cloud_sync",
-            "settings_view.terminal.bg_tab_cloud_sync",
-            SettingsBackgroundTabIcon::Cloud,
-        ),
-        (
-            "remote_desktop",
-            "settings_view.terminal.bg_tab_remote_desktop",
-            SettingsBackgroundTabIcon::Monitor,
-        ),
-        (
-            "settings",
-            "settings_view.terminal.bg_tab_settings",
-            SettingsBackgroundTabIcon::Settings,
-        ),
-    ]
 }
 
 pub const OXIDE_THEME_IDS: &[&str] = &[
@@ -502,14 +425,6 @@ pub fn set_ai_enabled_confirmed(settings: &mut PersistedSettings, value: bool) {
     settings.ai.enabled_confirmed = value;
 }
 
-pub fn set_ai_context_source_ide(settings: &mut PersistedSettings, value: bool) {
-    settings.ai.context_sources.ide = value;
-}
-
-pub fn set_ai_context_source_sftp(settings: &mut PersistedSettings, value: bool) {
-    settings.ai.context_sources.sftp = value;
-}
-
 pub fn set_ai_memory_enabled(settings: &mut PersistedSettings, value: bool) {
     settings.ai.memory.enabled = value;
 }
@@ -587,6 +502,13 @@ pub fn set_terminal_autosuggest_enabled(settings: &mut PersistedSettings, value:
 
 pub fn set_autosuggest_local_history(settings: &mut PersistedSettings, value: bool) {
     settings.terminal.autosuggest.local_shell_history = value;
+}
+
+pub fn set_autosuggest_ssh_fallback(settings: &mut PersistedSettings, value: bool) {
+    settings
+        .terminal
+        .autosuggest
+        .ssh_client_side_history_fallback = value;
 }
 
 pub fn set_save_command_history(settings: &mut PersistedSettings, value: bool) {
@@ -730,6 +652,18 @@ pub fn terminal_encoding_label(encoding: TerminalEncoding) -> String {
         TerminalEncoding::Windows1252 => "Windows-1252",
     }
     .to_string()
+}
+
+pub fn terminal_unicode_width_label(mode: TerminalUnicodeWidthMode, i18n: &I18n) -> String {
+    match mode {
+        TerminalUnicodeWidthMode::Auto => i18n.t("settings_view.terminal.unicode_width_auto"),
+        TerminalUnicodeWidthMode::Codepoint => {
+            i18n.t("settings_view.terminal.unicode_width_codepoint")
+        }
+        TerminalUnicodeWidthMode::Grapheme => {
+            i18n.t("settings_view.terminal.unicode_width_grapheme")
+        }
+    }
 }
 
 pub fn terminal_backspace_sequence_label(sequence: TerminalBackspaceSequence) -> &'static str {

@@ -16,8 +16,6 @@ impl WorkspaceApp {
         tracing::debug!(
             theme = %settings.appearance.theme,
             language = ?settings.general.language,
-            update_channel = ?settings.general.update_channel,
-            update_source = ?settings.general.update_source,
             debug_logging = settings.diagnostics.debug_logging,
             "applied runtime settings"
         );
