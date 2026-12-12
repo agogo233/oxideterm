@@ -352,8 +352,7 @@ sudo dnf install ./OxideTerm_*_linux_*.rpm
 # Arch Linux (AUR)
 yay -S oxideterm-bin
 
-# Nix; updates are managed by Nix
-nix run github:AnalyseDeCircuit/oxideterm
+# Nix không được hỗ trợ trong fork này
 ```
 
 ### Nếu cửa sổ không hiển thị
@@ -400,7 +399,7 @@ cargo run
 ./scripts/build/build-agent.sh
 ```
 
-Với Nix: `nix build .#oxideterm`, `nix run .#oxideterm` hoặc `nix develop`. CLI được đặt ở `crates/oxideterm-gpui-app/resources/cli-bin/<target-triple>/oxideterm`.
+Đóng gói Nix không được hỗ trợ trong fork này.
 
 ### Kiến trúc tổng thể
 

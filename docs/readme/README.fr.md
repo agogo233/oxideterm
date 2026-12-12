@@ -352,8 +352,7 @@ sudo dnf install ./OxideTerm_*_linux_*.rpm
 # Arch Linux (AUR)
 yay -S oxideterm-bin
 
-# Nix; updates are managed by Nix
-nix run github:AnalyseDeCircuit/oxideterm
+# Nix n'est pas pris en charge par ce fork
 ```
 
 ### Si la fenêtre ne s’affiche pas
@@ -400,7 +399,7 @@ cargo run
 ./scripts/build/build-agent.sh
 ```
 
-Avec Nix : `nix build .#oxideterm`, `nix run .#oxideterm` ou `nix develop`. Le binaire CLI est placé dans `crates/oxideterm-gpui-app/resources/cli-bin/<target-triple>/oxideterm`.
+L'empaquetage Nix n'est pas pris en charge par ce fork.
 
 ### Organisation
 

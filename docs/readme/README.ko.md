@@ -352,8 +352,7 @@ sudo dnf install ./OxideTerm_*_linux_*.rpm
 # Arch Linux (AUR)
 yay -S oxideterm-bin
 
-# Nix; updates are managed by Nix
-nix run github:AnalyseDeCircuit/oxideterm
+# Nix는 이 포크에서 지원되지 않습니다
 ```
 
 ### 창이 그려지지 않는 경우
@@ -400,7 +399,7 @@ cargo run
 ./scripts/build/build-agent.sh
 ```
 
-Nix: `nix build .#oxideterm`, `nix run .#oxideterm` 또는 `nix develop`. CLI 결과물은 `crates/oxideterm-gpui-app/resources/cli-bin/<target-triple>/oxideterm`에 놓입니다.
+Nix 패키징은 이 포크에서 지원되지 않습니다.
 
 ### 전체 구조
 

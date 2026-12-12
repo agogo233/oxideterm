@@ -1,5 +1,11 @@
 # Nix Packaging and Maintenance Guide
 
+> **Not supported by this fork.** This fork publishes only the Windows x64
+> portable package. The Nix packaging here is legacy, is not maintained, and is
+> not verified by the repository's continuous integration. Do not use it as an
+> installation channel.
+>
+
 This directory contains the Nix packaging and NixOS module definitions for OxideTerm:
 
 - `package.nix`: Package derivation definition using `pkgs.rustPlatform.buildRustPackage`.

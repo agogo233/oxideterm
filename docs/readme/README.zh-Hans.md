@@ -352,8 +352,7 @@ sudo dnf install ./OxideTerm_*_linux_*.rpm
 # Arch Linux (AUR)
 yay -S oxideterm-bin
 
-# Nix; updates are managed by Nix
-nix run github:AnalyseDeCircuit/oxideterm
+# 此分叉不支持 Nix
 ```
 
 ### 窗口无法正常绘制时
@@ -400,7 +399,7 @@ cargo run
 ./scripts/build/build-agent.sh
 ```
 
-使用 Nix 时，可以运行 `nix build .#oxideterm`、`nix run .#oxideterm` 或 `nix develop`。CLI 的构建产物位于 `crates/oxideterm-gpui-app/resources/cli-bin/<target-triple>/oxideterm`。
+此分叉不支持 Nix 打包。
 
 ### 整体结构
 
