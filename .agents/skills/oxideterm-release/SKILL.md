@@ -221,6 +221,8 @@ python3 .github/scripts/compose_release_notes.py \
   --output /tmp/oxideterm-release-notes-<version>.md
 ```
 
+For a fork release that ships only the Windows x64 portable archive, add `--repository <owner>/oxideterm --portable-only` so the download table lists just the portable zip and `sha256sums.txt` and points every link at the fork's Releases page instead of the upstream owner.
+
 Read the generated file and verify that the intended section appears once, the channel is correct, both `### 中文` and `### English` appear once in that order, their claims and bullet coverage match, and stable download URLs use the target tag. For stable notes, also verify that `[中文](#中文) | [English](#english)` is the first visible content, both navigation links target the language headings, and both language blocks appear before downloads, the GitHub Release title is not repeated in the body, and the order is bilingual changelog, downloads, installation tips, then links.
 
 Compare the composed notes with the PR mapping: each PR-derived change must retain its linked PR number beside the item in both languages, every included external PR author must appear in both contributor sections with the correct contribution and PR links, and the references must resolve to pull requests in the correct repository. Perform this check on the composed output, not just the changelog source.
@@ -236,7 +238,7 @@ git remote get-url origin
 
 For an official `AnalyseDeCircuit/oxideterm` release, keep the official links and About attribution. For a fork release, all three checks below are blocking:
 
-1. **Release-note ownership and provenance.** The notes must clearly state that the build is a community fork. In both language blocks, they must separately identify changes inherited from official upstream and changes implemented by the fork, following the provenance rules in the changelog-writing section. Compare the release range with official upstream history rather than inferring ownership from author names or commit-message wording. Support, documentation, issue, download, and changelog links must resolve to resources owned by the fork, not `AnalyseDeCircuit/oxideterm/issues`, the upstream changelog, upstream release downloads, or `oxideterm.app` documentation. The stable download composer currently derives upstream asset URLs from `.github/scripts/compose_release_notes.py`; a fork must redirect that source as well as the visible base-note links.
+1. **Release-note ownership and provenance.** The notes must clearly state that the build is a community fork. In both language blocks, they must separately identify changes inherited from official upstream and changes implemented by the fork, following the provenance rules in the changelog-writing section. Compare the release range with official upstream history rather than inferring ownership from author names or commit-message wording. Support, documentation, issue, download, and changelog links must resolve to resources owned by the fork, not `AnalyseDeCircuit/oxideterm/issues`, the upstream changelog, upstream release downloads, or `oxideterm.app` documentation. The stable download composer (`.github/scripts/compose_release_notes.py`) now accepts `--repository <owner>/oxideterm` to redirect every asset URL to the fork's Releases page and `--portable-only` to list just the Windows x64 portable archive plus `sha256sums.txt`; a fork must pass both and also fix the visible base-note links so they point at the fork.
 2. **No in-app updater.** The application does not ship an in-app updater; releases are distributed only as manual downloads from the release page. A fork must not reintroduce a self-update path that resolves to official endpoints: `rg -n 'releases/(latest|download)' crates/` must not show application code fetching updates, and no update-channel crate may return to the workspace.
 3. **Help & About attribution.** Keep the existing `Copyright © <year> AnalyseDeCircuit` attribution; a fork must not replace or remove it. Add an adjacent small, localized line that clearly identifies the application as a fork and names the fork maintainer or project. Render it in the Help & About legal footer and add the corresponding key to all 11 locale catalogs.
 
@@ -292,17 +294,18 @@ git ls-remote --heads origin <branch>
 git ls-remote --tags origin refs/tags/<tag> refs/tags/<tag>^{}
 gh workflow run windows-x64-portable.yml \
   --repo <owner/repo> \
-  --ref main
+  --ref <tag>
 git status --short --branch
 ```
 
-Find the new `workflow_dispatch` run and verify that its `headSha` matches the release commit:
+Dispatch with `--ref <tag>` so the workflow checks out that exact tag; the packaged version then comes from the tag's `Cargo.toml`, and the run's `headSha` equals the tag's peeled commit. Never dispatch a release from a moving branch.
+
+Find the new `workflow_dispatch` run and verify that its `headSha` equals the tag's peeled commit (`git rev-list -n 1 <tag>`):
 
 ```bash
 gh run list \
   --repo <owner/repo> \
   --workflow windows-x64-portable.yml \
-  --branch main \
   --event workflow_dispatch \
   --limit 10 \
   --json databaseId,status,conclusion,headSha,displayTitle,url
@@ -338,7 +341,7 @@ gh run list --repo <owner/repo> --workflow windows-x64-portable.yml --limit 10
 gh release view <tag> --repo <owner/repo>
 ```
 
-Treat a missing GitHub Release as expected only when the packaging run was canceled or failed. When the existing tag already peels to the intended release commit, leave it unchanged and dispatch `windows-x64-portable.yml` again from `main`.
+Treat a missing GitHub Release as expected only when the packaging run was canceled or failed. When the existing tag already peels to the intended release commit, leave it unchanged and dispatch `windows-x64-portable.yml` again on that release tag.
 
 2. If the tag must move because the release commit itself changed, obtain explicit authorization to move it. Prepare and validate the corrected release normally, commit and push the branch, then re-fetch and verify that the remote tag object still equals the value recorded in step 1.
 
@@ -360,8 +363,8 @@ git ls-remote --heads origin <branch>
 git ls-remote --tags origin refs/tags/<tag> refs/tags/<tag>^{}
 gh workflow run windows-x64-portable.yml \
   --repo <owner/repo> \
-  --ref main
-gh run list --repo <owner/repo> --workflow windows-x64-portable.yml --branch main --event workflow_dispatch --limit 10
+  --ref <tag>
+gh run list --repo <owner/repo> --workflow windows-x64-portable.yml --event workflow_dispatch --limit 10
 ```
 
 Report the new run URL and status, then publish the release from the fresh artifact as described above. Do not keep monitoring it unless the user explicitly asks.
@@ -376,10 +379,10 @@ Use this procedure when the release exists but its assets are incomplete or wron
 gh release view <tag> --repo <owner/repo>
 ```
 
-2. Dispatch `windows-x64-portable.yml` from `main`, wait for the successful run, and download its artifact:
+2. Dispatch `windows-x64-portable.yml` on the release tag, wait for the successful run, and download its artifact:
 
 ```bash
-gh workflow run windows-x64-portable.yml --repo <owner/repo> --ref main
+gh workflow run windows-x64-portable.yml --repo <owner/repo> --ref <tag>
 gh run download <run-id> \
   --repo <owner/repo> \
   --name OxideTerm-windows-x64-portable \

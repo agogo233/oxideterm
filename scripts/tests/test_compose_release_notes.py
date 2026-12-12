@@ -128,6 +128,41 @@ class ComposeReleaseNotesTests(unittest.TestCase):
         self.assertIn("## 2.0.0-preview.1", notes)
         self.assertIn("Preview notes.", notes)
 
+    def test_fork_portable_only_table_uses_fork_repository_and_assets(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            base = root / "base.md"
+            changelog = root / "changelog.md"
+            base.write_text(
+                "<!-- RELEASE_CHANGELOG -->\n\n<!-- RELEASE_DOWNLOADS -->\n",
+                encoding="utf-8",
+            )
+            changelog.write_text(
+                "## 2.6.0\n\n### 中文\n\n- 变更。\n\n### English\n\n- Change.\n",
+                encoding="utf-8",
+            )
+
+            notes = COMPOSE_RELEASE_NOTES.compose_notes(
+                "2.6.0",
+                "v2.6.0",
+                base,
+                changelog,
+                repository="agogo233/oxideterm",
+                portable_only=True,
+            )
+
+        # Fork releases must link their own Releases page, not the upstream owner.
+        self.assertIn(
+            "https://github.com/agogo233/oxideterm/releases/download/v2.6.0/"
+            "OxideTerm_2.6.0_windows_x64_portable.zip",
+            notes,
+        )
+        self.assertIn("sha256sums.txt", notes)
+        # The full installer matrix must not leak into a portable-only release.
+        self.assertNotIn("windows_x64-setup.exe", notes)
+        self.assertNotIn("macos_arm64.dmg", notes)
+        self.assertNotIn("AnalyseDeCircuit/oxideterm", notes)
+
 
 if __name__ == "__main__":
     unittest.main()

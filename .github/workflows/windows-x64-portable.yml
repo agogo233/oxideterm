@@ -6,10 +6,11 @@ on:
     branches: [main, experiment/rust-native-v2]
 
 permissions:
-  actions: write
   contents: read
 
 concurrency:
+  # Group by the dispatched ref so a re-run of the same branch or release tag
+  # cancels the stale build without touching other refs.
   group: windows-x64-portable-${{ github.ref }}
   cancel-in-progress: true
 
@@ -18,13 +19,6 @@ jobs:
     name: Build Windows x64 portable
     runs-on: windows-latest
     steps:
-      - name: Delete old workflow runs
-        uses: Mattraks/delete-workflow-runs@v2
-        with:
-          token: ${{ github.token }}
-          repository: ${{ github.repository }}
-          retain_days: 7
-          keep_minimum_runs: 3
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

@@ -12,7 +12,9 @@ from urllib.parse import quote
 
 CHANGELOG_MARKER = "<!-- RELEASE_CHANGELOG -->"
 DOWNLOADS_MARKER = "<!-- RELEASE_DOWNLOADS -->"
-REPOSITORY_RELEASE_URL = "https://github.com/AnalyseDeCircuit/oxideterm/releases/download"
+# The mainline release base; forks override this with --repository so the
+# generated download and support links point at their own Releases page.
+DEFAULT_REPOSITORY = "AnalyseDeCircuit/oxideterm"
 
 
 def normalize_leading_summary(section: str) -> str:
@@ -41,12 +43,40 @@ def normalize_leading_summary(section: str) -> str:
     return "\n".join([summary, *remainder])
 
 
-def release_asset_url(tag: str, filename: str) -> str:
+def release_asset_url(
+    tag: str, filename: str, repository: str = DEFAULT_REPOSITORY
+) -> str:
     """Build a URL for an asset attached to the release being composed."""
-    return f"{REPOSITORY_RELEASE_URL}/{quote(tag, safe='')}/{quote(filename, safe='')}"
+    return (
+        f"https://github.com/{repository}/releases/download"
+        f"/{quote(tag, safe='')}/{quote(filename, safe='')}"
+    )
 
 
-def stable_download_table(version: str, tag: str) -> str:
+def portable_download_table(version: str, tag: str, repository: str) -> str:
+    """Render the Windows x64 portable archive and checksum for this fork."""
+    filename = f"OxideTerm_{version}_windows_x64_portable.zip"
+    checksums = "sha256sums.txt"
+    return "\n".join(
+        [
+            "## 📥 Download for your system",
+            "",
+            "| Operating system | Download |",
+            "|---|---|",
+            f"| **Windows x64** | "
+            f"[Portable (.zip)]({release_asset_url(tag, filename, repository)}) · "
+            f"[`sha256sums.txt`]({release_asset_url(tag, checksums, repository)}) |",
+            "",
+            "This release provides only the Windows x64 portable archive. Extract the "
+            "archive and run the bundled `oxideterm-native.exe`. Automatic updates are "
+            "not included.",
+        ]
+    )
+
+
+def stable_download_table(
+    version: str, tag: str, repository: str = DEFAULT_REPOSITORY
+) -> str:
     """Render the recommended installer matrix, including Windows portable archives."""
     filenames = {
         "windows_x64": f"OxideTerm_{version}_windows_x64-setup.exe",
@@ -70,7 +100,7 @@ def stable_download_table(version: str, tag: str) -> str:
     }
 
     def link(label: str, key: str) -> str:
-        return f"[{label}]({release_asset_url(tag, filenames[key])})"
+        return f"[{label}]({release_asset_url(tag, filenames[key], repository)})"
 
     return "\n".join(
         [
@@ -109,7 +139,14 @@ def extract_version_section(
     return section
 
 
-def compose_notes(version: str, tag: str, base_path: Path, changelog_path: Path) -> str:
+def compose_notes(
+    version: str,
+    tag: str,
+    base_path: Path,
+    changelog_path: Path,
+    repository: str = DEFAULT_REPOSITORY,
+    portable_only: bool = False,
+) -> str:
     base = base_path.read_text(encoding="utf-8")
     if CHANGELOG_MARKER not in base:
         raise ValueError(f"{base_path} is missing {CHANGELOG_MARKER}")
@@ -133,7 +170,14 @@ def compose_notes(version: str, tag: str, base_path: Path, changelog_path: Path)
         )
     notes = base.replace(CHANGELOG_MARKER, section)
     if DOWNLOADS_MARKER in notes:
-        notes = notes.replace(DOWNLOADS_MARKER, stable_download_table(version, tag))
+        if portable_only:
+            notes = notes.replace(
+                DOWNLOADS_MARKER, portable_download_table(version, tag, repository)
+            )
+        else:
+            notes = notes.replace(
+                DOWNLOADS_MARKER, stable_download_table(version, tag, repository)
+            )
     if bilingual:
         notes = "[中文](#中文) | [English](#english)\n\n" + notes
     return notes.rstrip() + "\n"
@@ -146,10 +190,27 @@ def main() -> int:
     parser.add_argument("--base", required=True, type=Path)
     parser.add_argument("--changelog", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument(
+        "--repository",
+        default=DEFAULT_REPOSITORY,
+        help="owner/name whose Releases page the download links target",
+    )
+    parser.add_argument(
+        "--portable-only",
+        action="store_true",
+        help="render only the Windows x64 portable archive instead of the full matrix",
+    )
     args = parser.parse_args()
 
     try:
-        notes = compose_notes(args.version, args.tag, args.base, args.changelog)
+        notes = compose_notes(
+            args.version,
+            args.tag,
+            args.base,
+            args.changelog,
+            repository=args.repository,
+            portable_only=args.portable_only,
+        )
     except Exception as error:
         print(f"failed to compose release notes: {error}", file=sys.stderr)
         return 1
