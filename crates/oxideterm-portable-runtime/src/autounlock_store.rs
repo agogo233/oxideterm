@@ -35,7 +35,9 @@ const AUTO_UNLOCK_TOKEN_FILE_SUFFIX: &str = "autounlock";
 const AUTO_UNLOCK_DPAPI_ENTROPY: &[u8] = b"OxideTerm.PortableAutoUnlock.v1";
 
 fn legacy_store() -> NativeSecretStore {
-    NativeSecretStore::new(PORTABLE_AUTO_UNLOCK_SERVICE)
+    // The legacy entry lives in the OS credential manager; bypass the app vault
+    // so reads and deletes target the system store even while the vault is open.
+    NativeSecretStore::os_only(PORTABLE_AUTO_UNLOCK_SERVICE)
 }
 
 /// Persists the auto-unlock token. On Windows the token is encrypted with
@@ -137,20 +139,32 @@ pub fn auto_unlock_token_exists(
     }
 }
 
-/// Removes every stored form of the auto-unlock token. A failure of the
-/// primary storage propagates so callers can surface a failed disable, while
-/// the legacy keychain cleanup stays best effort because a leftover legacy
-/// entry without the file cannot unlock anything by itself.
+/// Removes every stored form of the auto-unlock token. On Windows the legacy
+/// credential manager entry is deleted before the DPAPI file because a surviving
+/// legacy entry would be migrated back into the file on the next start and
+/// re-enable auto-unlock; a real legacy delete failure therefore keeps the file
+/// and reports the disable as failed rather than claiming removal that did not
+/// happen. Non-Windows platforms keep the native secret store as the primary.
 pub fn delete_auto_unlock_token(
     vault_path: &Path,
     account: &str,
 ) -> Result<(), PortableKeystoreError> {
     #[cfg(target_os = "windows")]
-    durable_remove(&token_file_path(vault_path)).map_err(PortableKeystoreError::Io)?;
+    {
+        legacy_store()
+            .delete(account)
+            .map_err(|_| PortableKeystoreError::CredentialStore)?;
+        durable_remove(&token_file_path(vault_path)).map_err(PortableKeystoreError::Io)?;
+        Ok(())
+    }
     #[cfg(not(target_os = "windows"))]
-    let _ = vault_path;
-    let _ = legacy_store().delete(account);
-    Ok(())
+    {
+        let _ = vault_path;
+        legacy_store()
+            .delete(account)
+            .map_err(|_| PortableKeystoreError::CredentialStore)?;
+        Ok(())
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -242,7 +256,13 @@ fn read_protected_token(path: &Path) -> Result<Option<Zeroizing<String>>, Portab
             unsafe {
                 let _ = LocalFree(Some(HLOCAL(output_blob.pbData.cast())));
             }
-            return Err(PortableKeystoreError::InvalidAutoUnlockCredential);
+            // A decrypted-but-invalid token is a corrupted credential; drop the
+            // blob so later launches stop repeating the failure, mirroring the
+            // unprotect-failure path above, and only report removal when it held.
+            return match durable_remove(path) {
+                Ok(()) => Err(PortableKeystoreError::InvalidAutoUnlockCredential),
+                Err(error) => Err(PortableKeystoreError::Io(error)),
+            };
         }
     };
     // The plaintext buffer belongs to DPAPI, so it is wiped before the handle
