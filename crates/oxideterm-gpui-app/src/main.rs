@@ -17,7 +17,7 @@ mod workspace;
 
 use std::{ffi::OsString, path::PathBuf};
 
-use gpui::{App, AppContext, actions};
+use gpui::{App, AppContext, RESTART_WAIT_ARGUMENT, actions};
 use oxideterm_i18n::I18n;
 use oxideterm_settings::{
     AppearanceSettings, DisplayProtocolPreference, GpuBackendPreference, PersistedSettings,
@@ -39,6 +39,15 @@ const GRAPHICS_STARTUP_RETRY_HINT: &str = "Try relaunching with OXIDETERM_RENDER
      On Linux, try --safe-render or OXIDETERM_GPU_BACKEND=software.";
 
 fn main() {
+    // The Windows restart path relaunches this executable with a wait marker
+    // ahead of the original arguments. The waiter must not touch stores, the
+    // single-instance guard, or any other startup state before the old process
+    // has exited, so this check runs before everything else.
+    if let Some((wait_pid, launch_args)) = extract_restart_wait(std::env::args_os().collect()) {
+        wait_for_process_exit(wait_pid);
+        relaunch_after_restart_wait(&launch_args);
+        return;
+    }
     oxideterm_environment::init_app_version(env!("CARGO_PKG_VERSION"));
     oxideterm_network_proxy::ensure_rustls_crypto_provider();
 
@@ -649,6 +658,60 @@ fn looks_like_connection_uri(value: &str) -> bool {
         })
 }
 
+/// Recognizes the gpui restart-wait marker in argv and returns the pid to wait
+/// for plus the cleaned argument vector. A malformed marker (missing or
+/// non-numeric pid) is left in place so normal argument parsing ignores it.
+fn extract_restart_wait(mut args: Vec<OsString>) -> Option<(u32, Vec<OsString>)> {
+    let index = args.iter().position(|arg| arg == RESTART_WAIT_ARGUMENT)?;
+    let pid = args.get(index + 1)?.to_string_lossy().parse::<u32>().ok()?;
+    args.drain(index..index + 2);
+    Some((pid, args))
+}
+
+/// Blocks until the previous instance exits so the single-instance lock is
+/// free before the relaunched process acquires it.
+#[cfg(target_os = "windows")]
+fn wait_for_process_exit(pid: u32) {
+    use windows::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+
+    // Cap the wait so a wedged old instance cannot strand the waiter forever;
+    // on timeout the relaunch still happens and the single-instance guard
+    // forwards to the surviving instance instead of starting a second one.
+    const RESTART_WAIT_TIMEOUT_MS: u32 = 60_000;
+    unsafe {
+        // An already-exited or invalid pid fails to open: nothing to wait for.
+        if let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            if WaitForSingleObject(handle, RESTART_WAIT_TIMEOUT_MS) == WAIT_TIMEOUT {
+                eprintln!("restart wait timed out; relaunching anyway");
+            }
+            let _ = CloseHandle(handle);
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn wait_for_process_exit(_pid: u32) {}
+
+fn relaunch_after_restart_wait(args: &[OsString]) {
+    let exe = std::env::current_exe().unwrap_or_else(|error| {
+        eprintln!("failed to resolve executable for restart: {error}");
+        std::process::exit(2);
+    });
+    let mut command = std::process::Command::new(exe);
+    // args[0] is the waiter's own program path; the child supplies its own.
+    command.args(args.iter().skip(1));
+    match command.spawn() {
+        Ok(_) => std::process::exit(0),
+        Err(error) => {
+            eprintln!("failed to relaunch after restart wait: {error}");
+            std::process::exit(2);
+        }
+    }
+}
+
 fn quit(_: &Quit, cx: &mut App) {
     cx.defer(|cx| {
         let session = cx.windows().into_iter().find_map(|window| {
@@ -833,6 +896,27 @@ mod startup_graphics_tests {
                 display_protocol: DisplayProtocolPreference::Auto,
                 render_profile_override: None,
             }
+        );
+    }
+
+    #[test]
+    fn restart_wait_marker_yields_pid_and_cleaned_args() {
+        let args = vec![
+            OsString::from("oxideterm-native.exe"),
+            OsString::from(super::RESTART_WAIT_ARGUMENT),
+            OsString::from("4242"),
+            OsString::from("--connection-launch-file"),
+            OsString::from("handoff.json"),
+        ];
+        let (pid, cleaned) = extract_restart_wait(args).expect("marker should be recognized");
+        assert_eq!(pid, 4242);
+        assert_eq!(
+            cleaned,
+            vec![
+                OsString::from("oxideterm-native.exe"),
+                OsString::from("--connection-launch-file"),
+                OsString::from("handoff.json"),
+            ]
         );
     }
 }
