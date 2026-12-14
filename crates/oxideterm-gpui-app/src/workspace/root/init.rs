@@ -10,6 +10,22 @@ impl WorkspaceApp {
         desktop_presence_rx: Option<oxideterm_desktop_presence::DesktopPresenceReceiver>,
         single_instance_rx: Option<crate::single_instance::SingleInstanceReceiver>,
     ) -> Result<Self> {
+        Self::with_settings(
+            window,
+            cx,
+            desktop_presence_rx,
+            single_instance_rx,
+            SettingsStore::load_default()?,
+        )
+    }
+
+    pub(crate) fn with_settings(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        desktop_presence_rx: Option<oxideterm_desktop_presence::DesktopPresenceReceiver>,
+        single_instance_rx: Option<crate::single_instance::SingleInstanceReceiver>,
+        mut settings_store: SettingsStore,
+    ) -> Result<Self> {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         let window_registry = window_registry::WorkspaceWindowRegistry::default();
@@ -24,7 +40,6 @@ impl WorkspaceApp {
         );
         let window_button_layout_subscription =
             cx.observe_button_layout_changed(window, |_workspace, _window, cx| cx.notify());
-        let mut settings_store = SettingsStore::load_default()?;
         let mut connection_store = ConnectionStore::load(default_connections_path())?;
         oxideterm_cloud_sync::sync_v3::RecoveryJournal::recover_pending(
             &mut connection_store,
@@ -50,7 +65,7 @@ impl WorkspaceApp {
             oxideterm_gpui_audit::AuditState::new(oxideterm_audit::AuditService::start(
                 settings_store.path().with_file_name("audit.sqlite3"),
             ));
-        let settings = settings_store.settings().clone();
+        let settings = settings_store.settings();
         let i18n = I18n::new(locale_from_settings(settings.general.language));
         let (terminal_history_store, history_updates) = TerminalHistoryStore::new(
             settings_store
@@ -84,7 +99,7 @@ impl WorkspaceApp {
                 .detach();
         }
         oxideterm_network_proxy::install_application_proxy_policy_from_settings(
-            &settings,
+            settings,
             &connection_store,
         );
         // Native plugin discovery intentionally stops at manifest parsing.
@@ -124,13 +139,13 @@ impl WorkspaceApp {
             },
         );
         // Use fast filesystem/PATH discovery before first frame so external probes
-        // (e.g. wsl.exe) cannot block UI startup; full discovery runs asynchronously below.
+        // (e.g. wsl.exe) cannot block UI startup.
         let local_shells = scan_shells_fast();
         let system_dark = matches!(
             window.appearance(),
             gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
         );
-        let tokens = tokens_from_settings(&settings, system_dark);
+        let tokens = tokens_from_settings(settings, system_dark);
         let audit = Self::mount_audit(audit_state, tokens, &i18n, cx);
         let initial_viewport_width = current_window_size(window).0;
         let initial_sidebar_width = sidebar::clamp_responsive_sidebar_width(
@@ -175,6 +190,10 @@ impl WorkspaceApp {
         // Tauri drops backdrop-blur classes under safe render profiles; keep
         // the GPUI shared backdrop layer tied to the same render-policy switch.
         set_tauri_backdrop_blur_allowed(render_policy.allow_background_blur);
+        set_in_app_frosted_glass_state(
+            settings.appearance.in_app_frosted_glass,
+            settings.appearance.in_app_frosted_glass_opacity as f32,
+        );
         let ssh_registry = SshConnectionRegistry::new(ConnectionPoolConfig {
             idle_timeout: settings.connection_pool.idle_timeout(),
             ..ConnectionPoolConfig::default()
@@ -332,8 +351,8 @@ impl WorkspaceApp {
                 node_router.clone(),
                 forwarding_runtime.clone(),
                 settings.reconnect.enabled,
-                reconnect_timing_from_settings(&settings),
-                reconnect_max_attempts_from_settings(&settings),
+                reconnect_timing_from_settings(settings),
+                reconnect_max_attempts_from_settings(settings),
                 cx,
             )
         });
@@ -445,7 +464,7 @@ impl WorkspaceApp {
             host_tools.clone(),
             tokens,
             i18n.clone(),
-            settings_mono_font_family(&settings),
+            settings_mono_font_family(settings),
             cx,
         );
         let session_manager = connections.session_manager.clone();
@@ -492,7 +511,7 @@ impl WorkspaceApp {
             sftp_transfer_manager.clone(),
             Arc::new(forwarding_service.clone()),
         );
-        sftp_transfer_manager.apply_settings(sftp_runtime_settings_from_settings(&settings));
+        sftp_transfer_manager.apply_settings(sftp_runtime_settings_from_settings(settings));
         let background_transfer_observation =
             Self::observe_background_transfers(sftp_transfer_manager.clone(), cx);
         let sftp_progress_store: Arc<dyn ProgressStore> = {
@@ -506,7 +525,7 @@ impl WorkspaceApp {
         };
         let ai_agent_fs = NodeAgentIdeFileSystem::new(
             node_router.clone(),
-            crate::workspace::ide::node_agent_mode_from_settings(&settings),
+            crate::workspace::ide::node_agent_mode_from_settings(settings),
         );
         let cloud_sync_store = oxideterm_cloud_sync::state::CloudSyncStateStore::load(
             oxideterm_cloud_sync::state::default_cloud_sync_state_path(settings_store.path()),
@@ -976,7 +995,7 @@ impl WorkspaceApp {
             palette_surface,
             _command_palette_observation: command_palette_observation,
             version_migration,
-            onboarding: OnboardingState::from_settings(&settings),
+            onboarding: OnboardingState::from_settings(settings),
             onboarding_view,
             shortcuts_modal: ShortcutsModalState {
                 open: false,
@@ -1064,6 +1083,7 @@ impl WorkspaceApp {
             context_tools_menu_scroll: ScrollHandle::new(),
             session_search_open: false,
             session_search_query: String::new(),
+            privacy_mode: false,
             session_manager_handoff_to_sidebar: false,
             // Mode-specific row signatures invalidate stale measurements
             // when switching between tree and host layouts.
@@ -1202,6 +1222,7 @@ impl WorkspaceApp {
             _session_manager_subscription: session_manager_subscription,
             remote_desktop,
             local_shells,
+            #[cfg(target_os = "windows")]
             local_shells_scan: None,
             local_shell_launcher_open: false,
             local_shell_launcher_selected_id: None,
@@ -1324,6 +1345,29 @@ impl WorkspaceApp {
                 }
             });
         }));
+        // Direct launch can bypass the shell picker. Start discovery immediately
+        // for saved WSL targets, including profiles restored at startup.
+        #[cfg(target_os = "windows")]
+        if workspace
+            .settings_store
+            .settings()
+            .local_terminal
+            .default_shell_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with("wsl-"))
+            || workspace
+                .connection_store
+                .local_terminal_profiles()
+                .iter()
+                .any(|profile| {
+                    profile
+                        .shell_id
+                        .as_deref()
+                        .is_some_and(|id| id.starts_with("wsl-"))
+                })
+        {
+            workspace.ensure_wsl_shells(cx);
+        }
         cx.on_release(|workspace, cx| {
             workspace.mosh_plugin_sessions.set_available(false);
             workspace.et_plugin_sessions.set_available(false);
@@ -1824,6 +1868,7 @@ impl WorkspaceApp {
                 file_error: self.i18n.t("terminal.modem.file_error"),
                 file_too_large: self.i18n.t("terminal.modem.file_too_large"),
                 buffer_overflow: self.i18n.t("terminal.modem.buffer_overflow"),
+                remote_skipped: self.i18n.t("terminal.modem.remote_skipped"),
                 worker_stopped: self.i18n.t("terminal.modem.worker_stopped"),
             },
             control_bar_expand_label: self.i18n.t("terminal.control_bar.show_controls"),
@@ -1982,6 +2027,18 @@ impl WorkspaceApp {
             highlight_rules: terminal_highlight_rules(terminal.effective_highlight_rules()),
             trzsz_policy,
             xmodem_block_size: terminal.xmodem_block_size,
+            drop_fallback_labels: oxideterm_gpui_terminal::TerminalDropFallbackLabels {
+                confirm_title: self.i18n.t("terminal.drop_fallback.confirm_title"),
+                confirm_description: self.i18n.t("terminal.drop_fallback.confirm_description"),
+                confirm_action: self.i18n.t("terminal.drop_fallback.confirm_action"),
+                cancel: self.i18n.t("terminal.drop_fallback.cancel"),
+                directory_unsupported: self.i18n.t("terminal.drop_fallback.directory_unsupported"),
+                single_file_only: self.i18n.t("terminal.drop_fallback.single_file_only"),
+                terminal_busy: self.i18n.t("terminal.drop_fallback.terminal_busy"),
+                trzsz_disabled: self.i18n.t("terminal.drop_fallback.trzsz_disabled"),
+                handshake_timeout: self.i18n.t("terminal.drop_fallback.handshake_timeout"),
+                write_failed: self.i18n.t("terminal.drop_fallback.write_failed"),
+            },
             theme: TerminalUiTheme::from_tokens(self.tokens),
         }
     }
@@ -2030,6 +2087,7 @@ impl WorkspaceApp {
         let background = &self.active_background;
         let translucent = appearance.window_opacity < 1.0
             || appearance.frosted_glass != FrostedGlassMode::Off
+            || appearance.in_app_frosted_glass
             || (background.enabled && (background.image.is_some() || background.effect.is_some()));
         // Decorative seams should not cut through translucent surfaces like control outlines.
         let alpha = if translucent {
@@ -2045,10 +2103,16 @@ impl WorkspaceApp {
     }
 
     pub(in crate::workspace) fn workspace_sidebar_background(&self, color: u32) -> Rgba {
+        let glass = oxideterm_gpui_ui::in_app_frosted_glass_enabled();
+        let alpha = if glass {
+            oxideterm_gpui_ui::in_app_frosted_glass_opacity()
+        } else {
+            self.tokens.metrics.sidebar_vibrancy_alpha
+        };
         sidebar_surface_background(
             color,
-            self.window_background_preferences().is_some(),
-            self.tokens.metrics.sidebar_vibrancy_alpha,
+            self.window_background_preferences().is_some() || glass,
+            alpha,
         )
     }
 
@@ -2057,7 +2121,8 @@ impl WorkspaceApp {
         // and Host Tools roots stay transparent so opacity cannot stack.
         context_sidebar_inner_surface_background(
             color,
-            self.window_background_preferences().is_some(),
+            self.window_background_preferences().is_some()
+                || oxideterm_gpui_ui::in_app_frosted_glass_enabled(),
         )
     }
 

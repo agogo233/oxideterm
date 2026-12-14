@@ -246,7 +246,13 @@ impl PublicMcpHost {
             self.startup_error = None;
             return Ok(());
         }
-        if preferred_port == 0 && current_port.is_some() {
+        if preferred_port == 0
+            && current_port.is_some()
+            && self
+                .server
+                .as_ref()
+                .is_some_and(PublicMcpHttpServer::is_running)
+        {
             // Automatic mode can keep the healthy listener and choose again on a later startup.
             persist_endpoint_state(
                 &endpoint_state_path,

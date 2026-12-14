@@ -162,7 +162,6 @@ def build_demo_settings(
     settings = {
         "general": {
             "language": language,
-            "autoCheckUpdates": False,
             "offlineMode": True,
         },
         "appearance": {

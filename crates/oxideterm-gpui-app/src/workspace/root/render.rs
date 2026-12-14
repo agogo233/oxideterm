@@ -212,6 +212,12 @@ impl WorkspaceApp {
         // Modal/command-palette backdrop blur follows the active render profile
         // just like Tauri's linuxBackdropBlurClass compatibility gate.
         set_tauri_backdrop_blur_allowed(self.render_policy.allow_background_blur);
+        let appearance = &self.settings_store.settings().appearance;
+        set_in_app_frosted_glass_state(
+            appearance.in_app_frosted_glass,
+            appearance.in_app_frosted_glass_opacity as f32,
+        );
+        oxideterm_gpui_ui::set_privacy_mode(self.privacy_mode);
         if self.needs_active_pane_focus
             && !window.has_active_prompt()
             && active_tab_projection.as_ref().is_some_and(|(_, kind, _)| {
@@ -933,6 +939,9 @@ impl WorkspaceApp {
             }))
             .on_action(cx.listener(|this, _: &ZenMode, _window, cx| {
                 this.toggle_zen_mode(cx);
+            }))
+            .on_action(cx.listener(|this, _: &TogglePrivacyMode, _window, cx| {
+                this.toggle_privacy_mode(cx);
             }))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| {
                 this.next_tab(true, window, cx);

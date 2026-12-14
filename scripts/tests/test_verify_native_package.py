@@ -399,7 +399,7 @@ class LinuxCompatibilityTests(unittest.TestCase):
             ["libc.so.6", "libgstreamer-1.0.so.0"],
         )
 
-    def test_linux_portable_binary_paths_includes_cli_and_update_helper(self) -> None:
+    def test_linux_portable_binary_paths_includes_cli_and_excludes_update_helper(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             gui = root / "oxideterm-native"
@@ -414,7 +414,7 @@ class LinuxCompatibilityTests(unittest.TestCase):
                 verify_native_package.linux_portable_binary_paths(
                     root, "loongarch64-unknown-linux-gnu"
                 ),
-                [gui, cli, helper],
+                [gui, cli],
             )
 
     def test_cross_linux_library_check_keeps_regular_libs_out_of_host_lib64(self) -> None:

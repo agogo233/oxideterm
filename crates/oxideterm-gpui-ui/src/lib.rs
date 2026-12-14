@@ -26,6 +26,7 @@ pub mod label;
 pub mod menu;
 pub mod modal;
 pub mod motion;
+pub mod privacy;
 pub mod progress;
 pub mod radio_group;
 pub mod scroll;
@@ -71,7 +72,15 @@ pub use confirm::{
 pub use entity_row::{EntityListRowDensity, EntityListRowOptions, entity_list_row};
 pub use form_field::form_field;
 pub use menu::{estimate_menu_width, estimate_menu_width_with_shortcuts, estimate_text_width};
-pub use modal::{modal_body, modal_container, modal_footer, modal_header, modal_overlay};
+pub use modal::{
+    in_app_frosted_glass_blur_active, in_app_frosted_glass_enabled, in_app_frosted_glass_opacity,
+    modal_body, modal_container, modal_footer, modal_header, modal_overlay,
+    set_in_app_frosted_glass_state,
+};
+pub use privacy::{
+    MASKED_ENDPOINT, MASKED_PLACEHOLDER, looks_like_endpoint_or_host, mask_display_name,
+    mask_endpoint, mask_text_endpoints, privacy_mode_enabled, set_privacy_mode,
+};
 pub use scroll::{Scrollable, ScrollableElement, Scrollbar, ScrollbarAxis};
 pub use section::{SectionHeaderOptions, page_header, section_header};
 pub use segmented_control::{

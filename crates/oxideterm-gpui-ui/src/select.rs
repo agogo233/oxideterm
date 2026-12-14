@@ -126,6 +126,7 @@ pub enum SelectAnchorId {
     SettingsAppearanceBorderRadiusSlider,
     OnboardingBorderRadiusSlider,
     SettingsAppearanceWindowOpacitySlider,
+    SettingsAppearanceFrostedGlassOpacitySlider,
     VersionMigrationBorderRadiusSlider,
     SettingsAppearanceAnimation,
     SettingsAppearanceRenderProfile,
@@ -163,6 +164,7 @@ pub enum SelectAnchorId {
     SettingsTerminalCursorStyle,
     SettingsTerminalBellStyle,
     SettingsRemoteShellIntegrationMode,
+    SettingsTerminalDropFallback,
     SettingsXmodemBlockSize,
     SettingsTerminalTriggerMatchMode,
     SettingsTerminalTriggerAction,
@@ -321,6 +323,7 @@ impl SelectAnchorId {
                 | Self::SettingsTerminalDeleteSequence
                 | Self::SettingsTerminalCursorStyle
                 | Self::SettingsRemoteShellIntegrationMode
+                | Self::SettingsTerminalDropFallback
                 | Self::SettingsXmodemBlockSize
                 | Self::SettingsTerminalTriggerMatchMode
                 | Self::SettingsTerminalTriggerAction
@@ -454,14 +457,6 @@ pub fn select_anchor_probe(
         id,
         child: Some(child.into_any_element()),
         on_bounds: Some(Box::new(on_bounds)),
-    }
-}
-
-impl IntoElement for SelectAnchorProbe {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 

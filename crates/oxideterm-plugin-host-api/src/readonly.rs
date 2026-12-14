@@ -1029,7 +1029,9 @@ mod tests {
                 },
                 "general": {
                     "language": "zh-CN",
-                    "updateProxy": { "host": "private-proxy.example.test" },
+                },
+                "network": {
+                    "upstreamProxy": { "host": "private-proxy.example.test" },
                 },
                 "appearance": { "uiDensity": "compact" },
                 "sftp": { "speedLimitEnabled": true },

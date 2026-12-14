@@ -146,6 +146,7 @@ pub(in crate::workspace) fn select_anchor_tracks_while_closed(anchor_id: SelectA
             | SelectAnchorId::SettingsAppearanceBorderRadiusSlider
             | SelectAnchorId::OnboardingBorderRadiusSlider
             | SelectAnchorId::SettingsAppearanceWindowOpacitySlider
+            | SelectAnchorId::SettingsAppearanceFrostedGlassOpacitySlider
             | SelectAnchorId::VersionMigrationBorderRadiusSlider
             | SelectAnchorId::SettingsAppearanceBackgroundOpacitySlider
             | SelectAnchorId::SettingsAppearanceBackgroundBlurSlider
@@ -1517,10 +1518,7 @@ fn trace_hsla(hex: u32, alpha: f32) -> gpui::Hsla {
     color
 }
 
-fn trace_circle_fill(
-    center: gpui::Point<gpui::Pixels>,
-    radius: f32,
-) -> Option<gpui::Path<gpui::Pixels>> {
+fn trace_circle_fill(center: gpui::Point<gpui::Pixels>, radius: f32) -> Option<gpui::Path> {
     if radius <= 0.1 {
         return None;
     }
@@ -1551,7 +1549,7 @@ fn trace_circle_ring(
     center: gpui::Point<gpui::Pixels>,
     radius: f32,
     stroke_w: f32,
-) -> Option<gpui::Path<gpui::Pixels>> {
+) -> Option<gpui::Path> {
     if radius <= 0.1 {
         return None;
     }

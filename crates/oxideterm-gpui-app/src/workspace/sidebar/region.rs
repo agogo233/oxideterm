@@ -68,6 +68,10 @@ impl WorkspaceApp {
                     .flex()
                     .flex_col()
                     .overflow_hidden()
+                    .when(
+                        oxideterm_gpui_ui::in_app_frosted_glass_blur_active(),
+                        |region| region.backdrop_blur(px(16.0)),
+                    )
                     .child(
                         div()
                             .w_full()
@@ -131,7 +135,9 @@ impl WorkspaceApp {
                     ),
             )
             .into_any_element();
-        if self.window_background_preferences().is_some() {
+        if self.window_background_preferences().is_some()
+            || oxideterm_gpui_ui::in_app_frosted_glass_enabled()
+        {
             oxideterm_gpui_ui::surface::tab_surface(&self.tokens, region)
         } else {
             region
@@ -216,6 +222,10 @@ impl WorkspaceApp {
             .h_full()
             .flex()
             .flex_col()
+            .when(
+                oxideterm_gpui_ui::in_app_frosted_glass_blur_active(),
+                |sidebar| sidebar.backdrop_blur(px(16.0)),
+            )
             // The overlaid resize hotzone owns the seam without reserving an
             // untinted layout border between the sidebar and main content.
             .child(self.render_sidebar_header(cx))
@@ -278,7 +288,9 @@ impl WorkspaceApp {
                 sidebar.child(self.render_active_sessions_footer(cx))
             })
             .into_any_element();
-        if self.window_background_preferences().is_some() {
+        if self.window_background_preferences().is_some()
+            || oxideterm_gpui_ui::in_app_frosted_glass_enabled()
+        {
             oxideterm_gpui_ui::surface::tab_surface(&self.tokens, sidebar)
         } else {
             sidebar
@@ -369,6 +381,11 @@ impl WorkspaceApp {
                 ActiveSessionSidebarViewMode::Tree => LucideIcon::Folder,
                 ActiveSessionSidebarViewMode::Host => LucideIcon::Server,
             };
+            let privacy_icon = if self.privacy_mode {
+                LucideIcon::EyeOff
+            } else {
+                LucideIcon::Eye
+            };
             let actions = div()
                 .flex()
                 .items_center()
@@ -377,6 +394,11 @@ impl WorkspaceApp {
                 .child(self.render_sidebar_action(
                     view_icon,
                     SidebarActionKind::ToggleSessionView,
+                    cx,
+                ))
+                .child(self.render_sidebar_action(
+                    privacy_icon,
+                    SidebarActionKind::TogglePrivacyMode,
                     cx,
                 ))
                 .child(self.render_sidebar_action(
@@ -405,6 +427,11 @@ impl WorkspaceApp {
                 SidebarActionKind::ToggleSessionSort,
                 cx,
             );
+            let privacy_icon = if self.privacy_mode {
+                LucideIcon::EyeOff
+            } else {
+                LucideIcon::Eye
+            };
             let actions = div()
                 .flex()
                 .items_center()
@@ -422,6 +449,11 @@ impl WorkspaceApp {
                             },
                         )),
                 )
+                .child(self.render_sidebar_action(
+                    privacy_icon,
+                    SidebarActionKind::TogglePrivacyMode,
+                    cx,
+                ))
                 .child(self.render_sidebar_action(
                     LucideIcon::ListChecks,
                     SidebarActionKind::ToggleSessionMultiSelect,
@@ -478,6 +510,13 @@ impl WorkspaceApp {
                     self.i18n.t("sessionManager.batch.select")
                 }
             }
+            SidebarActionKind::TogglePrivacyMode => {
+                if self.privacy_mode {
+                    self.i18n.t("sidebar.tooltips.privacy_mode_disable")
+                } else {
+                    self.i18n.t("sidebar.tooltips.privacy_mode_enable")
+                }
+            }
         };
 
         let host_view_active = action == SidebarActionKind::ToggleSessionView
@@ -490,14 +529,22 @@ impl WorkspaceApp {
                 .session_manager
                 .read(cx)
                 .is_multi_select_active();
-        let active = host_view_active || sort_active || multi_select_active;
+        let privacy_active = action == SidebarActionKind::TogglePrivacyMode && self.privacy_mode;
+        let active = host_view_active || sort_active || multi_select_active || privacy_active;
+        let icon_color = if privacy_active {
+            rgb(theme.accent)
+        } else if active {
+            rgb(theme.text)
+        } else {
+            rgb(theme.text_muted)
+        };
 
         div()
             .ml(px(2.0))
             .child(self.workspace_tooltip_icon_button(
                 icon,
                 self.tokens.metrics.sidebar_action_icon_size,
-                rgb(if active { theme.text } else { theme.text_muted }),
+                icon_color,
                 IconButtonOptions {
                     has_background: active,
                     background: active.then_some(rgb(theme.bg_active)),
@@ -535,6 +582,9 @@ impl WorkspaceApp {
                                 .session_manager
                                 .update(cx, |manager, cx| manager.toggle_multi_select_mode(cx));
                             cx.notify();
+                        }
+                        SidebarActionKind::TogglePrivacyMode => {
+                            this.toggle_privacy_mode(cx);
                         }
                     }
                     cx.stop_propagation();
@@ -762,4 +812,5 @@ pub(in crate::workspace) enum SidebarActionKind {
     OpenSessionManagerTab,
     ToggleSessionSort,
     ToggleSessionMultiSelect,
+    TogglePrivacyMode,
 }

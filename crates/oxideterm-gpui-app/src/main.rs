@@ -18,6 +18,7 @@ mod workspace;
 use std::{ffi::OsString, path::PathBuf};
 
 use gpui::{App, AppContext, RESTART_WAIT_ARGUMENT, actions};
+#[cfg(target_os = "windows")]
 use oxideterm_i18n::I18n;
 use oxideterm_settings::{
     AppearanceSettings, DisplayProtocolPreference, GpuBackendPreference, PersistedSettings,
@@ -27,7 +28,7 @@ use zeroize::Zeroizing;
 
 use crate::assets::NativeAssets;
 use crate::window_placement::{default_window_bounds, initial_window_bounds};
-use crate::workspace::{WorkspaceApp, WorkspaceWindowShell, locale_from_settings};
+use crate::workspace::{WorkspaceApp, WorkspaceWindowShell};
 
 actions!(oxideterm, [Quit]);
 use oxideterm_gpui_shell::shortcuts::*;
@@ -66,6 +67,7 @@ fn main() {
     let single_instance = single_instance::acquire_or_forward(
         native_launch_args.handoff_path.clone(),
         native_launch_args.connection_launch,
+        native_launch_args.oxide_import_path.clone(),
     )
     .unwrap_or_else(|error| {
         eprintln!("failed to initialize OxideTerm single-instance guard: {error}");
@@ -129,17 +131,15 @@ fn main() {
                 eprintln!("failed to read connection launch request: {error}");
                 std::process::exit(2);
             });
-    let startup_settings_store = SettingsStore::load_default();
-    let startup_settings = startup_settings_store
-        .as_ref()
-        .map(|store| store.settings().clone())
-        .unwrap_or_default();
+    let startup_settings_store = SettingsStore::load_default().ok();
+    let startup_settings = launch_settings(startup_settings_store.as_ref());
     if startup_launch.as_ref().is_some_and(|launch| {
         !matches!(
             launch,
             oxideterm_ssh_launch::NativeConnectionLaunch::Local(_)
         )
     }) && handoff_launch.is_none()
+        && !native_launch_args.launch_from_file
         && !startup_settings.general.external_connection_uris_enabled
     {
         // A disabled external URI must not open an unrelated workspace window.
@@ -151,14 +151,12 @@ fn main() {
                 matches!(
                     launch,
                     oxideterm_ssh_launch::NativeConnectionLaunch::Local(_)
-                ) || startup_settings.general.external_connection_uris_enabled
+                ) || native_launch_args.launch_from_file
+                    || startup_settings.general.external_connection_uris_enabled
             })
             .map(Into::into)
     });
-    let settings_path = startup_settings_store
-        .as_ref()
-        .ok()
-        .map(SettingsStore::path);
+    let settings_path = startup_settings_store.as_ref().map(SettingsStore::path);
     logging::install_panic_hook(settings_path);
     let _log_guard = match logging::init_file_logging(&startup_settings, settings_path) {
         Ok(guard) => guard,
@@ -168,19 +166,42 @@ fn main() {
         }
     };
 
+    if let Some(oxide_path) = native_launch_args.oxide_import_path {
+        let _ = single_instance_rx.publish(single_instance::SingleInstanceEvent::OpenOxideFile(
+            oxide_path,
+        ));
+    }
+    drop(startup_settings);
     let application = oxideterm_gpui_platform::application().with_assets(NativeAssets);
     let url_event_receiver = single_instance_rx.clone();
     application.on_open_urls(move |urls, cx| {
-        let settings = SettingsStore::load_default()
-            .map(|store| store.settings().clone())
-            .unwrap_or_default();
-        if !settings.general.external_connection_uris_enabled {
-            return;
-        }
+        let settings = SettingsStore::load_default().ok();
+        let external_uris_enabled = launch_settings(settings.as_ref()).general.external_connection_uris_enabled;
         let default_username = whoami::username();
         let mut launches = Vec::new();
+        let mut oxide_files = Vec::new();
         for url in urls {
             let url = Zeroizing::new(url);
+            if let Some(oxide_path) = file_url_to_oxide_path(&url) {
+                oxide_files.push(oxide_path);
+                continue;
+            }
+            if let Some(xshell_path) = oxideterm_ssh_launch::file_url_to_xshell_path(&url) {
+                match oxideterm_ssh_launch::parse_xshell_session_file(
+                    &xshell_path,
+                    Some(&default_username),
+                ) {
+                    Ok(launch) => launches.push(launch),
+                    Err(error) => {
+                        let redacted = oxideterm_audit::redact(&error);
+                        tracing::warn!(error = %redacted.as_str(), "failed to open Xshell session file");
+                    }
+                }
+                continue;
+            }
+            if !external_uris_enabled {
+                continue;
+            }
             match oxideterm_ssh_launch::parse_connection_uri(&url, Some(&default_username)) {
                 Ok(launch) => launches.push(launch),
                 Err(error) => {
@@ -190,20 +211,20 @@ fn main() {
             }
         }
         if cx.windows().is_empty()
-            && !launches.is_empty()
-            && let Err(error) = open_primary_window(
-                cx,
-                Some(launches.remove(0).into()),
-                desktop_presence_menu_from_settings(),
-                Some(url_event_receiver.clone()),
-                SettingsStore::load_default()
-                    .map(|store| store.settings().clone())
-                    .unwrap_or_default(),
-            )
+            && !cx.has_global::<OpeningPrimaryWindow>()
+            && (!launches.is_empty() || !oxide_files.is_empty())
         {
-            let redacted = oxideterm_audit::redact(&format!("{error:#}"));
-            tracing::error!(error = %redacted.as_str(), "failed to open a window for connection URI");
-            return;
+            let initial_launch = (!launches.is_empty()).then(|| launches.remove(0).into());
+            for oxide_path in oxide_files.drain(..) {
+                let _ = url_event_receiver.publish(
+                    single_instance::SingleInstanceEvent::OpenOxideFile(oxide_path),
+                );
+            }
+            open_primary_window(cx, initial_launch, Some(url_event_receiver.clone()), settings, false);
+        }
+        for oxide_path in oxide_files {
+            let _ = url_event_receiver
+                .publish(single_instance::SingleInstanceEvent::OpenOxideFile(oxide_path));
         }
         for launch in launches {
             let _ = url_event_receiver
@@ -220,23 +241,19 @@ fn main() {
         // macOS keeps the application alive after closing the last window.
         // Reopening from the Dock should create a fresh workspace window
         // instead of leaving the app windowless.
-        if let Err(error) = open_primary_window(
-            cx,
-            None,
-            desktop_presence_menu_from_settings(),
-            Some(reopen_single_instance_rx.clone()),
-            SettingsStore::load_default()
-                .map(|store| store.settings().clone())
-                .unwrap_or_default(),
-        ) {
-            tracing::error!(error = %format!("{error:#}"), "OxideTerm could not reopen a native GPUI window");
-            eprintln!(
-                "OxideTerm could not reopen a native GPUI window: {error:#}\n{GRAPHICS_STARTUP_RETRY_HINT}"
+        if !cx.has_global::<OpeningPrimaryWindow>() {
+            open_primary_window(
+                cx,
+                None,
+                Some(reopen_single_instance_rx.clone()),
+                SettingsStore::load_default().ok(),
+                false,
             );
         }
     });
 
     application.run(move |cx: &mut App| {
+        let startup_settings = launch_settings(startup_settings_store.as_ref());
         oxideterm_desktop_presence::set_keep_running_on_close(
             startup_settings.general.minimize_to_tray_on_close,
         );
@@ -245,8 +262,10 @@ fn main() {
             // Keep Windows on the proven grayscale path until GPUI-CE subpixel repainting is stable.
             cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale);
         }
-        app_icon::install_runtime_app_icon(startup_settings.appearance.app_icon);
-        if let Err(error) = bundled_fonts::load_ui_startup_fonts(&startup_settings, &cx.text_system()) {
+        app_icon::install_startup_app_icon(startup_settings.appearance.app_icon);
+        if let Err(error) =
+            bundled_fonts::load_ui_startup_fonts(&startup_settings, &cx.text_system())
+        {
             tracing::warn!(
                 error = %format!("{error:#}"),
                 "failed to load selected bundled terminal font; falling back to system fonts"
@@ -259,27 +278,15 @@ fn main() {
         cx.bind_keys(platform::app_key_bindings(&startup_settings));
         keybindings::install_context_keybindings(&startup_settings.keybindings.overrides, cx);
         cx.set_menus(platform::app_menus(&startup_settings));
+        drop(startup_settings);
 
-        let desktop_presence_menu = desktop_presence_menu(&I18n::new(locale_from_settings(
-            startup_settings.general.language,
-        )));
-        match open_primary_window(
+        open_primary_window(
             cx,
             native_connection_launch,
-            desktop_presence_menu,
             Some(single_instance_rx),
-            startup_settings.clone(),
-        ) {
-            Ok(_) => {}
-            Err(err) => {
-                tracing::error!(error = %format!("{err:#}"), "OxideTerm could not open a native GPUI window");
-                eprintln!(
-                    "OxideTerm could not open a native GPUI window: {err:#}\n{GRAPHICS_STARTUP_RETRY_HINT}"
-                );
-                cx.quit();
-                return;
-            }
-        };
+            startup_settings_store,
+            true,
+        );
     });
 }
 
@@ -289,11 +296,12 @@ fn open_main_workspace_window(
     desktop_presence_menu: oxideterm_desktop_presence::DesktopPresenceMenu,
     single_instance_rx: Option<single_instance::SingleInstanceReceiver>,
     window_ui: WindowUiState,
-) -> anyhow::Result<()> {
+    settings_store: Option<SettingsStore>,
+) -> gpui::Task<anyhow::Result<()>> {
     let window_bounds = initial_window_bounds(cx, &window_ui);
-    cx.open_window(
+    let opening = cx.open_window(
         platform::workspace_window_options_with_bounds(window_bounds),
-        |window, cx| {
+        move |window, cx| {
             let desktop_presence_rx = match oxideterm_desktop_presence::install_for_window(
                 window,
                 cx,
@@ -310,8 +318,11 @@ fn open_main_workspace_window(
             };
 
             let session = cx.new(|cx| {
-                WorkspaceApp::new(window, cx, desktop_presence_rx, single_instance_rx)
-                    .unwrap_or_else(|err| {
+                let workspace = match settings_store {
+                    Some(store) => WorkspaceApp::with_settings(window, cx, desktop_presence_rx, single_instance_rx, store),
+                    None => WorkspaceApp::new(window, cx, desktop_presence_rx, single_instance_rx),
+                };
+                workspace.unwrap_or_else(|err| {
                         panic!(
                             "failed to initialize OxideTerm workspace: {err:#}\n{GRAPHICS_STARTUP_RETRY_HINT}"
                         )
@@ -337,57 +348,112 @@ fn open_main_workspace_window(
             );
             cx.new(|cx| WorkspaceWindowShell::new(session, window, cx))
         },
-    )
-    .map(|_| ())
+    );
+    cx.spawn(async move |_| opening.await.map(|_| ()))
 }
+
+// A failed early read still permits bootstrap. Only a successfully loaded
+// store, including its write protection and revision, may enter the workspace.
+fn launch_settings(
+    store: Option<&SettingsStore>,
+) -> std::borrow::Cow<'_, oxideterm_settings::PersistedSettings> {
+    store
+        .map(|store| std::borrow::Cow::Borrowed(store.settings()))
+        .unwrap_or_default()
+}
+
+// URL and Dock events can arrive before GPUI has inserted the first window.
+// Keep routing subsequent launches through the single-instance queue.
+struct OpeningPrimaryWindow;
+impl gpui::Global for OpeningPrimaryWindow {}
 
 fn open_primary_window(
     cx: &mut App,
+    launch: Option<oxideterm_ssh_launch::NativeConnectionHandoff>,
+    receiver: Option<single_instance::SingleInstanceReceiver>,
+    store: Option<SettingsStore>,
+    initial: bool,
+) {
+    cx.set_global(OpeningPrimaryWindow);
+    let pending = begin_primary_window(cx, launch, receiver, store);
+    cx.spawn(async move |cx| {
+        let result = match pending {
+            Ok((opening, workspace)) => opening.await.map(|()| workspace),
+            Err(error) => Err(error),
+        };
+        cx.update(|cx| {
+            cx.remove_global::<OpeningPrimaryWindow>();
+            match result {
+                Ok(_) => {}
+                Err(error) => {
+                    let redacted = oxideterm_audit::redact(&format!("{error:#}"));
+                    tracing::error!(error = %redacted.as_str(), "OxideTerm could not open a native GPUI window");
+                    eprintln!("OxideTerm could not open a native GPUI window: {}\n{GRAPHICS_STARTUP_RETRY_HINT}", redacted.as_str());
+                    if initial { cx.quit(); }
+                }
+            }
+        });
+    }).detach();
+}
+
+fn begin_primary_window(
+    cx: &mut App,
     native_connection_launch: Option<oxideterm_ssh_launch::NativeConnectionHandoff>,
-    desktop_presence_menu: oxideterm_desktop_presence::DesktopPresenceMenu,
     single_instance_rx: Option<single_instance::SingleInstanceReceiver>,
-    settings: oxideterm_settings::PersistedSettings,
-) -> anyhow::Result<bool> {
+    store: Option<SettingsStore>,
+) -> anyhow::Result<(gpui::Task<anyhow::Result<()>>, bool)> {
+    let settings = launch_settings(store.as_ref());
+    #[cfg(target_os = "windows")]
+    let desktop_presence_menu = desktop_presence_menu(&I18n::new(workspace::locale_from_settings(
+        settings.general.language,
+    )));
+    #[cfg(not(target_os = "windows"))]
+    let desktop_presence_menu = oxideterm_desktop_presence::DesktopPresenceMenu::default();
     let portable_status = oxideterm_portable_runtime::portable_status_snapshot()?;
     if portable_bootstrap::portable_startup_requires_bootstrap(portable_status.status) {
-        portable_bootstrap::open_portable_bootstrap_window(
+        let opening = portable_bootstrap::open_portable_bootstrap_window(
             cx,
             portable_status,
-            settings,
+            settings.into_owned(),
             native_connection_launch,
             desktop_presence_menu,
             single_instance_rx,
         )?;
-        return Ok(false);
+        return Ok((opening, false));
     }
     if !portable_status.is_portable {
         let vault_status = oxideterm_secret_store::vault::status_snapshot();
         if portable_bootstrap::vault_startup_requires_bootstrap(vault_status.bootstrap_status) {
-            portable_bootstrap::open_vault_bootstrap_window(
+            let opening = portable_bootstrap::open_vault_bootstrap_window(
                 cx,
                 vault_status,
-                settings,
+                settings.into_owned(),
                 native_connection_launch,
                 desktop_presence_menu,
                 single_instance_rx,
             )?;
-            return Ok(false);
+            return Ok((opening, false));
         }
     }
 
-    open_main_workspace_window(
+    let window_ui = settings.window_ui.clone();
+    drop(settings);
+    let opening = open_main_workspace_window(
         cx,
         native_connection_launch,
         desktop_presence_menu,
         single_instance_rx,
-        settings.window_ui,
-    )?;
-    Ok(true)
+        window_ui,
+        store,
+    );
+    Ok((opening, true))
 }
 
 struct NativeLaunchArgs {
     handoff_path: Option<PathBuf>,
     connection_launch: Option<oxideterm_ssh_launch::NativeConnectionLaunch>,
+    oxide_import_path: Option<PathBuf>,
+    launch_from_file: bool,
     graphics: StartupGraphicsArgs,
     offline: bool,
 }
@@ -401,6 +467,8 @@ fn parse_native_launch_args(
 ) -> Result<NativeLaunchArgs, String> {
     let mut handoff_path = None;
     let mut connection_launch = None;
+    let mut oxide_import_path = None;
+    let mut launch_from_file = false;
     let mut graphics = StartupGraphicsArgs::default();
     let mut offline = false;
     let default_username = whoami::username();
@@ -423,6 +491,22 @@ fn parse_native_launch_args(
                 Some(args.next().map(PathBuf::from).ok_or_else(|| {
                     "connection launch file argument requires a path".to_string()
                 })?);
+            continue;
+        }
+        let candidate_path = PathBuf::from(&arg);
+        if is_oxide_bundle_path(&candidate_path) {
+            oxide_import_path = Some(candidate_path);
+            continue;
+        }
+        if oxideterm_ssh_launch::is_xshell_launch_path(&candidate_path) {
+            if handoff_path.is_some() || connection_launch.is_some() {
+                return Err("only one native connection launch may be supplied".to_string());
+            }
+            connection_launch = Some(oxideterm_ssh_launch::parse_xshell_session_file(
+                &candidate_path,
+                Some(&default_username),
+            )?);
+            launch_from_file = true;
             continue;
         }
         let Ok(arg) = arg.into_string() else {
@@ -493,9 +577,26 @@ fn parse_native_launch_args(
     Ok(NativeLaunchArgs {
         handoff_path,
         connection_launch,
+        oxide_import_path,
+        launch_from_file,
         graphics,
         offline,
     })
+}
+
+fn is_oxide_bundle_path(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("oxide"))
+}
+
+fn file_url_to_oxide_path(raw_url: &str) -> Option<PathBuf> {
+    let url = url::Url::parse(raw_url.trim()).ok()?;
+    if url.scheme() != "file" {
+        return None;
+    }
+    let path = url.to_file_path().ok()?;
+    is_oxide_bundle_path(&path).then_some(path)
 }
 
 fn parse_graphics_option<T>(
@@ -727,6 +828,7 @@ fn quit(_: &Quit, cx: &mut App) {
     });
 }
 
+#[cfg(target_os = "windows")]
 fn desktop_presence_menu(i18n: &I18n) -> oxideterm_desktop_presence::DesktopPresenceMenu {
     oxideterm_desktop_presence::DesktopPresenceMenu {
         app_name: i18n.t("menu.app"),
@@ -736,13 +838,6 @@ fn desktop_presence_menu(i18n: &I18n) -> oxideterm_desktop_presence::DesktopPres
         settings: i18n.t("menu.settings"),
         quit: i18n.t("menu.quit"),
     }
-}
-
-fn desktop_presence_menu_from_settings() -> oxideterm_desktop_presence::DesktopPresenceMenu {
-    let settings = SettingsStore::load_default()
-        .map(|store| store.settings().clone())
-        .unwrap_or_default();
-    desktop_presence_menu(&I18n::new(locale_from_settings(settings.general.language)))
 }
 
 #[cfg(test)]

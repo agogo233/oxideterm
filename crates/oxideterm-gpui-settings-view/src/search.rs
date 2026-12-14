@@ -386,6 +386,8 @@ fn settings_search_specs(host: SettingsHost) -> Vec<SettingsSearchEntrySpec> {
                 "settings_view.terminal.in_band_transfer.max_chunk_bytes",
                 "settings_view.terminal.in_band_transfer.max_file_count",
                 "settings_view.terminal.in_band_transfer.max_total_bytes",
+                "settings_view.terminal.in_band_transfer.drop_fallback",
+                "settings_view.terminal.in_band_transfer.drop_fallback_hint",
             ],
         ),
         terminal_search_entry(
@@ -490,6 +492,8 @@ fn settings_search_specs(host: SettingsHost) -> Vec<SettingsSearchEntrySpec> {
                 "settings_view.appearance.animation",
                 "settings_view.appearance.render_profile",
                 "settings_view.appearance.frosted_glass",
+                "settings_view.appearance.in_app_frosted_glass",
+                "settings_view.appearance.in_app_frosted_glass_opacity",
             ],
         ),
         settings_search_entry(
@@ -684,6 +688,8 @@ fn settings_search_specs(host: SettingsHost) -> Vec<SettingsSearchEntrySpec> {
                 "settings_view.sftp.auto_open_on_connect_hint",
                 "settings_view.sftp.follow_terminal_directory",
                 "settings_view.sftp.follow_terminal_directory_hint",
+                "settings_view.sftp.console_enabled",
+                "settings_view.sftp.console_enabled_hint",
                 "settings_view.sftp.presentation",
                 "settings_view.sftp.presentation_hint",
                 "settings_view.sftp.protocol",

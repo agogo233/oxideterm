@@ -318,12 +318,9 @@ def parse_elf_needed_libraries(dynamic_section: str) -> list[str]:
 def linux_portable_binary_paths(package_root: Path, target: str) -> list[Path]:
     """Collect every shipped Linux ELF executable under a portable package root."""
     binaries = [package_root / "oxideterm-native"]
-    for candidate in (
-        package_root / "resources" / "cli-bin" / target / "oxideterm",
-        package_root / "tools" / "oxideterm-update-helper",
-    ):
-        if candidate.is_file():
-            binaries.append(candidate)
+    cli = package_root / "resources" / "cli-bin" / target / "oxideterm"
+    if cli.is_file():
+        binaries.append(cli)
     return binaries
 
 

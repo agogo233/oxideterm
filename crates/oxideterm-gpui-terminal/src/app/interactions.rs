@@ -157,6 +157,33 @@ impl TerminalPane {
                 _ => {}
             }
         }
+        if let Some(prompt) = self.drop_fallback_prompt.clone()
+            && !modifiers.platform
+            && !modifiers.control
+            && !modifiers.alt
+        {
+            match key {
+                "enter" => {
+                    self.resolve_drop_fallback_prompt(&prompt, true, cx);
+                    return true;
+                }
+                "escape" => {
+                    self.resolve_drop_fallback_prompt(&prompt, false, cx);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if self.pending_drop_upload.is_some()
+            && key == "escape"
+            && !modifiers.platform
+            && !modifiers.control
+            && !modifiers.alt
+        {
+            self.invalidate_drop_fallback_state();
+            cx.notify();
+            return true;
+        }
 
         let has_privilege_prompt_inline_hint = self.privilege_prompt_inline_hint.is_some();
         let privilege_prompt_submit = privilege_prompt_enter_requests_submit(
@@ -5237,16 +5264,13 @@ mod tests {
     }
 
     fn test_cell(ch: char) -> TerminalCell {
-        TerminalCell {
+        TerminalCell::new(
             ch,
-            wide: false,
-            fg: TerminalColor::rgb(0xe6, 0xe8, 0xeb),
-            bg: TerminalColor::rgb(0x0d, 0x0f, 0x12),
-            style_origin: Default::default(),
-            attrs: TerminalAttrs::default(),
-            extra: None,
-            cursor: false,
-        }
+            TerminalColor::rgb(0xe6, 0xe8, 0xeb),
+            TerminalColor::rgb(0x0d, 0x0f, 0x12),
+            TerminalAttrs::default(),
+            Default::default(),
+        )
     }
 
     #[test]

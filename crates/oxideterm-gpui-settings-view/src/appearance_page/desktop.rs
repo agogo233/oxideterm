@@ -170,6 +170,32 @@ impl AppearancePage<'_> {
                 cx,
             ),
         ));
+        rows.push(self.bool_row(
+            "settings_view.appearance.in_app_frosted_glass",
+            "settings_view.appearance.in_app_frosted_glass_hint",
+            settings.appearance.in_app_frosted_glass,
+            |settings, enabled| settings.appearance.in_app_frosted_glass = enabled,
+            cx,
+        ));
+        if settings.appearance.in_app_frosted_glass {
+            let glass_opacity = settings
+                .appearance
+                .in_app_frosted_glass_opacity
+                .clamp(0.0, 1.0);
+            rows.push(self.appearance_row(
+                "settings_view.appearance.in_app_frosted_glass_opacity",
+                "settings_view.appearance.in_app_frosted_glass_opacity_hint",
+                self.appearance_slider_labeled_control(
+                    SettingsSlider::AppearanceFrostedGlassOpacity,
+                    SelectAnchorId::SettingsAppearanceFrostedGlassOpacitySlider,
+                    0.0,
+                    1.0,
+                    glass_opacity as f32,
+                    format!("{}%", (glass_opacity * 100.0).round() as i64),
+                    cx,
+                ),
+            ));
+        }
         let mut rows = self.separated_settings_rows(rows);
         rows.push(self.appearance_vibrancy_status());
         self.appearance_card(self.i18n.t("settings_view.appearance.effects"), None, rows)

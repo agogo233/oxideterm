@@ -77,6 +77,11 @@ pub enum HostToolsWindowIntent {
         tool: ContextSidebarTool,
         enabled: bool,
     },
+    /// Persists the container inventory cadence; the sampler restarts through
+    /// the settings observer so the panel never owns a second timer.
+    SetContainerSamplingInterval {
+        secs: u64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -136,10 +141,8 @@ pub enum HostToolsNotice {
         succeeded: bool,
     },
     DockerActionAlreadyRunning,
-    DockerLogsAlreadyRunning,
     DockerConnectionMissing,
     DockerActionFailed,
-    DockerLogsFailed,
     DockerActionFinished {
         container_name: String,
         succeeded: bool,

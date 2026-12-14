@@ -669,7 +669,6 @@ fn current_input_value(e: &HostToolsEntity, input: HostToolsTextInput) -> String
     match input {
         HostToolsTextInput::ProcessSearch => e.ui.host_process_search_query.clone(),
         HostToolsTextInput::ProcessRenice => e.ui.host_process_renice_value.clone(),
-        HostToolsTextInput::DockerSearch => e.ui.host_docker_search_query.clone(),
         HostToolsTextInput::ContainerSearch => e.ui.host_container_search_query.clone(),
         HostToolsTextInput::ServiceSearch => e.ui.host_service_search_query.clone(),
         HostToolsTextInput::LogSearch => e.ui.host_log_search_query.clone(),
@@ -729,21 +728,6 @@ impl Render for Monitor {
                     s.render_host_processes_panel(
                         search,
                         renice,
-                        width,
-                        &tokens,
-                        &i18n,
-                        mono_font,
-                        &selectable_text,
-                        cx,
-                    )
-                })
-            }
-            ContextSidebarTool::Docker => {
-                let search = self.plain_ime(HostToolsTextInput::DockerSearch, cx);
-                self.entity.update(cx, |s, cx| {
-                    s.render_host_docker_panel(
-                        search,
-                        false,
                         width,
                         &tokens,
                         &i18n,

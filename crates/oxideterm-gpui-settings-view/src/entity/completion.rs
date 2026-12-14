@@ -204,6 +204,7 @@ impl SettingsWorkspaceEntity {
                     )],
                 })
                 .collect(),
+
             SettingsWorkspaceEvent::PortablePasswordChangeFinished { success: true } => vec![
                 Notice(
                     i18n.t("settings_view.general.portable_password_changed"),

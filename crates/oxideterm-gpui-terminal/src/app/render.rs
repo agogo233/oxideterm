@@ -1,4 +1,4 @@
-use std::{path::PathBuf, sync::Arc, time::Instant};
+use std::{path::PathBuf, rc::Rc, sync::Arc, time::Instant};
 
 use gpui::{
     Anchor, AnchoredPositionMode, AnyElement, App, BoxShadow, ClipboardItem, Context,
@@ -29,10 +29,11 @@ use oxideterm_terminal::{
 };
 
 use super::{
-    BACKGROUND_IMAGE_COMPLETION_POLL_INTERVAL, ImageRenderCache, ModemProgressState,
-    SmoothScrollSnapshotCache, TerminalBleStatus, TerminalCommandNavigationDirection,
-    TerminalContextAction, TerminalContextMenu, TerminalPane, TerminalPaneEvent, TmuxPromptKind,
-    TmuxPromptState, command_mark_ui_available, reconcile_snapshot_line_ids_from_sources,
+    BACKGROUND_IMAGE_COMPLETION_POLL_INTERVAL, DropFallbackPrompt, ImageRenderCache,
+    ModemProgressState, SmoothScrollSnapshotCache, TerminalBleStatus,
+    TerminalCommandNavigationDirection, TerminalContextAction, TerminalContextMenu, TerminalPane,
+    TerminalPaneEvent, TmuxPromptKind, TmuxPromptState, command_mark_ui_available,
+    reconcile_snapshot_line_ids_from_sources,
 };
 use crate::background_cache::background_display_target;
 use crate::terminal_ui::*;
@@ -230,6 +231,13 @@ impl Focusable for TerminalPane {
     }
 }
 
+fn cursor_trail_active(focus: &FocusHandle, window: &Window, cx: &App) -> bool {
+    focus.is_focused(window)
+        && window.is_visible()
+        && window.is_window_active()
+        && !cx.reduce_motion()
+}
+
 impl Render for TerminalPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let current_scale_bits = window.scale_factor().to_bits();
@@ -420,7 +428,7 @@ impl Render for TerminalPane {
         }
         let row_timestamps = self
             .terminal_timestamps_enabled
-            .then(|| self.row_timestamps.clone());
+            .then(|| Arc::new(self.row_timestamps.for_rows(&snapshot.lines)));
         let search_matches = self.current_search_matches();
         let selection_highlight_query = self.selection_highlight_query();
 
@@ -644,17 +652,17 @@ impl Render for TerminalPane {
             window.request_animation_frame();
         }
         let cursor_trail_allowed = self.preferences.cursor_trail.enabled
+            && self.preferences.cursor_trail.opacity > 0.001
             && self.preferences.render_policy.allow_animations
             && self.theme.tokens.motion.enabled
-            && !cx.reduce_motion();
+            && cursor_trail_active(&self.focus_handle, window, cx);
         let cursor_trail_input = (cursor_trail_allowed
             && snapshot.display_offset == 0
             && snapshot.cursor_shape != TerminalCursorShape::Hidden
             && snapshot.cursor_row < viewport_rows
             && snapshot.cursor_col < snapshot.cols
             && self.marked_text.is_none()
-            && smooth_scroll_y_offset == px(0.0)
-            && self.focus_handle.is_focused(window))
+            && smooth_scroll_y_offset == px(0.0))
         .then(|| {
             let (visual_col, cell_span) = snapshot
                 .lines
@@ -686,15 +694,12 @@ impl Render for TerminalPane {
                 line_height,
             }
         });
-        let cursor_trail = self.cursor_trail.advance(
+        let cursor_trail = self.cursor_trail.borrow_mut().advance(
             cursor_trail_input,
             &self.preferences.cursor_trail,
             self.theme.header_foreground,
             now,
         );
-        if cursor_trail.is_some() {
-            window.request_animation_frame();
-        }
         let terminal_element = TerminalElement::new_with_images_and_bidi(
             snapshot,
             rendered_images,
@@ -764,12 +769,26 @@ impl Render for TerminalPane {
         .scrollbar_active(scrollbar_active)
         .scrollbar_opacity(scrollbar_opacity)
         .scrollbar_emphasis(scrollbar_emphasis)
-        .cursor_trail(cursor_trail)
         .scroll_y_offset(smooth_scroll_y_offset)
         .scroll_x_offset(self.horizontal_scroll_offset_px)
         .performance_metrics_enabled(performance_metrics_enabled)
         .command_mark_gutter_width(self.command_mark_gutter_width())
         .layout_cache(self.layout_cache.clone());
+        let terminal_element = if let Some(trail) = cursor_trail {
+            let state = Rc::downgrade(&self.cursor_trail);
+            let settings = self.preferences.cursor_trail.clone();
+            let color = self.theme.header_foreground;
+            let focus = self.focus_handle.clone();
+            terminal_element.cursor_trail(trail, move |window, cx| {
+                let state = state.upgrade()?;
+                let input = cursor_trail_input.filter(|_| cursor_trail_active(&focus, window, cx));
+                state
+                    .borrow_mut()
+                    .advance(input, &settings, color, Instant::now())
+            })
+        } else {
+            terminal_element
+        };
         let accepts_local_path_drop =
             cfg!(target_os = "macos") && self.session_kind() == TerminalSessionKind::LocalPty;
         let accepts_ssh_path_drop = self.session_kind() == TerminalSessionKind::SshPty;
@@ -1073,6 +1092,12 @@ impl Render for TerminalPane {
                     .clone()
                     .filter(|_| self.paste_editor.is_none()),
                 |pane, prompt| pane.child(self.render_kitty_file_transmission_confirm(prompt, cx)),
+            )
+            .when_some(
+                self.drop_fallback_prompt.clone().filter(|_| {
+                    self.paste_editor.is_none() && self.kitty_file_transmission_prompt.is_none()
+                }),
+                |pane, prompt| pane.child(self.render_drop_fallback_confirm(prompt, cx)),
             )
             .when_some(self.modem_progress.clone(), |pane, transfer| {
                 pane.child(self.render_modem_progress_overlay(transfer, cx))
@@ -4155,6 +4180,43 @@ impl TerminalPane {
             }),
         )
     }
+
+    fn render_drop_fallback_confirm(
+        &self,
+        prompt: DropFallbackPrompt,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let labels = &self.preferences.drop_fallback_labels;
+        let command = prompt.protocol.command_label();
+        let title = labels
+            .confirm_title
+            .replace("{{file}}", &prompt.file_name)
+            .replace("{{command}}", command);
+        let confirm_label = labels.confirm_action.replace("{{command}}", command);
+        let cancel = prompt.clone();
+        confirm_dialog(
+            &self.theme.tokens,
+            ConfirmDialogView {
+                variant: ConfirmDialogVariant::Default,
+                title: div().child(title).into_any_element(),
+                description: Some(
+                    div()
+                        .child(labels.confirm_description.clone())
+                        .into_any_element(),
+                ),
+                cancel_label: div().child(labels.cancel.clone()).into_any_element(),
+                confirm_label: div().child(confirm_label).into_any_element(),
+            },
+            cx.listener(move |this, _event, _window, cx| {
+                this.resolve_drop_fallback_prompt(&cancel, false, cx);
+                cx.stop_propagation();
+            }),
+            cx.listener(move |this, _event, _window, cx| {
+                this.resolve_drop_fallback_prompt(&prompt, true, cx);
+                cx.stop_propagation();
+            }),
+        )
+    }
 }
 
 use oxideterm_gpui_background::background_layer as terminal_background_layer;
@@ -4621,6 +4683,35 @@ mod tests {
             assert_eq!(pane.snapshot.display_offset, 0);
             assert!(!pane.selecting);
             assert!(pane.scrollbar_drag.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn cursor_trail_start_and_continuation_require_a_visible_active_focus(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let cx = cx.add_empty_window();
+        let focus = cx.update(|window, cx| {
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            window.activate_window();
+            focus
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(super::cursor_trail_active(&focus, window, cx));
+            assert!(!super::cursor_trail_active(&cx.focus_handle(), window, cx));
+            cx.set_reduce_motion(true);
+            assert!(!super::cursor_trail_active(&focus, window, cx));
+            cx.set_reduce_motion(false);
+        });
+        cx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
+        assert!(!cx.update(|window, cx| super::cursor_trail_active(&focus, window, cx)));
+        cx.simulate_visibility_change(gpui::WindowVisibility::Visible);
+        cx.deactivate_window();
+        cx.update(|window, cx| {
+            assert!(focus.is_focused(window));
+            assert!(!super::cursor_trail_active(&focus, window, cx));
         });
     }
 

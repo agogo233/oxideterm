@@ -158,7 +158,7 @@ use oxideterm_gpui_terminal::{
 use oxideterm_gpui_ui::scroll::ScrollableElement;
 use oxideterm_gpui_ui::{
     ConfirmDialogAction, ConfirmDialogVariant, ConfirmDialogView, checkbox,
-    modal::{popover_backdrop, set_tauri_backdrop_blur_allowed},
+    modal::{popover_backdrop, set_in_app_frosted_glass_state, set_tauri_backdrop_blur_allowed},
     text_input::TextInputView,
     toast::ToastVariant,
 };
@@ -215,7 +215,7 @@ use oxideterm_terminal::{
     BleGattHandle, BleSessionConfig, EtTerminalConfig, LocalPtyConfig, MoshTerminalConfig,
     RemoteShellIntegrationStatus, SerialSessionConfig, ShellInfo, SshSessionConfig,
     TelnetSessionConfig, TerminalCommandMarkDetectionSource, TerminalCursorShape,
-    TerminalLifecycle, scan_shells, scan_shells_fast,
+    TerminalLifecycle, scan_shells_fast,
 };
 use oxideterm_theme::{ThemeTokens, UiDensityProfile, UiMotionProfile, UiRadii};
 use oxideterm_workspace::{
@@ -265,7 +265,8 @@ use crate::{
     SwitchLocaleEnglish, SwitchLocaleFrench, SwitchLocaleGerman, SwitchLocaleItalian,
     SwitchLocaleJapanese, SwitchLocaleKorean, SwitchLocalePortugueseBrazil, SwitchLocaleSpanish,
     SwitchLocaleTraditionalChinese, SwitchLocaleVietnamese, TerminalAiPanel, TerminalClearScreen,
-    TerminalFreeTypeMode, TerminalRecording, ToggleFullscreen, ToggleSidebar, ZenMode,
+    TerminalFreeTypeMode, TerminalRecording, ToggleFullscreen, TogglePrivacyMode, ToggleSidebar,
+    ZenMode,
 };
 use crate::{assets::LucideIcon, bundled_fonts};
 use oxideterm_gpui_connections::form_state::TerminalLaunchOrigin;
@@ -517,6 +518,8 @@ pub(crate) struct WorkspaceApp {
     context_tools_menu_scroll: ScrollHandle,
     session_search_open: bool,
     session_search_query: String,
+    // Session-only presentation toggle; resets to false on restart.
+    privacy_mode: bool,
     // Session manager sidebar search disclosure and sort menu open state.
     // These are sidebar-only flags so the tab's toolbar menus don't conflict.
     // Set only across the tabbar's "show in sidebar" handoff: it closes the
@@ -657,6 +660,7 @@ pub(crate) struct WorkspaceApp {
     _session_manager_subscription: Subscription,
     remote_desktop: Entity<remote_desktop::RemoteDesktopWorkspaceEntity>,
     local_shells: Vec<ShellInfo>,
+    #[cfg(target_os = "windows")]
     local_shells_scan: Option<Task<()>>,
     local_shell_launcher_open: bool,
     local_shell_launcher_selected_id: Option<String>,

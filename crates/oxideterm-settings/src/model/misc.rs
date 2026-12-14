@@ -52,6 +52,9 @@ pub struct SftpSettings {
     pub auto_open_on_connect: bool,
     #[serde(default)]
     pub follow_terminal_directory: bool,
+    // Keep the interactive SFTP console opt-in so connection trees stay compact by default.
+    #[serde(default)]
+    pub console_enabled: bool,
     // The default keeps existing installations neutral until the user chooses a surface.
     #[serde(default)]
     pub presentation: SftpPresentationPreference,
@@ -79,6 +82,7 @@ impl Default for SftpSettings {
         Self {
             auto_open_on_connect: false,
             follow_terminal_directory: false,
+            console_enabled: false,
             presentation: SftpPresentationPreference::Ask,
             sidebar_view_mode: SftpSidebarViewMode::Flat,
             sidebar_session_fraction: default_sftp_sidebar_session_fraction(),
@@ -447,6 +451,9 @@ pub struct DiscoverySource {
     // Manual refresh can retain the user's interval without arming a timer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_refresh_minutes: Option<std::num::NonZeroU32>,
+    // Device-local copy of the last complete catalog; it never enters cloud sync or .oxide exports.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub persist_catalog: bool,
     pub config: Value,
     #[serde(skip_serializing_if = "DiscoverySshPreferences::is_default")]
     pub ssh_preferences: DiscoverySshPreferences,
@@ -476,6 +483,7 @@ impl Default for DiscoverySource {
             retired_secret_revisions: Vec::new(),
             refresh_minutes: None,
             last_refresh_minutes: None,
+            persist_catalog: false,
             config: Value::Object(Map::new()),
             ssh_preferences: Default::default(),
         }
@@ -505,6 +513,13 @@ pub struct HostToolsSettings {
     pub tmux_enabled: bool,
     #[serde(default = "default_host_tool_enabled")]
     pub docker_enabled: bool,
+    /// Cadence of the unified container inventory sampler. The panel offers
+    /// 5/15/30/60 seconds; loading snaps any other persisted value.
+    #[serde(
+        default = "default_container_sampling_interval_secs",
+        deserialize_with = "deserialize_container_sampling_interval_secs"
+    )]
+    pub container_sampling_interval_secs: u64,
     #[serde(default = "default_host_tool_enabled")]
     pub redis_enabled: bool,
     #[serde(default = "default_host_tool_enabled")]
@@ -530,6 +545,7 @@ impl Default for HostToolsSettings {
             logs_enabled: true,
             tmux_enabled: true,
             docker_enabled: true,
+            container_sampling_interval_secs: default_container_sampling_interval_secs(),
             redis_enabled: true,
             ports_enabled: true,
             schedules_enabled: true,
@@ -542,6 +558,26 @@ impl Default for HostToolsSettings {
 
 fn default_host_tool_enabled() -> bool {
     true
+}
+
+fn default_container_sampling_interval_secs() -> u64 {
+    15
+}
+
+const CONTAINER_SAMPLING_INTERVALS: [u64; 4] = [5, 15, 30, 60];
+
+/// Loading snaps hand-edited or legacy values to the cadences the panel and
+/// sampler expose; writing through the UI already snaps.
+fn deserialize_container_sampling_interval_secs<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let secs = u64::deserialize(deserializer)?;
+    Ok(CONTAINER_SAMPLING_INTERVALS
+        .iter()
+        .copied()
+        .min_by_key(|value| value.abs_diff(secs))
+        .unwrap_or_else(default_container_sampling_interval_secs))
 }
 
 /// Device-local placement for the main application window.

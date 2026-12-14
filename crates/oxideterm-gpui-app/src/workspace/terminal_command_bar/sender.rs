@@ -232,7 +232,9 @@ impl WorkspaceApp {
             .command_bar
             .quick_commands_enabled;
         let quick_commands_open = self.terminal.read(cx).quick_commands.is_open();
-        let background = if self.window_background_preferences().is_some() {
+        let background = if self.window_background_preferences().is_some()
+            || oxideterm_gpui_ui::in_app_frosted_glass_enabled()
+        {
             self.workspace_chrome_background(theme.bg)
         } else {
             rgba((theme.bg << 8) | TERMINAL_SENDER_COMPACT_BACKGROUND_ALPHA)
@@ -297,6 +299,10 @@ impl WorkspaceApp {
                 ((if focused { theme.accent } else { theme.border }) << 8)
                     | TERMINAL_SENDER_COMPACT_BORDER_ALPHA,
             ))
+            .when(
+                oxideterm_gpui_ui::in_app_frosted_glass_blur_active(),
+                |row| row.backdrop_blur(px(14.0)),
+            )
             .bg(background)
             .when(show_suggestions, |row| {
                 row.child(self.render_terminal_command_sender_suggestions(
@@ -492,10 +498,24 @@ impl WorkspaceApp {
             mono_font: settings_mono_font_family(self.settings_store.settings()),
             divider: self.workspace_chrome_divider(),
             has_background: self.window_background_preferences().is_some(),
-            current: self.terminal_command_active_target_label(cx),
+            current: {
+                let raw = self.terminal_command_active_target_label(cx);
+                if self.privacy_mode {
+                    oxideterm_gpui_ui::mask_text_endpoints(&raw)
+                } else {
+                    raw
+                }
+            },
             targets: entries
                 .into_iter()
-                .map(|(target, label, _)| (target.pane_id, label))
+                .map(|(target, label, _)| {
+                    let label = if self.privacy_mode {
+                        oxideterm_gpui_ui::mask_text_endpoints(&label)
+                    } else {
+                        label
+                    };
+                    (target.pane_id, label)
+                })
                 .collect(),
             groups: self
                 .terminal_broadcast_groups()
