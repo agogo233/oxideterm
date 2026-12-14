@@ -1331,22 +1331,10 @@ impl WorkspaceApp {
         workspace.sync_active_privilege_prompt_inline_hint(cx);
         workspace.refresh_terminal_trigger_runtime(cx);
         // Complete full local-shell discovery (including bounded WSL probing on Windows)
-        // off the UI thread and merge results once ready. `local_shells_scan` is a
-        // Windows-only field, so the whole assignment is gated to match it.
+        // off the UI thread and merge results once ready. Gated to Windows where the
+        // `local_shells_scan` field exists; the guard is released when the scan finishes.
         #[cfg(target_os = "windows")]
-        workspace.local_shells_scan = Some(cx.spawn(async move |workspace, cx| {
-            let discovered = cx
-                .background_executor()
-                .spawn(async move { oxideterm_terminal::scan_shells() })
-                .await;
-            let _ = workspace.update(cx, |workspace, cx| {
-                workspace.local_shells_scan = None;
-                if workspace.local_shells != discovered {
-                    workspace.local_shells = discovered;
-                    cx.notify();
-                }
-            });
-        }));
+        workspace.run_local_shells_full_scan(cx);
         // Direct launch can bypass the shell picker. Start discovery immediately
         // for saved WSL targets, including profiles restored at startup.
         #[cfg(target_os = "windows")]

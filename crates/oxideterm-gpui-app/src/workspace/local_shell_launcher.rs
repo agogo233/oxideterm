@@ -30,6 +30,27 @@ impl WorkspaceApp {
         }));
     }
 
+    /// Startup kickstart for full local-shell discovery. Unlike
+    /// `ensure_wsl_shells` (which keeps the finished task as a one-shot guard), this
+    /// releases the guard when the scan completes so later `ensure_wsl_shells` calls
+    /// can re-run discovery after, e.g., restored WSL targets.
+    #[cfg(target_os = "windows")]
+    pub(in crate::workspace) fn run_local_shells_full_scan(&mut self, cx: &mut Context<Self>) {
+        self.local_shells_scan = Some(cx.spawn(async move |workspace, cx| {
+            let discovered = cx
+                .background_executor()
+                .spawn(async move { oxideterm_terminal::scan_shells() })
+                .await;
+            let _ = workspace.update(cx, |workspace, cx| {
+                workspace.local_shells_scan = None;
+                if workspace.local_shells != discovered {
+                    workspace.local_shells = discovered;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
     pub(in crate::workspace) fn open_local_shell_launcher(&mut self, cx: &mut Context<Self>) {
         #[cfg(target_os = "windows")]
         self.ensure_wsl_shells(cx);
