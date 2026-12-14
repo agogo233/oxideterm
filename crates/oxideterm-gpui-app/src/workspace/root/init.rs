@@ -1335,7 +1335,7 @@ impl WorkspaceApp {
         workspace.local_shells_scan = Some(cx.spawn(async move |workspace, cx| {
             let discovered = cx
                 .background_executor()
-                .spawn(async move { scan_shells() })
+                .spawn(async move { oxideterm_terminal::scan_shells() })
                 .await;
             let _ = workspace.update(cx, |workspace, cx| {
                 workspace.local_shells_scan = None;
