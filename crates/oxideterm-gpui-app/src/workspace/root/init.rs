@@ -1331,7 +1331,9 @@ impl WorkspaceApp {
         workspace.sync_active_privilege_prompt_inline_hint(cx);
         workspace.refresh_terminal_trigger_runtime(cx);
         // Complete full local-shell discovery (including bounded WSL probing on Windows)
-        // off the UI thread and merge results once ready.
+        // off the UI thread and merge results once ready. `local_shells_scan` is a
+        // Windows-only field, so the whole assignment is gated to match it.
+        #[cfg(target_os = "windows")]
         workspace.local_shells_scan = Some(cx.spawn(async move |workspace, cx| {
             let discovered = cx
                 .background_executor()
