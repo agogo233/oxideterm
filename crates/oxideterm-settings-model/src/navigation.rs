@@ -589,14 +589,14 @@ mod tests {
         );
         assert_eq!(layout.groups().len(), 2);
 
-        // Legacy layouts with only "portable" still resolve to General.
+        // The dedicated Portable tab resolves from its persisted "portable" id.
         let portable_only = SettingsNavigationLayout::from_persisted_groups(&[vec![
             "portable".to_string(),
             "appearance".to_string(),
         ]]);
         assert_eq!(
             portable_only.groups()[0][..2],
-            [SettingsTab::General, SettingsTab::Appearance]
+            [SettingsTab::Portable, SettingsTab::Appearance]
         );
     }
 
