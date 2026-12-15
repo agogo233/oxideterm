@@ -285,7 +285,7 @@ fn ksp_key(vault_identity: &str, create: bool) -> Result<NCRYPT_KEY_HANDLE, Port
     use windows::Win32::Foundation::NTE_EXISTS;
 
     let mut provider = NCRYPT_PROV_HANDLE::default();
-    if NCryptOpenStorageProvider(&mut provider, MS_KEY_STORAGE_PROVIDER, 0).is_err() {
+    if unsafe { NCryptOpenStorageProvider(&mut provider, MS_KEY_STORAGE_PROVIDER, 0) }.is_err() {
         return Err(PortableKeystoreError::CredentialStore);
     }
     // CNG key names reach the disk as file names, so the vault identity
@@ -295,69 +295,82 @@ fn ksp_key(vault_identity: &str, create: bool) -> Result<NCRYPT_KEY_HANDLE, Port
     let outcome = (|| -> Result<NCRYPT_KEY_HANDLE, PortableKeystoreError> {
         let mut key = NCRYPT_KEY_HANDLE::default();
         if !create {
-            return NCryptOpenKey(
-                provider,
-                &mut key,
-                &key_name,
-                CERT_KEY_SPEC(0),
-                NCRYPT_FLAGS(0),
-            )
+            return unsafe {
+                NCryptOpenKey(
+                    provider,
+                    &mut key,
+                    &key_name,
+                    CERT_KEY_SPEC(0),
+                    NCRYPT_FLAGS(0),
+                )
+            }
             .map_err(|_| PortableKeystoreError::CredentialStore)
             .map(|()| key);
         }
-        match NCryptCreatePersistedKey(
-            provider,
-            &mut key,
-            NCRYPT_RSA_ALGORITHM,
-            &key_name,
-            CERT_KEY_SPEC(0),
-            // The key must both wrap (encrypt) and unwrap (decrypt) the
-            // token. This is NCRYPT_ALLOW_DECRYPT_FLAG | NCRYPT_ALLOW_ENCRYPT_FLAG
-            // (0x3); the windows crate does not expose the encrypt flag in
-            // 0.61, so the combined value is spelled out.
-            NCRYPT_FLAGS(3),
-        ) {
+        let created = unsafe {
+            NCryptCreatePersistedKey(
+                provider,
+                &mut key,
+                NCRYPT_RSA_ALGORITHM,
+                &key_name,
+                CERT_KEY_SPEC(0),
+                // The key must both wrap (encrypt) and unwrap (decrypt) the
+                // token. This is NCRYPT_ALLOW_DECRYPT_FLAG | NCRYPT_ALLOW_ENCRYPT_FLAG
+                // (0x3); the windows crate does not expose the encrypt flag in
+                // 0.61, so the combined value is spelled out.
+                NCRYPT_FLAGS(3),
+            )
+        };
+        match created {
             Ok(()) => {
                 // The length is a finalize-time property. The export policy
                 // is 2 (BCRYPT_EXPORT_NO_KEY_BLOB) so no process can carry
                 // the private key out of the OS store.
-                let result = NCryptSetProperty(
-                    key.into(),
-                    NCRYPT_LENGTH_PROPERTY,
-                    &NCRYPT_RSA_KEY_LENGTH.to_le_bytes(),
-                    NCRYPT_FLAGS(0),
-                )
-                .and(NCryptSetProperty(
-                    key.into(),
-                    NCRYPT_EXPORT_POLICY_PROPERTY,
-                    &2u32.to_le_bytes(),
-                    NCRYPT_FLAGS(0),
-                ))
-                .and(NCryptFinalizeKey(key, NCRYPT_FLAGS(0)))
+                let result = unsafe {
+                    NCryptSetProperty(
+                        key.into(),
+                        NCRYPT_LENGTH_PROPERTY,
+                        &NCRYPT_RSA_KEY_LENGTH.to_le_bytes(),
+                        NCRYPT_FLAGS(0),
+                    )
+                    .and(NCryptSetProperty(
+                        key.into(),
+                        NCRYPT_EXPORT_POLICY_PROPERTY,
+                        &2u32.to_le_bytes(),
+                        NCRYPT_FLAGS(0),
+                    ))
+                    .and(NCryptFinalizeKey(key, NCRYPT_FLAGS(0)))
+                }
                 .map_err(|_| PortableKeystoreError::CredentialStore);
                 // A key that failed setup is ours to release; a finalized
                 // key is handed back to the caller, which releases it.
                 if result.is_err() {
-                    key.free();
+                    unsafe {
+                        key.free();
+                    }
                 }
                 result?;
                 Ok(key)
             }
             // A key left by an interrupted store still wraps the token, so
             // reuse it instead of failing the save.
-            Err(error) if error.0 == NTE_EXISTS => NCryptOpenKey(
-                provider,
-                &mut key,
-                &key_name,
-                CERT_KEY_SPEC(0),
-                NCRYPT_FLAGS(0),
-            )
+            Err(error) if error.code() == NTE_EXISTS => unsafe {
+                NCryptOpenKey(
+                    provider,
+                    &mut key,
+                    &key_name,
+                    CERT_KEY_SPEC(0),
+                    NCRYPT_FLAGS(0),
+                )
+            }
             .map_err(|_| PortableKeystoreError::CredentialStore)
             .map(|()| key),
             Err(_) => Err(PortableKeystoreError::CredentialStore),
         }
     })();
-    provider.free();
+    unsafe {
+        provider.free();
+    }
     outcome
 }
 
@@ -368,7 +381,7 @@ fn protect_token(
     vault_identity: &str,
     token: &str,
 ) -> Result<Zeroizing<Vec<u8>>, PortableKeystoreError> {
-    let key = ksp_key(vault_identity, true)?;
+    let mut key = ksp_key(vault_identity, true)?;
     let padding = BCRYPT_OAEP_PADDING_INFO {
         pszAlgId: BCRYPT_SHA256_ALGORITHM,
         pbLabel: core::ptr::null_mut(),
@@ -376,16 +389,20 @@ fn protect_token(
     };
     let mut ciphertext = [0u8; NCRYPT_RSA_CIPHERTEXT_LEN];
     let mut written = 0u32;
-    let result = NCryptEncrypt(
-        key,
-        Some(token.as_bytes()),
-        Some(&padding as *const BCRYPT_OAEP_PADDING_INFO as *const core::ffi::c_void),
-        Some(&mut ciphertext),
-        &mut written,
-        NCRYPT_FLAGS(0),
-    )
+    let result = unsafe {
+        NCryptEncrypt(
+            key,
+            Some(token.as_bytes()),
+            Some(&padding as *const BCRYPT_OAEP_PADDING_INFO as *const core::ffi::c_void),
+            Some(&mut ciphertext),
+            &mut written,
+            NCRYPT_FLAGS(0),
+        )
+    }
     .map_err(|_| PortableKeystoreError::CredentialStore);
-    key.free();
+    unsafe {
+        key.free();
+    }
     result?;
     Ok(Zeroizing::new(ciphertext.to_vec()))
 }
@@ -397,7 +414,7 @@ fn protect_token(
 #[cfg(target_os = "windows")]
 fn unwrap_token(vault_identity: &str, ciphertext: &[u8]) -> Option<Zeroizing<String>> {
     let attempt = || -> Option<Zeroizing<String>> {
-        let key = ksp_key(vault_identity, false).ok()?;
+        let mut key = ksp_key(vault_identity, false).ok()?;
         let padding = BCRYPT_OAEP_PADDING_INFO {
             pszAlgId: BCRYPT_SHA256_ALGORITHM,
             pbLabel: core::ptr::null_mut(),
@@ -405,16 +422,20 @@ fn unwrap_token(vault_identity: &str, ciphertext: &[u8]) -> Option<Zeroizing<Str
         };
         let mut plaintext = [0u8; NCRYPT_RSA_CIPHERTEXT_LEN];
         let mut read = 0u32;
-        let outcome = NCryptDecrypt(
-            key,
-            Some(ciphertext),
-            Some(&padding as *const BCRYPT_OAEP_PADDING_INFO as *const core::ffi::c_void),
-            Some(&mut plaintext),
-            &mut read,
-            NCRYPT_FLAGS(0),
-        )
+        let outcome = unsafe {
+            NCryptDecrypt(
+                key,
+                Some(ciphertext),
+                Some(&padding as *const BCRYPT_OAEP_PADDING_INFO as *const core::ffi::c_void),
+                Some(&mut plaintext),
+                &mut read,
+                NCRYPT_FLAGS(0),
+            )
+        }
         .map_err(|_| ());
-        key.free();
+        unsafe {
+            key.free();
+        }
         outcome.ok()?;
         let token = std::str::from_utf8(&plaintext[..read as usize])
             .ok()
@@ -458,9 +479,11 @@ fn legacy_dpapi_token(bytes: &[u8]) -> Option<Zeroizing<String>> {
 
 #[cfg(target_os = "windows")]
 fn delete_ksp_key(vault_identity: &str) -> Result<(), PortableKeystoreError> {
-    let key = ksp_key(vault_identity, false)?;
-    let result = NCryptDeleteKey(key, 0);
-    key.free();
+    let mut key = ksp_key(vault_identity, false)?;
+    let result = unsafe { NCryptDeleteKey(key, 0) };
+    unsafe {
+        key.free();
+    }
     result.map_err(|_| PortableKeystoreError::CredentialStore)
 }
 
