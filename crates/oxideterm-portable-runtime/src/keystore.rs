@@ -6,7 +6,10 @@
 use std::{collections::BTreeMap, fmt, fs, path::Path, sync::LazyLock};
 
 use argon2::{Algorithm, Argon2, Params, Version};
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use base64::{
+    Engine as _,
+    engine::general_purpose::{STANDARD as BASE64, URL_SAFE as BASE64_URL},
+};
 use chacha20poly1305::{ChaCha20Poly1305, KeyInit, Nonce, aead::Aead};
 use oxideterm_atomic_file::{durable_remove, durable_write};
 use parking_lot::RwLock;
@@ -283,6 +286,24 @@ fn portable_auto_unlock_account(path: &Path) -> String {
     format!("v1:{}", resolved.display())
 }
 
+// The CNG key name for one vault. The salt is a per-vault random that
+// travels inside the cleartext envelope, so the identity survives folder
+// moves on the same Windows account, while a fresh machine has no key
+// under it. The URL-safe alphabet and `-` separator keep the name free
+// of `+`, `/`, and `:`, which would corrupt the file name the CNG store
+// derives for the key.
+fn portable_vault_identity(salt: &[u8; PORTABLE_KEYSTORE_SALT_LEN]) -> String {
+    format!("v2-{}", BASE64_URL.encode(salt))
+}
+
+// The envelope is the identity source; an unreadable vault skips the CNG
+// key cleanup instead of blocking the deletion.
+fn envelope_identity(path: &Path) -> Option<String> {
+    decode_envelope_from_path(path)
+        .ok()
+        .map(|decoded| portable_vault_identity(&decoded.salt))
+}
+
 fn encode_auto_unlock_key(key: &[u8; 32]) -> Zeroizing<String> {
     // The encoded derived key is an unavoidable OS-store handoff owner and is
     // wiped immediately after the credential manager consumes it.
@@ -302,10 +323,19 @@ fn decode_auto_unlock_key(token: &str) -> Result<Zeroizing<[u8; 32]>, PortableKe
     Ok(Zeroizing::new(key))
 }
 
-fn store_auto_unlock_key(path: &Path, key: &[u8; 32]) -> Result<(), PortableKeystoreError> {
+fn store_auto_unlock_key(
+    path: &Path,
+    key: &[u8; 32],
+    salt: &[u8; PORTABLE_KEYSTORE_SALT_LEN],
+) -> Result<(), PortableKeystoreError> {
     let account = portable_auto_unlock_account(path);
     let token = encode_auto_unlock_key(key);
-    autounlock_store::store_auto_unlock_token(path, &account, token.as_str())
+    autounlock_store::store_auto_unlock_token(
+        path,
+        &portable_vault_identity(salt),
+        &account,
+        token.as_str(),
+    )
 }
 
 pub fn portable_auto_unlock_enabled() -> Result<bool, PortableKeystoreError> {
@@ -318,13 +348,14 @@ pub fn portable_auto_unlock_enabled() -> Result<bool, PortableKeystoreError> {
 
 pub fn enable_portable_auto_unlock() -> Result<(), PortableKeystoreError> {
     let path = portable_keystore_path()?;
-    let token = {
+    let (token, salt) = {
         let guard = PORTABLE_KEYSTORE_SESSION.read();
         let session = guard.as_ref().ok_or(PortableKeystoreError::Locked)?;
-        encode_auto_unlock_key(&session.key)
+        (encode_auto_unlock_key(&session.key), session.salt)
     };
     autounlock_store::store_auto_unlock_token(
         &path,
+        &portable_vault_identity(&salt),
         &portable_auto_unlock_account(&path),
         token.as_str(),
     )
@@ -332,7 +363,12 @@ pub fn enable_portable_auto_unlock() -> Result<(), PortableKeystoreError> {
 
 pub fn disable_portable_auto_unlock() -> Result<(), PortableKeystoreError> {
     let path = portable_keystore_path()?;
-    autounlock_store::delete_auto_unlock_token(&path, &portable_auto_unlock_account(&path))
+    let identity = envelope_identity(&path);
+    autounlock_store::delete_auto_unlock_token(
+        &path,
+        identity.as_deref(),
+        &portable_auto_unlock_account(&path),
+    )
 }
 
 pub fn try_portable_auto_unlock() -> Result<PortableAutoUnlockOutcome, PortableKeystoreError> {
@@ -341,7 +377,11 @@ pub fn try_portable_auto_unlock() -> Result<PortableAutoUnlockOutcome, PortableK
         return Ok(PortableAutoUnlockOutcome::NotConfigured);
     }
     let account = portable_auto_unlock_account(&path);
-    let token = match autounlock_store::take_auto_unlock_token(&path, &account) {
+    // The cleartext envelope salt names the CNG key, so it is read before
+    // the token lookup; the token itself still needs no password.
+    let decoded = decode_envelope_from_path(&path)?;
+    let identity = portable_vault_identity(&decoded.salt);
+    let token = match autounlock_store::take_auto_unlock_token(&path, &identity, &account) {
         Ok(Some(token)) => token,
         Ok(None) => return Ok(PortableAutoUnlockOutcome::NotConfigured),
         Err(PortableKeystoreError::InvalidAutoUnlockCredential) => {
@@ -355,12 +395,11 @@ pub fn try_portable_auto_unlock() -> Result<PortableAutoUnlockOutcome, PortableK
         Ok(key) => key,
         Err(PortableKeystoreError::InvalidAutoUnlockCredential) => {
             // A stale token must not block the password fallback.
-            autounlock_store::delete_auto_unlock_token(&path, &account)?;
+            autounlock_store::delete_auto_unlock_token(&path, Some(&identity), &account)?;
             return Ok(PortableAutoUnlockOutcome::InvalidCredentialRemoved);
         }
         Err(error) => return Err(error),
     };
-    let decoded = decode_envelope_from_path(&path)?;
     match decrypt_session(decoded, key) {
         Ok(session) => {
             *PORTABLE_KEYSTORE_SESSION.write() = Some(session);
@@ -370,7 +409,7 @@ pub fn try_portable_auto_unlock() -> Result<PortableAutoUnlockOutcome, PortableK
         Err(PortableKeystoreError::DecryptionFailed) => {
             // A stale device credential must not block the password fallback or
             // be retried on every subsequent launch.
-            autounlock_store::delete_auto_unlock_token(&path, &account)?;
+            autounlock_store::delete_auto_unlock_token(&path, Some(&identity), &account)?;
             Ok(PortableAutoUnlockOutcome::InvalidCredentialRemoved)
         }
         Err(error) => Err(error),
@@ -432,16 +471,23 @@ pub fn change_portable_keystore_password(
     if auto_unlock_enabled {
         // Publish the matching device credential first so a successful vault
         // replacement can never leave automatic unlock bound to the old key.
-        store_auto_unlock_key(&path, &next_session.key)?;
+        store_auto_unlock_key(&path, &next_session.key, &next_session.salt)?;
     }
     if let Err(error) = persist_session_to_path(&path, &next_session) {
         tracing::warn!(error = %error, "failed to persist portable keystore after password change");
         if auto_unlock_enabled {
             // The old vault is still authoritative. Best-effort restoration
             // avoids turning an atomic file-write failure into a stale binding.
-            let _ = store_auto_unlock_key(&path, &current_session.key);
+            let _ = store_auto_unlock_key(&path, &current_session.key, &current_session.salt);
         }
         return Err(error);
+    }
+    if auto_unlock_enabled {
+        // The superseded identity's key cannot decrypt anything once the
+        // vault carries the new salt, so its key is dropped as inert cleanup.
+        let _ = autounlock_store::delete_stale_auto_unlock_key(&portable_vault_identity(
+            &current_session.salt,
+        ));
     }
     *PORTABLE_KEYSTORE_SESSION.write() = Some(next_session);
     let _ = crate::set_portable_bootstrap_status(crate::PortableBootstrapStatus::Unlocked);
@@ -451,11 +497,18 @@ pub fn change_portable_keystore_password(
 
 pub fn delete_portable_keystore() -> Result<(), PortableKeystoreError> {
     let path = portable_keystore_path()?;
+    // The vault identity disappears with the vault file, so it is captured
+    // before the deletion.
+    let identity = envelope_identity(&path);
     lock_portable_keystore();
     durable_remove(&path)?;
     // Once the vault is gone, an orphaned derived key cannot reveal data. Do
     // not make a completed reset fail solely because the OS store is offline.
-    let _ = autounlock_store::delete_auto_unlock_token(&path, &portable_auto_unlock_account(&path));
+    let _ = autounlock_store::delete_auto_unlock_token(
+        &path,
+        identity.as_deref(),
+        &portable_auto_unlock_account(&path),
+    );
     let _ = crate::set_portable_bootstrap_status(crate::PortableBootstrapStatus::NeedsSetup);
     tracing::info!("portable keystore deleted");
     Ok(())
@@ -775,6 +828,26 @@ mod tests {
             portable_auto_unlock_account(&second)
         );
         assert!(portable_auto_unlock_account(&first).starts_with("v1:"));
+    }
+
+    #[test]
+    fn vault_identity_is_stable_per_salt() {
+        let salt_a = [7u8; PORTABLE_KEYSTORE_SALT_LEN];
+        // 0xFB groups encode to `+`/`/` in the standard base64 alphabet, so
+        // this guards the URL-safe encoding the CNG key name depends on.
+        let salt_b = [0xfb_u8; PORTABLE_KEYSTORE_SALT_LEN];
+
+        let identity_a = portable_vault_identity(&salt_a);
+        assert_eq!(identity_a, portable_vault_identity(&salt_a));
+        assert_ne!(identity_a, portable_vault_identity(&salt_b));
+        // The version prefix keeps a future identity scheme from silently
+        // re-keying existing vaults.
+        assert!(identity_a.starts_with("v2-"));
+        // CNG key names become file names on disk, so the identity must
+        // stay free of path separators and the standard-alphabet symbols.
+        let identity_b = portable_vault_identity(&salt_b);
+        assert!(!identity_b.contains('+'));
+        assert!(!identity_b.contains('/'));
     }
 
     #[test]

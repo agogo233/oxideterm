@@ -242,7 +242,7 @@
       "portable_instance_lock_path": "实例锁路径",
       "portable_instance_lock_unavailable": "当前没有活动的便携实例锁",
       "portable_auto_unlock": "在此设备上记住解锁状态",
-      "portable_auto_unlock_hint": "将此便携密钥库的派生解锁密钥保存在本设备上。移动文件夹或换用其他设备后仍需输入便携模式密码。",
+      "portable_auto_unlock_hint": "将此便携密钥库的派生解锁密钥保存在本设备上。换用其他设备后仍需输入便携模式密码。",
       "portable_auto_unlock_action_failed": "无法在本设备上更新自动解锁设置。",
       "portable_biometric": "生物识别解锁",
       "portable_biometric_bound": "此便携文件夹已在此设备上绑定系统生物识别。",

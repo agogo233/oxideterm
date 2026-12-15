@@ -242,7 +242,7 @@
       "portable_instance_lock_path": "인스턴스 잠금 경로",
       "portable_instance_lock_unavailable": "활성화된 포터블 인스턴스 잠금이 없습니다",
       "portable_auto_unlock": "이 장치에서 잠금 해제 기억",
-      "portable_auto_unlock_hint": "이 포터블 키 저장소의 파생 잠금 해제 키를 이 장치에 저장합니다. 폴더를 이동하거나 다른 장치를 사용하면 포터블 비밀번호가 다시 필요합니다.",
+      "portable_auto_unlock_hint": "이 포터블 키 저장소의 파생 잠금 해제 키를 이 장치에 저장합니다. 다른 장치를 사용하면 포터블 비밀번호가 다시 필요합니다.",
       "portable_auto_unlock_action_failed": "이 장치에서 자동 잠금 해제 설정을 업데이트할 수 없습니다.",
       "portable_biometric": "생체 인증 잠금 해제",
       "portable_biometric_bound": "이 포터블 폴더는 이 장치에서 OS 생체 인증에 연결되어 있습니다.",

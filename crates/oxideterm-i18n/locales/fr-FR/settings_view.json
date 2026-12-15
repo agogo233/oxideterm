@@ -242,7 +242,7 @@
       "portable_instance_lock_path": "Chemin du verrou d'instance",
       "portable_instance_lock_unavailable": "Aucun verrou d'instance portable n'est actif",
       "portable_auto_unlock": "Mémoriser le déverrouillage sur cet appareil",
-      "portable_auto_unlock_hint": "Enregistre la clé de déverrouillage dérivée de ce coffre portable sur cet appareil. Le mot de passe portable reste requis après le déplacement du dossier ou sur un autre appareil.",
+      "portable_auto_unlock_hint": "Enregistre la clé de déverrouillage dérivée de ce coffre portable sur cet appareil. Le mot de passe portable reste requis sur un autre appareil.",
       "portable_auto_unlock_action_failed": "Impossible de mettre à jour le déverrouillage automatique sur cet appareil.",
       "portable_biometric": "Déverrouillage biométrique",
       "portable_biometric_bound": "Ce dossier portable est lié à la biométrie du système sur cet appareil.",

@@ -242,7 +242,7 @@
       "portable_instance_lock_path": "Instance Lock Path",
       "portable_instance_lock_unavailable": "No portable instance lock is active",
       "portable_auto_unlock": "Remember Unlock on This Device",
-      "portable_auto_unlock_hint": "Store this portable vault's derived unlock key protected on this device. Your portable password is still required after moving the folder or using another device.",
+      "portable_auto_unlock_hint": "Store this portable vault's derived unlock key protected on this device. Your portable password is still required when using another device.",
       "portable_auto_unlock_action_failed": "Unable to update automatic unlock on this device.",
       "portable_biometric": "Biometric Unlock",
       "portable_biometric_bound": "This portable folder is bound to OS biometrics on this device.",

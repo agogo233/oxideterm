@@ -242,7 +242,7 @@
       "portable_instance_lock_path": "Percorso del lock di istanza",
       "portable_instance_lock_unavailable": "Nessun lock di istanza portatile attivo",
       "portable_auto_unlock": "Ricorda lo sblocco su questo dispositivo",
-      "portable_auto_unlock_hint": "Salva la chiave di sblocco derivata di questo keystore portatile su questo dispositivo. La password portatile resta necessaria dopo lo spostamento della cartella o su un altro dispositivo.",
+      "portable_auto_unlock_hint": "Salva la chiave di sblocco derivata di questo keystore portatile su questo dispositivo. La password portatile resta necessaria su un altro dispositivo.",
       "portable_auto_unlock_action_failed": "Impossibile aggiornare lo sblocco automatico su questo dispositivo.",
       "portable_biometric": "Sblocco biometrico",
       "portable_biometric_bound": "Questa cartella portatile è associata alla biometria del sistema operativo su questo dispositivo.",

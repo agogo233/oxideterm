@@ -91,9 +91,10 @@ jobs:
         if: steps.scope.outputs.rust == 'true'
         run: cargo test -p zed-xim --features x11rb-client --lib --locked
 
-  # Windows-only code (the DPAPI auto-unlock store and the self-spawned restart
-  # waiter) is not compiled by the Linux job, so a Windows target check is the
-  # gate that proves those code paths build. No full platform matrix is added.
+  # Windows-only code (the CNG auto-unlock store and the self-spawned restart
+  # waiter) is not compiled by the Linux job, so the Windows check and test
+  # steps are the gate that prove those code paths build and behave. No full
+  # platform matrix is added.
   windows:
     name: Windows build (compile Windows-only code)
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -124,6 +125,12 @@ jobs:
       - name: Compile Windows-only crates
         if: steps.scope.outputs.rust == 'true'
         run: cargo check -p gpui-pre-windows -p oxideterm-portable-runtime -p oxideterm-gpui-app
+
+      # The portable auto-unlock store is Windows-gated, so its tests only
+      # exercise real behavior on a Windows host.
+      - name: Test Windows-gated portable runtime
+        if: steps.scope.outputs.rust == 'true'
+        run: cargo test -p oxideterm-portable-runtime
 
   i18n:
     name: i18n and crate versioning

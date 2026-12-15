@@ -242,7 +242,7 @@
       "portable_instance_lock_path": "Pfad der Instanzsperre",
       "portable_instance_lock_unavailable": "Keine portable Instanzsperre aktiv",
       "portable_auto_unlock": "Entsperrung auf diesem Gerät merken",
-      "portable_auto_unlock_hint": "Speichert den abgeleiteten Entsperrschlüssel dieses portablen Keystores auf diesem Gerät. Nach dem Verschieben des Ordners oder auf einem anderen Gerät ist das portable Passwort weiterhin erforderlich.",
+      "portable_auto_unlock_hint": "Speichert den abgeleiteten Entsperrschlüssel dieses portablen Keystores auf diesem Gerät. Auf einem anderen Gerät ist das portable Passwort weiterhin erforderlich.",
       "portable_auto_unlock_action_failed": "Die automatische Entsperrung konnte auf diesem Gerät nicht aktualisiert werden.",
       "portable_biometric": "Biometrisches Entsperren",
       "portable_biometric_bound": "Dieser portable Ordner ist auf diesem Gerät an die OS-Biometrie gebunden.",
