@@ -29,6 +29,7 @@ pub struct CliCompanionStatus {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum SettingsTab {
     General,
+    Portable,
     Terminal,
     Appearance,
     Connections,
@@ -506,6 +507,7 @@ impl SettingsTab {
         &[
             Self::General,
             Self::Appearance,
+            Self::Portable,
             Self::Terminal,
             Self::Ide,
             Self::Keybindings,
@@ -523,6 +525,7 @@ impl SettingsTab {
     pub fn id(self) -> &'static str {
         match self {
             Self::General => "general",
+            Self::Portable => "portable",
             Self::Terminal => "terminal",
             Self::Appearance => "appearance",
             Self::Connections => "connections",
@@ -539,19 +542,14 @@ impl SettingsTab {
     }
 
     pub fn from_id(id: &str) -> Option<Self> {
-        match id {
-            // Preserve persisted custom sidebar layouts saved before Portable
-            // was merged into General.
-            "portable" => Some(Self::General),
-            _ => Self::all().iter().copied().find(|tab| tab.id() == id),
-        }
+        Self::all().iter().copied().find(|tab| tab.id() == id)
     }
 
     pub fn groups() -> &'static [&'static [Self]] {
         // Group settings by domain and task frequency: application basics,
         // workspace & terminal, remote access & network, AI & knowledge, support.
         &[
-            &[Self::General, Self::Appearance],
+            &[Self::General, Self::Appearance, Self::Portable],
             &[Self::Terminal, Self::Ide, Self::Keybindings],
             &[
                 Self::Connections,
@@ -568,6 +566,7 @@ impl SettingsTab {
     pub fn label_key(self) -> &'static str {
         match self {
             Self::General => "settings.general.title",
+            Self::Portable => "settings_view.general.portable_runtime",
             Self::Terminal => "settings.terminal.title",
             Self::Appearance => "settings_view.tabs.appearance",
             Self::Connections => "settings_view.connections.keys_and_connections_title",
@@ -586,6 +585,7 @@ impl SettingsTab {
     pub fn title_key(self) -> &'static str {
         match self {
             Self::General => "settings_view.general.title",
+            Self::Portable => "settings_view.general.portable_runtime",
             Self::Terminal => "settings_view.terminal.title",
             Self::Appearance => "settings_view.appearance.title",
             Self::Connections => "settings_view.connections.keys_and_connections_title",
@@ -604,6 +604,7 @@ impl SettingsTab {
     pub fn description_key(self) -> &'static str {
         match self {
             Self::General => "settings_view.general.description",
+            Self::Portable => "settings_view.general.portable_runtime_disabled_hint",
             Self::Terminal => "settings_view.terminal.description",
             Self::Appearance => "settings_view.appearance.description",
             Self::Connections => "settings_view.connections.keys_and_connections_description",
@@ -622,7 +623,7 @@ impl SettingsTab {
     pub fn icon(self) -> SettingsTabIcon {
         match self {
             Self::General | Self::Appearance => SettingsTabIcon::Monitor,
-            Self::Sftp => SettingsTabIcon::HardDrive,
+            Self::Portable | Self::Sftp => SettingsTabIcon::HardDrive,
             Self::Terminal => SettingsTabIcon::Terminal,
             Self::Connections => SettingsTabIcon::Shield,
             Self::Privilege => SettingsTabIcon::Key,
