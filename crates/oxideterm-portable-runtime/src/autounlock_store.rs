@@ -73,6 +73,7 @@ fn legacy_store() -> NativeSecretStore {
 }
 
 #[cfg(any(target_os = "windows", test))]
+#[derive(Debug, PartialEq, Eq)]
 enum AutoUnlockBlobKind {
     LegacyDpapi,
     Ksp,
@@ -545,7 +546,8 @@ mod tests {
 
     fn temp_vault() -> (tempfile::TempDir, std::path::PathBuf) {
         let temp = tempfile::tempdir().unwrap();
-        (temp, temp.path().join(PORTABLE_KEYSTORE_FILENAME))
+        let vault = temp.path().join(PORTABLE_KEYSTORE_FILENAME);
+        (temp, vault)
     }
 
     #[test]
@@ -678,7 +680,7 @@ mod tests {
 // not only where the CNG store exists.
 #[cfg(test)]
 mod blob_tests {
-    use super::{AutoUnlockBlobKind, classify_auto_unlock_blob};
+    use super::{AutoUnlockBlobKind, DPAPI_BLOB_MAGIC, classify_auto_unlock_blob};
 
     #[test]
     fn blob_classifier_dispatches_on_magic_and_length() {
