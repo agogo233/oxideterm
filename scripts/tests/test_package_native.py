@@ -318,7 +318,7 @@ class MacosConnectionUriTests(unittest.TestCase):
 
         self.assertEqual(
             plist["CFBundleURLTypes"][0]["CFBundleURLSchemes"],
-            list(package_native.CONNECTION_URI_SCHEMES),
+            ["ssh", "telnet", "mosh", "et", "rdp", "vnc", "spice", "jms"],
         )
         self.assertEqual(
             plist["CFBundleLocalizations"],

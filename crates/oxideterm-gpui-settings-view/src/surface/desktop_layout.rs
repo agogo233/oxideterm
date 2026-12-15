@@ -77,6 +77,8 @@ impl SettingsSectionLayout<'_> {
                     .hash(hasher);
                 settings.network.application_proxy_mode.hash(hasher);
                 state.network_proxy_layout_flags().hash(hasher);
+            }
+            SettingsTab::Ai if section == Some(SettingsSectionId::NetworkPublicMcp) => {
                 for client in self.mcp_clients.iter() {
                     client.client_ref.as_str().hash(hasher);
                     client.label.hash(hasher);
@@ -104,6 +106,7 @@ impl SettingsSectionLayout<'_> {
                 state.discovery.hash_controls(hasher);
             }
             SettingsTab::Connections => {
+                format!("{:?}", state.route_snapshot().connections_page).hash(hasher);
                 if section == Some(SettingsSectionId::ConnectionsKnownHosts) {
                     let state = &state.known_hosts;
                     state.query.hash(hasher);
@@ -209,6 +212,18 @@ fn hash_settings_section_layout(
                 app_lock_configured.hash(hasher);
                 settings.sidebar_ui.show_app_lock_icon.hash(hasher);
             }
+            if section == Some(SettingsSectionId::PortableRuntime) {
+                let portable = state.portable_status_snapshot();
+                portable.refresh_pending.hash(hasher);
+                portable.error.is_some().hash(hasher);
+                portable.exportable_secret_count.hash(hasher);
+                if let Some(status) = portable.status.as_ref() {
+                    status.is_portable.hash(hasher);
+                    format!("{:?}", status.status).hash(hasher);
+                    status.is_unlocked.hash(hasher);
+                    status.auto_unlock_enabled.hash(hasher);
+                }
+            }
         }
         SettingsTab::Terminal => {
             format!("{:?}", route.terminal_page).hash(hasher);
@@ -287,6 +302,11 @@ fn hash_settings_section_layout(
         }
         SettingsTab::Help => {
             settings.general.effective_offline_mode().hash(hasher);
+            // The community toggle expands extra Help rows, so its state is part
+            // of the section layout signature.
+            if section == Some(SettingsSectionId::HelpResources) {
+                state.help_community_expanded.hash(hasher);
+            }
         }
         SettingsTab::Portable => {
             let portable = state.portable_status_snapshot();

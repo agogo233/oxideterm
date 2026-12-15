@@ -603,6 +603,8 @@ impl ConnectionOptions {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SavedProxyHop {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_connection_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub totp_credential_id: Option<String>,
     pub host: String,
     #[serde(default = "default_port")]
@@ -893,6 +895,8 @@ impl<'de> Deserialize<'de> for SavedPrivilegeCredential {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ProxyHopInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_connection_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared_credential_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub totp_credential_id: Option<String>,
@@ -925,6 +929,7 @@ pub struct ProxyHopInfo {
 impl From<&SavedProxyHop> for ProxyHopInfo {
     fn from(hop: &SavedProxyHop) -> Self {
         Self {
+            saved_connection_id: hop.saved_connection_id.clone(),
             totp_credential_id: hop.totp_credential_id.clone(),
             host: hop.host.clone(),
             port: hop.port,
@@ -3268,6 +3273,31 @@ pub enum ManagedSshKeyOrigin {
     ImportedFile,
     PastedText,
     OxideImport,
+    Generated,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SshKeyGenerationAlgorithm {
+    #[default]
+    Ed25519,
+    EcdsaP256,
+    Rsa4096,
+}
+
+pub struct GenerateManagedSshKeyRequest {
+    pub name: Option<String>,
+    pub algorithm: SshKeyGenerationAlgorithm,
+    pub comment: Option<String>,
+    pub passphrase: Option<SecretString>,
+}
+
+pub struct GeneratedSshKeyMaterial {
+    pub private_key: SecretString,
+    pub public_key: String,
+    pub fingerprint: String,
+    pub algorithm: SshKeyGenerationAlgorithm,
+    pub requires_passphrase: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

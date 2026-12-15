@@ -523,37 +523,33 @@ impl ProxyPresentation<'_> {
         // SSH remains connection-owned while the app route is global.
         let settings = self.settings;
         let application_mode = settings.network.application_proxy_mode;
-        let mut content = div()
-            .w_full()
-            .min_w(px(0.0))
-            .flex()
-            .flex_col()
-            .gap(px(self.tokens.metrics.settings_card_gap))
-            .child(self.network_static_route_row(
+        let mut rows = self.separated_settings_rows(vec![
+            self.network_static_route_row(
                 "settings_view.network.ssh_route",
                 "settings_view.network.ssh_route_hint",
                 "settings_view.network.per_connection",
-            ))
-            .child(self.card_separator())
-            .child(self.network_route_select_row(
+            ),
+            self.network_route_select_row(
                 "settings_view.network.application_route",
                 "settings_view.network.application_route_hint",
                 SettingsSelect::NetworkApplicationProxyMode,
                 network_application_proxy_mode_label(application_mode, &self.i18n),
                 cx,
-            ));
+            ),
+        ]);
 
-        content = content.child(
+        rows.push(
             div()
                 .text_size(px(self.tokens.metrics.ui_text_xs))
                 .text_color(rgb(self.tokens.ui.text_muted))
-                .child(self.i18n.t("settings_view.network.legal_hint")),
+                .child(self.i18n.t("settings_view.network.legal_hint"))
+                .into_any_element(),
         );
 
         self.settings_card(
             "settings_view.network.routing",
             "settings_view.network.routing_hint",
-            vec![content.into_any_element()],
+            rows,
         )
     }
 
