@@ -682,20 +682,20 @@ mod tests {
     fn diagnose_ksp_creation_reports_hresult() {
         use windows::core::Free;
 
-        fn describe(error: windows::core::Error) -> String {
+        fn describe(error: &windows::core::Error) -> String {
             format!("0x{:08X}", error.code().0 as u32)
         }
 
         let mut provider = NCRYPT_PROV_HANDLE::default();
         let opened =
             unsafe { NCryptOpenStorageProvider(&mut provider, MS_KEY_STORAGE_PROVIDER, 0) };
-        let Some(()) = opened.ok() else {
+        if let Err(error) = &opened {
             eprintln!(
                 "diagnose: open storage provider failed -> {}",
-                describe(opened.unwrap_err())
+                describe(error)
             );
             return;
-        };
+        }
         eprintln!("diagnose: open storage provider ok");
 
         // Probe the production combination, then a minimal one, so the log
@@ -715,7 +715,7 @@ mod tests {
                     NCRYPT_FLAGS(*flags),
                 )
             };
-            let created_msg = match created {
+            let created_msg = match &created {
                 Err(error) => describe(error),
                 Ok(()) => "ok".to_string(),
             };
@@ -742,23 +742,23 @@ mod tests {
             let finalized = unsafe { NCryptFinalizeKey(key, NCRYPT_FLAGS(0)) };
             eprintln!(
                 "diagnose: {label} length -> {}",
-                match length {
-                    Ok(()) => "ok",
-                    Err(error) => describe(error).as_str(),
+                match &length {
+                    Ok(()) => "ok".to_string(),
+                    Err(error) => describe(error),
                 }
             );
             eprintln!(
                 "diagnose: {label} export-policy -> {}",
-                match export {
-                    Ok(()) => "ok",
-                    Err(error) => describe(error).as_str(),
+                match &export {
+                    Ok(()) => "ok".to_string(),
+                    Err(error) => describe(error),
                 }
             );
             eprintln!(
                 "diagnose: {label} finalize -> {}",
-                match finalized {
-                    Ok(()) => "ok",
-                    Err(error) => describe(error).as_str(),
+                match &finalized {
+                    Ok(()) => "ok".to_string(),
+                    Err(error) => describe(error),
                 }
             );
             if length.is_ok() && export.is_ok() && finalized.is_ok() {
@@ -783,9 +783,9 @@ mod tests {
                 };
                 eprintln!(
                     "diagnose: {label} encrypt -> {}",
-                    match encrypted {
-                        Ok(()) => "ok",
-                        Err(error) => describe(error).as_str(),
+                    match &encrypted {
+                        Ok(()) => "ok".to_string(),
+                        Err(error) => describe(error),
                     }
                 );
                 let _ = unsafe { NCryptDeleteKey(key, 0) };
