@@ -119,8 +119,8 @@ fn supported(tab: SettingsTab, section: SettingsSectionId) -> bool {
                 | GeneralOfflineMode
                 | GeneralExternalConnectionUris
                 | GeneralWindowBehavior
-                | PortableRuntime
         ),
+        SettingsTab::Portable => section == PortableRuntime,
         SettingsTab::Connections => {
             matches!(section, ConnectionsPageSwitcher | ConnectionsKnownHosts)
         }

@@ -136,8 +136,8 @@ impl WorkspaceApp {
                 self.refresh_cli_companion_status(cx);
                 #[cfg(not(target_os = "macos"))]
                 self.refresh_launch_at_login_status(cx);
-                self.refresh_portable_settings_snapshot(true, cx);
             }
+            SettingsTab::Portable => self.refresh_portable_settings_snapshot(true, cx),
             _ => {}
         }
     }

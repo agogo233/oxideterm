@@ -21,7 +21,8 @@ pub enum ActiveSurface {
 
 pub fn settings_tab_from_ai_section(section: &str) -> Option<SettingsTab> {
     match section {
-        "general" | "portable" => Some(SettingsTab::General),
+        "general" => Some(SettingsTab::General),
+        "portable" => Some(SettingsTab::Portable),
         "terminal" => Some(SettingsTab::Terminal),
         "appearance" => Some(SettingsTab::Appearance),
         "local" | "local_terminal" => Some(SettingsTab::Terminal),

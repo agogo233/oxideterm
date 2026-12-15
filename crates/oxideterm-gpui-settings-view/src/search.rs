@@ -174,7 +174,7 @@ fn settings_search_specs(host: SettingsHost) -> Vec<SettingsSearchEntrySpec> {
             ],
         ),
         settings_search_entry(
-            SettingsTab::General,
+            SettingsTab::Portable,
             SettingsSectionId::PortableRuntime,
             "settings_view.general.portable_runtime",
             &[
@@ -183,7 +183,7 @@ fn settings_search_specs(host: SettingsHost) -> Vec<SettingsSearchEntrySpec> {
             ],
         ),
         settings_search_entry(
-            SettingsTab::General,
+            SettingsTab::Portable,
             SettingsSectionId::PortableRuntime,
             "settings_view.general.portable_migration",
             &[
@@ -1277,7 +1277,7 @@ mod settings_search_tests {
             ),
             (
                 "Portable Runtime",
-                SettingsTab::General,
+                SettingsTab::Portable,
                 None,
                 None,
                 None,

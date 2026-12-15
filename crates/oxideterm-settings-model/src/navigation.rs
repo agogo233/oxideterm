@@ -400,8 +400,8 @@ pub fn settings_tab_sections(
             SettingsSectionId::GeneralCliCompanion,
             SettingsSectionId::GeneralOfflineMode,
             SettingsSectionId::GeneralDataDirectory,
-            SettingsSectionId::PortableRuntime,
         ],
+        SettingsTab::Portable => vec![SettingsSectionId::PortableRuntime],
         SettingsTab::Terminal => terminal_settings_sections(dynamic.terminal_page).to_vec(),
         SettingsTab::Appearance => vec![
             SettingsSectionId::AppearanceTheme,
