@@ -682,7 +682,7 @@ mod tests {
     fn diagnose_ksp_creation_reports_hresult() {
         use windows::core::Free;
 
-        fn describe(error: &windows::core::Error) -> String {
+        fn describe(error: windows::core::Error) -> String {
             format!("0x{:08X}", error.code().0 as u32)
         }
 
@@ -692,7 +692,7 @@ mod tests {
         let Some(()) = opened.ok() else {
             eprintln!(
                 "diagnose: open storage provider failed -> {}",
-                describe(&opened.unwrap_err())
+                describe(opened.unwrap_err())
             );
             return;
         };
@@ -716,7 +716,7 @@ mod tests {
                 )
             };
             let created_msg = match created {
-                Err(error) => describe(&error),
+                Err(error) => describe(error),
                 Ok(()) => "ok".to_string(),
             };
             eprintln!("diagnose: {label} create -> {created_msg}");
@@ -742,21 +742,24 @@ mod tests {
             let finalized = unsafe { NCryptFinalizeKey(key, NCRYPT_FLAGS(0)) };
             eprintln!(
                 "diagnose: {label} length -> {}",
-                length
-                    .map_err(describe)
-                    .unwrap_or_else(|_| "ok".to_string())
+                match length {
+                    Ok(()) => "ok",
+                    Err(error) => describe(error).as_str(),
+                }
             );
             eprintln!(
                 "diagnose: {label} export-policy -> {}",
-                export
-                    .map_err(describe)
-                    .unwrap_or_else(|_| "ok".to_string())
+                match export {
+                    Ok(()) => "ok",
+                    Err(error) => describe(error).as_str(),
+                }
             );
             eprintln!(
                 "diagnose: {label} finalize -> {}",
-                finalized
-                    .map_err(describe)
-                    .unwrap_or_else(|_| "ok".to_string())
+                match finalized {
+                    Ok(()) => "ok",
+                    Err(error) => describe(error).as_str(),
+                }
             );
             if length.is_ok() && export.is_ok() && finalized.is_ok() {
                 let padding = BCRYPT_OAEP_PADDING_INFO {
@@ -780,9 +783,10 @@ mod tests {
                 };
                 eprintln!(
                     "diagnose: {label} encrypt -> {}",
-                    encrypted
-                        .map_err(describe)
-                        .unwrap_or_else(|_| "ok".to_string())
+                    match encrypted {
+                        Ok(()) => "ok",
+                        Err(error) => describe(error).as_str(),
+                    }
                 );
                 let _ = unsafe { NCryptDeleteKey(key, 0) };
             }
