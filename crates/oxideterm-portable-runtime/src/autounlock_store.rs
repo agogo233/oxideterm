@@ -674,6 +674,126 @@ mod tests {
             blob
         }
     }
+
+    // TEMPORARY DIAGNOSTIC (remove once the CNG creation failure is
+    // identified): prints the HRESULT of every step of the key-creation
+    // path so the CI log names the failing call.
+    #[test]
+    fn diagnose_ksp_creation_reports_hresult() {
+        use windows::core::Free;
+
+        fn describe(error: &windows::core::Error) -> String {
+            format!("0x{:08X}", error.code().0 as u32)
+        }
+
+        let mut provider = NCRYPT_PROV_HANDLE::default();
+        let opened =
+            unsafe { NCryptOpenStorageProvider(&mut provider, MS_KEY_STORAGE_PROVIDER, 0) };
+        let Some(()) = opened.ok() else {
+            eprintln!(
+                "diagnose: open storage provider failed -> {}",
+                describe(&opened.unwrap_err())
+            );
+            return;
+        };
+        eprintln!("diagnose: open storage provider ok");
+
+        // Probe the production combination, then a minimal one, so the log
+        // shows which parameter (usage flags vs export policy vs none) the
+        // KSP rejects.
+        let probes: &[(&str, u32, u32)] = &[("production", 3, 2), ("minimal", 0, 0)];
+        for (label, flags, export_policy) in probes {
+            let name = HSTRING::from(format!("OxideTerm.AutoUnlock.v2-diag-{label}"));
+            let mut key = NCRYPT_KEY_HANDLE::default();
+            let created = unsafe {
+                NCryptCreatePersistedKey(
+                    provider,
+                    &mut key,
+                    NCRYPT_RSA_ALGORITHM,
+                    &name,
+                    CERT_KEY_SPEC(0),
+                    NCRYPT_FLAGS(*flags),
+                )
+            };
+            let created_msg = match created {
+                Err(error) => describe(&error),
+                Ok(()) => "ok".to_string(),
+            };
+            eprintln!("diagnose: {label} create -> {created_msg}");
+            if created.is_err() {
+                continue;
+            }
+            let length = unsafe {
+                NCryptSetProperty(
+                    key.into(),
+                    NCRYPT_LENGTH_PROPERTY,
+                    &NCRYPT_RSA_KEY_LENGTH.to_le_bytes(),
+                    NCRYPT_FLAGS(0),
+                )
+            };
+            let export = unsafe {
+                NCryptSetProperty(
+                    key.into(),
+                    NCRYPT_EXPORT_POLICY_PROPERTY,
+                    &export_policy.to_le_bytes(),
+                    NCRYPT_FLAGS(0),
+                )
+            };
+            let finalized = unsafe { NCryptFinalizeKey(key, NCRYPT_FLAGS(0)) };
+            eprintln!(
+                "diagnose: {label} length -> {}",
+                length
+                    .map_err(describe)
+                    .unwrap_or_else(|_| "ok".to_string())
+            );
+            eprintln!(
+                "diagnose: {label} export-policy -> {}",
+                export
+                    .map_err(describe)
+                    .unwrap_or_else(|_| "ok".to_string())
+            );
+            eprintln!(
+                "diagnose: {label} finalize -> {}",
+                finalized
+                    .map_err(describe)
+                    .unwrap_or_else(|_| "ok".to_string())
+            );
+            if length.is_ok() && export.is_ok() && finalized.is_ok() {
+                let padding = BCRYPT_OAEP_PADDING_INFO {
+                    pszAlgId: BCRYPT_SHA256_ALGORITHM,
+                    pbLabel: core::ptr::null_mut(),
+                    cbLabel: 0,
+                };
+                let mut out = [0u8; NCRYPT_RSA_CIPHERTEXT_LEN];
+                let mut written = 0u32;
+                let encrypted = unsafe {
+                    NCryptEncrypt(
+                        key,
+                        Some(b"diagnostic-token"),
+                        Some(
+                            &padding as *const BCRYPT_OAEP_PADDING_INFO as *const core::ffi::c_void,
+                        ),
+                        Some(&mut out),
+                        &mut written,
+                        NCRYPT_FLAGS(0),
+                    )
+                };
+                eprintln!(
+                    "diagnose: {label} encrypt -> {}",
+                    encrypted
+                        .map_err(describe)
+                        .unwrap_or_else(|_| "ok".to_string())
+                );
+                let _ = unsafe { NCryptDeleteKey(key, 0) };
+            }
+            unsafe {
+                key.free();
+            }
+        }
+        unsafe {
+            provider.free();
+        }
+    }
 }
 
 // The classifier is platform-independent, so it runs on every CI host,
