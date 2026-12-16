@@ -484,9 +484,15 @@ impl BootstrapWindow {
                 // Passwords must never leave the bootstrap owner via
                 // an ordinary copy or cut action.
                 "c" | "x" => cx.stop_propagation(),
-                // The bound Paste action owns clipboard insertion. Stop the
-                // following raw key event so the same text cannot be inserted twice.
-                "v" => cx.stop_propagation(),
+                // The raw key owns insertion when no Paste binding matches this
+                // chord (Windows defaults bind terminal.paste to Ctrl+Shift+V,
+                // so plain Ctrl+V reaches only this handler). A bound Paste
+                // action stops the event before it gets here, so each chord
+                // inserts the clipboard exactly once.
+                "v" => {
+                    self.paste_from_clipboard(cx);
+                    cx.stop_propagation();
+                }
                 _ => {}
             }
             return;
@@ -1219,5 +1225,75 @@ mod tests {
 
         assert_eq!(value, "a密b");
         assert_eq!(previous_utf16_boundary(&value, 2), 1);
+    }
+
+    #[gpui::test]
+    fn paste_keys_insert_bootstrap_clipboard_exactly_once(cx: &mut gpui::TestAppContext) {
+        use gpui::{ClipboardItem, KeyBinding};
+
+        let open_unlock_window = |cx: &mut gpui::TestAppContext| {
+            let settings = PersistedSettings::default();
+            cx.add_window(|window, cx| {
+                BootstrapWindow::new(
+                    BootstrapAction::UnlockVault,
+                    None,
+                    settings.clone(),
+                    BootstrapLaunch {
+                        native_connection_launch: None,
+                        desktop_presence_menu:
+                            oxideterm_desktop_presence::DesktopPresenceMenu::fallback(),
+                        single_instance_rx: None,
+                        window_ui: settings.window_ui.clone(),
+                    },
+                    window,
+                    cx,
+                )
+            })
+        };
+        let draft = |window: &gpui::WindowHandle<BootstrapWindow>, cx: &mut gpui::TestAppContext| {
+            window
+                .root(cx)
+                .unwrap()
+                .read_with(cx, |view, _| view.password.as_str().to_owned())
+        };
+
+        // The natural paste chord (Ctrl+V on Windows/Linux, Cmd+V on macOS) has
+        // no Paste keybinding in this bare test app, so it reaches the raw key
+        // handler; before the fix it was swallowed and nothing was inserted.
+        let natural_paste = if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" };
+        let window = open_unlock_window(cx);
+        cx.write_to_clipboard(ClipboardItem::new_string("s3cret-token".into()));
+        cx.simulate_keystrokes(*window, natural_paste);
+        assert_eq!(
+            draft(&window, cx),
+            "s3cret-token",
+            "the natural paste chord must insert the clipboard into the active input"
+        );
+
+        // Paste normalizes multi-line clipboard contents into the single-line
+        // bootstrap input instead of dropping the insertion.
+        let window = open_unlock_window(cx);
+        cx.write_to_clipboard(ClipboardItem::new_string("a\r\nb\nc".into()));
+        cx.simulate_keystrokes(*window, natural_paste);
+        assert_eq!(draft(&window, cx), "abc");
+
+        // With a Paste binding installed (the app's default terminal.paste
+        // chord), the action owns the insertion and must not be repeated by
+        // the raw key handler.
+        let window = open_unlock_window(cx);
+        cx.update(|app| {
+            app.bind_keys([KeyBinding::new(
+                "ctrl-shift-v",
+                crate::Paste,
+                Some("Workspace"),
+            )]);
+        });
+        cx.write_to_clipboard(ClipboardItem::new_string("bound-token".into()));
+        cx.simulate_keystrokes(*window, "ctrl-shift-v");
+        assert_eq!(
+            draft(&window, cx),
+            "bound-token",
+            "a bound Paste action must insert the clipboard exactly once"
+        );
     }
 }
