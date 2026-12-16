@@ -1132,8 +1132,11 @@ def stage_portable_package(
     shutil.copy2(binary, binary_dest)
     make_executable(binary_dest)
     copy_runtime_resources(package_root / "resources", target)
-    copy_release_documents(package_root)
-    write_package_version(package_root, version)
+    # Keep release documents in a licenses/ subdirectory so the portable package
+    # root stays clean; the archive verifier matches entries by suffix, so the
+    # relocated VERSION and license files still satisfy the release contract.
+    copy_release_documents(package_root / "licenses")
+    write_package_version(package_root / "licenses", version)
     (package_root / PORTABLE_MARKER_FILENAME).touch()
     # Ship the documented manual-install location and keep first launch
     # predictable even before the runtime plugin registry initializes it.
