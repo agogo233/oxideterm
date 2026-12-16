@@ -651,8 +651,8 @@ mod tests {
     // would otherwise be swallowed.
     #[test]
     fn diagnose_ksp_property_chain_reports_hresults() {
-        use windows::core::Free;
         use windows::Win32::Foundation::NTE_EXISTS;
+        use windows::core::Free;
 
         fn describe(error: &windows::core::Error) -> String {
             format!("0x{:08X}", error.code().0 as u32)
@@ -691,13 +691,7 @@ mod tests {
                 Ok(()) => report.push_str(&format!("probe {label}: create ok\n")),
                 Err(error) if error.code() == NTE_EXISTS => {
                     let opened = unsafe {
-                        NCryptOpenKey(
-                            provider,
-                            &mut key,
-                            &name,
-                            CERT_KEY_SPEC(0),
-                            NCRYPT_FLAGS(0),
-                        )
+                        NCryptOpenKey(provider, &mut key, &name, CERT_KEY_SPEC(0), NCRYPT_FLAGS(0))
                     };
                     if let Err(error) = opened {
                         report.push_str(&format!(
