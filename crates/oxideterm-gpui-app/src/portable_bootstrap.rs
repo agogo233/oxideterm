@@ -1251,7 +1251,8 @@ mod tests {
                 )
             })
         };
-        let draft = |window: &gpui::WindowHandle<BootstrapWindow>, cx: &mut gpui::TestAppContext| {
+        let draft = |window: &gpui::WindowHandle<BootstrapWindow>,
+                     cx: &mut gpui::TestAppContext| {
             window
                 .root(cx)
                 .unwrap()
@@ -1261,7 +1262,11 @@ mod tests {
         // The natural paste chord (Ctrl+V on Windows/Linux, Cmd+V on macOS) has
         // no Paste keybinding in this bare test app, so it reaches the raw key
         // handler; before the fix it was swallowed and nothing was inserted.
-        let natural_paste = if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" };
+        let natural_paste = if cfg!(target_os = "macos") {
+            "cmd-v"
+        } else {
+            "ctrl-v"
+        };
         let window = open_unlock_window(cx);
         cx.write_to_clipboard(ClipboardItem::new_string("s3cret-token".into()));
         cx.simulate_keystrokes(*window, natural_paste);
