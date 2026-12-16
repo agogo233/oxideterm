@@ -644,6 +644,174 @@ mod tests {
         );
     }
 
+    // TEMPORARY DIAGNOSTIC (remove once the failing CNG call is
+    // identified): probes the property chain step by step so the CI log
+    // names the failing call and its HRESULT. The final panic makes the
+    // captured report visible in the log, because passing-test output
+    // would otherwise be swallowed.
+    #[test]
+    fn diagnose_ksp_property_chain_reports_hresults() {
+        use windows::core::Free;
+        use windows::Win32::Foundation::NTE_EXISTS;
+
+        fn describe(error: &windows::core::Error) -> String {
+            format!("0x{:08X}", error.code().0 as u32)
+        }
+
+        let mut provider = NCRYPT_PROV_HANDLE::default();
+        let opened =
+            unsafe { NCryptOpenStorageProvider(&mut provider, MS_KEY_STORAGE_PROVIDER, 0) };
+        if let Err(error) = opened {
+            panic!("probe: open storage provider failed -> {}", describe(error));
+        }
+
+        // Production is the exact current property chain; minimal omits
+        // usage and export policy to isolate which one the KSP rejects.
+        // Fresh names make a leftover key from an earlier run surface as
+        // NTE_EXISTS instead of being silently reused.
+        let probes: &[(&str, Option<u32>, Option<u32>)] = &[
+            ("production", Some(NCRYPT_ALLOW_DECRYPT_FLAG), Some(0)),
+            ("minimal", None, None),
+        ];
+        let mut report = String::new();
+        for (label, usage, export) in probes {
+            let name = HSTRING::from(format!("OxideTerm.AutoUnlock.v2-diag2-{label}"));
+            let mut key = NCRYPT_KEY_HANDLE::default();
+            let created = unsafe {
+                NCryptCreatePersistedKey(
+                    provider,
+                    &mut key,
+                    NCRYPT_RSA_ALGORITHM,
+                    &name,
+                    CERT_KEY_SPEC(0),
+                    NCRYPT_FLAGS(0),
+                )
+            };
+            match &created {
+                Ok(()) => report.push_str(&format!("probe {label}: create ok\n")),
+                Err(error) if error.code() == NTE_EXISTS => {
+                    let opened = unsafe {
+                        NCryptOpenKey(
+                            provider,
+                            &mut key,
+                            &name,
+                            CERT_KEY_SPEC(0),
+                            NCRYPT_FLAGS(0),
+                        )
+                    };
+                    if let Err(error) = opened {
+                        report.push_str(&format!(
+                            "probe {label}: create NTE_EXISTS, open failed -> {}\n",
+                            describe(error)
+                        ));
+                        continue;
+                    }
+                    report.push_str(&format!(
+                        "probe {label}: create NTE_EXISTS (leftover key), open ok\n"
+                    ));
+                }
+                Err(error) => {
+                    report.push_str(&format!(
+                        "probe {label}: create failed -> {}\n",
+                        describe(error)
+                    ));
+                    continue;
+                }
+            }
+            let length = unsafe {
+                NCryptSetProperty(
+                    key.into(),
+                    NCRYPT_LENGTH_PROPERTY,
+                    &NCRYPT_RSA_KEY_LENGTH.to_le_bytes(),
+                    NCRYPT_FLAGS(0),
+                )
+            };
+            report.push_str(&format!(
+                "probe {label}: length -> {}\n",
+                length
+                    .as_ref()
+                    .map(|_| "ok".to_string())
+                    .unwrap_or_else(|error| describe(error))
+            ));
+            if let Some(usage) = usage {
+                let set = unsafe {
+                    NCryptSetProperty(
+                        key.into(),
+                        NCRYPT_KEY_USAGE_PROPERTY,
+                        &usage.to_le_bytes(),
+                        NCRYPT_FLAGS(0),
+                    )
+                };
+                report.push_str(&format!(
+                    "probe {label}: key-usage -> {}\n",
+                    set.as_ref()
+                        .map(|_| "ok".to_string())
+                        .unwrap_or_else(|error| describe(error))
+                ));
+            }
+            if let Some(export) = export {
+                let set = unsafe {
+                    NCryptSetProperty(
+                        key.into(),
+                        NCRYPT_EXPORT_POLICY_PROPERTY,
+                        &export.to_le_bytes(),
+                        NCRYPT_FLAGS(0),
+                    )
+                };
+                report.push_str(&format!(
+                    "probe {label}: export-policy -> {}\n",
+                    set.as_ref()
+                        .map(|_| "ok".to_string())
+                        .unwrap_or_else(|error| describe(error))
+                ));
+            }
+            let finalized = unsafe { NCryptFinalizeKey(key, NCRYPT_FLAGS(0)) };
+            report.push_str(&format!(
+                "probe {label}: finalize -> {}\n",
+                finalized
+                    .as_ref()
+                    .map(|_| "ok".to_string())
+                    .unwrap_or_else(|error| describe(error))
+            ));
+            if finalized.is_ok() {
+                let padding = BCRYPT_OAEP_PADDING_INFO {
+                    pszAlgId: BCRYPT_SHA256_ALGORITHM,
+                    pbLabel: core::ptr::null_mut(),
+                    cbLabel: 0,
+                };
+                let mut out = [0u8; NCRYPT_RSA_CIPHERTEXT_LEN];
+                let mut written = 0u32;
+                let encrypted = unsafe {
+                    NCryptEncrypt(
+                        key,
+                        Some(b"probe-token"),
+                        Some(
+                            &padding as *const BCRYPT_OAEP_PADDING_INFO as *const core::ffi::c_void,
+                        ),
+                        Some(&mut out),
+                        &mut written,
+                        NCRYPT_FLAGS(0),
+                    )
+                };
+                report.push_str(&format!(
+                    "probe {label}: encrypt -> {}\n",
+                    encrypted
+                        .as_ref()
+                        .map(|_| "ok".to_string())
+                        .unwrap_or_else(|error| describe(error))
+                ));
+            }
+            unsafe {
+                let _ = NCryptDeleteKey(key, 0);
+                key.free();
+            }
+        }
+        unsafe {
+            provider.free();
+        }
+        panic!("probe finished, per-step report follows:\n{report}");
+    }
+
     // Produces the exact legacy blob shape existing installs hold on disk,
     // so the migration test exercises real data, not a stand-in.
     fn dpapi_protect_for_test(token: &str) -> Vec<u8> {
