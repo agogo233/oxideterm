@@ -9,6 +9,7 @@ pub(in crate::workspace) use entity::CommandPaletteEntity;
 use oxideterm_connections::{resolve_ssh_config_alias, saved_connection_from_ssh_host};
 use oxideterm_gpui_settings_view::{OXIDE_THEME_IDS, built_in_theme_exists, is_oxide_theme};
 use oxideterm_gpui_shell::palette::CommandPaletteView;
+use oxideterm_gpui_shell::tabs::GroupClose;
 use oxideterm_gpui_ui::modal::{
     TauriBackdropRole, dialog_content, overlay_content_boundary, rounded_shell_child_radius,
     staged_overlay_root, staged_overlay_scrim,
@@ -74,6 +75,7 @@ pub(super) enum PaletteAction {
     ThemeNext(bool),
     CursorStyle(SettingsCursorStyle),
     ToggleTerminalPerformance,
+    ToggleTerminalLongLineView,
     ShowWelcome,
     ShowVersionMigration,
     RuntimePluginCommand {
@@ -642,6 +644,9 @@ impl WorkspaceApp {
                     cx,
                 );
             }
+            PaletteAction::ToggleTerminalLongLineView => {
+                self.toggle_active_terminal_long_line_view(cx);
+            }
             PaletteAction::ShowWelcome => self.open_onboarding_from_palette(Some(window), cx),
             PaletteAction::ShowVersionMigration => self.open_version_migration_from_palette(cx),
             PaletteAction::RuntimePluginCommand { plugin_id, command } => {
@@ -853,23 +858,13 @@ impl WorkspaceApp {
         let Some(active_tab_id) = self.active_tab_id(cx) else {
             return;
         };
-        // Tauri splits command-palette behavior from the global keybinding:
-        // the shortcut closes an active split pane in terminal tabs, while the
-        // palette command directly closes all tabs except the active tab.
-        let tab_ids = self
-            .main_tabs(cx)
-            .filter(|(_, tab)| tab.id != active_tab_id)
-            .map(|(_, tab)| tab.id)
-            .collect::<Vec<_>>();
-        self.request_close_tab_batch(tab_ids, window, cx);
+        self.request_group_close(active_tab_id, GroupClose::Others, window, cx);
     }
 
     fn close_all_tabs_from_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let tab_ids = self
-            .main_tabs(cx)
-            .map(|(_, tab)| tab.id)
-            .collect::<Vec<_>>();
-        self.request_close_tab_batch(tab_ids, window, cx);
+        if let Some(id) = self.active_tab_id(cx) {
+            self.request_group_close(id, GroupClose::All, window, cx);
+        }
     }
 
     fn open_saved_connection_from_palette(
@@ -1560,16 +1555,18 @@ impl WorkspaceApp {
                     "{} {detail}",
                     self.i18n.t("command_palette.ssh_config_source")
                 );
+                let mut value = format!("{alias} {detail}");
+                oxideterm_connections::append_pinyin_search_channels(&mut value, [alias.as_str()]);
                 PaletteItem {
                     id: format!("ssh-config:{alias}"),
                     label: alias.clone(),
                     section: PaletteSection::Connections,
                     icon: LucideIcon::FileTerminal,
-                    detail: Some(detail.clone()),
+                    detail: Some(detail),
                     shortcut: None,
                     count: None,
                     active: false,
-                    value: format!("{alias} {detail}"),
+                    value,
                     action: PaletteAction::QuickConnectAlias(alias),
                     disabled: false,
                 }
@@ -1584,12 +1581,17 @@ impl WorkspaceApp {
             .iter()
             .map(|entry| {
                 let detail = entry.display_detail();
+                let mut value = format!("{} {}", entry.label, detail);
+                oxideterm_connections::append_pinyin_search_channels(
+                    &mut value,
+                    [entry.label.as_str(), detail.as_str()],
+                );
                 PaletteItem {
                     id: entry.row_id.clone(),
                     label: entry.label.clone(),
                     section: PaletteSection::Discovery,
                     icon: LucideIcon::FileTerminal,
-                    value: format!("{} {}", entry.label, detail),
+                    value,
                     detail: Some(detail),
                     shortcut: None,
                     count: None,
@@ -2696,6 +2698,13 @@ fn command_palette_specs() -> Vec<CommandSpec> {
             icon: LucideIcon::Gauge,
             shortcut_action: None,
             action: PaletteAction::ToggleTerminalPerformance,
+        },
+        CommandSpec {
+            id: "cmd:toggle_long_line_view",
+            label_key: "command_palette.cmd_toggle_long_line_view".into(),
+            icon: LucideIcon::ArrowLeftRight,
+            shortcut_action: None,
+            action: PaletteAction::ToggleTerminalLongLineView,
         },
         keybinding_command(
             "cmd:toggle_free_type_mode",

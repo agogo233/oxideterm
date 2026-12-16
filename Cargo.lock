@@ -8328,6 +8328,7 @@ dependencies = [
  "rusqlite",
  "russh",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
  "tokio-util",

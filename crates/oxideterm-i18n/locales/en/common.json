@@ -207,7 +207,8 @@
     "cmd_open_rdp_preview": "Open RDP Preview",
     "cmd_open_vnc_preview": "Open VNC Preview",
     "cmd_privacy_mode": "Toggle Privacy Mode",
-    "cmd_deploy_public_key": "Deploy SSH Public Key to Active Host"
+    "cmd_deploy_public_key": "Deploy SSH Public Key to Active Host",
+    "cmd_toggle_long_line_view": "Terminal: Toggle Long-Line View (No Wrap)"
   },
   "shortcuts_modal": {
     "title": "Keyboard Shortcuts",
@@ -1462,6 +1463,8 @@
     "close_all_tabs": "Close all tabs",
     "copy_title": "Copy Title",
     "detach_to_window": "Move to New Window",
+    "new_terminal_in_group": "New Terminal in Group",
+    "move_group": "Move to Other Tab Group",
     "return_to_main_window": "Return to Main Window",
     "switch_to_sidebar": "Show in Sidebar",
     "split_into_active_horizontal": "Merge into Active Tab (Side by Side)",

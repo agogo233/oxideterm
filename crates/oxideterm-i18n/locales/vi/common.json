@@ -207,7 +207,8 @@
     "cmd_open_rdp_preview": "Mở bản xem trước RDP",
     "cmd_open_vnc_preview": "Mở bản xem trước VNC",
     "cmd_privacy_mode": "Bật/tắt chế độ riêng tư",
-    "cmd_deploy_public_key": "Triển khai khóa công khai SSH lên máy chủ hiện tại"
+    "cmd_deploy_public_key": "Triển khai khóa công khai SSH lên máy chủ hiện tại",
+    "cmd_toggle_long_line_view": "Terminal: Bật/tắt chế độ dòng dài (không xuống dòng)"
   },
   "common": {
     "enabled": "Đã bật",
@@ -1462,6 +1463,8 @@
     "close_all_tabs": "Đóng tất cả tab",
     "copy_title": "Sao chép tiêu đề",
     "detach_to_window": "Chuyển sang cửa sổ mới",
+    "new_terminal_in_group": "Mở terminal mới trong nhóm",
+    "move_group": "Chuyển sang nhóm thẻ khác",
     "return_to_main_window": "Đưa về cửa sổ chính",
     "switch_to_sidebar": "Hiển thị trong thanh bên",
     "split_into_active_horizontal": "Gộp vào tab đang hoạt động (cạnh nhau)",
