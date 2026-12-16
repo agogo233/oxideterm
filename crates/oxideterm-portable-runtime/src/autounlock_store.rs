@@ -31,10 +31,10 @@ use windows::Win32::Foundation::{HLOCAL, LocalFree};
 use windows::Win32::Security::Cryptography::{
     BCRYPT_OAEP_PADDING_INFO, BCRYPT_SHA256_ALGORITHM, CERT_KEY_SPEC, CRYPT_INTEGER_BLOB,
     CRYPTPROTECT_UI_FORBIDDEN, CryptUnprotectData, MS_KEY_STORAGE_PROVIDER,
-    NCRYPT_EXPORT_POLICY_PROPERTY, NCRYPT_FLAGS, NCRYPT_KEY_HANDLE, NCRYPT_LENGTH_PROPERTY,
-    NCRYPT_PROV_HANDLE, NCRYPT_RSA_ALGORITHM, NCryptCreatePersistedKey, NCryptDecrypt,
-    NCryptDeleteKey, NCryptEncrypt, NCryptFinalizeKey, NCryptOpenKey, NCryptOpenStorageProvider,
-    NCryptSetProperty,
+    NCRYPT_ALLOW_DECRYPT_FLAG, NCRYPT_EXPORT_POLICY_PROPERTY, NCRYPT_FLAGS, NCRYPT_KEY_HANDLE,
+    NCRYPT_KEY_USAGE_PROPERTY, NCRYPT_LENGTH_PROPERTY, NCRYPT_PROV_HANDLE, NCRYPT_RSA_ALGORITHM,
+    NCryptCreatePersistedKey, NCryptDecrypt, NCryptDeleteKey, NCryptEncrypt, NCryptFinalizeKey,
+    NCryptOpenKey, NCryptOpenStorageProvider, NCryptSetProperty,
 };
 
 use super::keystore::PortableKeystoreError;
@@ -315,18 +315,20 @@ fn ksp_key(vault_identity: &str, create: bool) -> Result<NCRYPT_KEY_HANDLE, Port
                 NCRYPT_RSA_ALGORITHM,
                 &key_name,
                 CERT_KEY_SPEC(0),
-                // The key must both wrap (encrypt) and unwrap (decrypt) the
-                // token. This is NCRYPT_ALLOW_DECRYPT_FLAG | NCRYPT_ALLOW_ENCRYPT_FLAG
-                // (0x3); the windows crate does not expose the encrypt flag in
-                // 0.61, so the combined value is spelled out.
-                NCRYPT_FLAGS(3),
+                // dwFlags only accepts zero (or NCRYPT_MACHINE_KEY_FLAG); the
+                // key-usage flags are a separate property set below, and
+                // passing them here is rejected by the KSP.
+                NCRYPT_FLAGS(0),
             )
         };
         match created {
             Ok(()) => {
-                // The length is a finalize-time property. The export policy
-                // is 2 (BCRYPT_EXPORT_NO_KEY_BLOB) so no process can carry
-                // the private key out of the OS store.
+                // All three are finalize-time properties. Key usage is
+                // restricted to decryption: the windows crate exposes no
+                // encrypt usage flag, and none is needed because wrapping
+                // uses the public key, which is not usage-gated. The export
+                // policy of zero denies every export form, so no process can
+                // carry the private key out of the OS store.
                 let result = unsafe {
                     NCryptSetProperty(
                         key.into(),
@@ -336,8 +338,14 @@ fn ksp_key(vault_identity: &str, create: bool) -> Result<NCRYPT_KEY_HANDLE, Port
                     )
                     .and(NCryptSetProperty(
                         key.into(),
+                        NCRYPT_KEY_USAGE_PROPERTY,
+                        &NCRYPT_ALLOW_DECRYPT_FLAG.to_le_bytes(),
+                        NCRYPT_FLAGS(0),
+                    ))
+                    .and(NCryptSetProperty(
+                        key.into(),
                         NCRYPT_EXPORT_POLICY_PROPERTY,
-                        &2u32.to_le_bytes(),
+                        &0u32.to_le_bytes(),
                         NCRYPT_FLAGS(0),
                     ))
                     .and(NCryptFinalizeKey(key, NCRYPT_FLAGS(0)))
@@ -672,130 +680,6 @@ mod tests {
                 let _ = LocalFree(Some(HLOCAL(output_blob.pbData.cast())));
             }
             blob
-        }
-    }
-
-    // TEMPORARY DIAGNOSTIC (remove once the CNG creation failure is
-    // identified): prints the HRESULT of every step of the key-creation
-    // path so the CI log names the failing call.
-    #[test]
-    fn diagnose_ksp_creation_reports_hresult() {
-        use windows::core::Free;
-
-        fn describe(error: &windows::core::Error) -> String {
-            format!("0x{:08X}", error.code().0 as u32)
-        }
-
-        let mut provider = NCRYPT_PROV_HANDLE::default();
-        let opened =
-            unsafe { NCryptOpenStorageProvider(&mut provider, MS_KEY_STORAGE_PROVIDER, 0) };
-        if let Err(error) = &opened {
-            eprintln!(
-                "diagnose: open storage provider failed -> {}",
-                describe(error)
-            );
-            return;
-        }
-        eprintln!("diagnose: open storage provider ok");
-
-        // Probe the production combination, then a minimal one, so the log
-        // shows which parameter (usage flags vs export policy vs none) the
-        // KSP rejects.
-        let probes: &[(&str, u32, u32)] = &[("production", 3, 2), ("minimal", 0, 0)];
-        for (label, flags, export_policy) in probes {
-            let name = HSTRING::from(format!("OxideTerm.AutoUnlock.v2-diag-{label}"));
-            let mut key = NCRYPT_KEY_HANDLE::default();
-            let created = unsafe {
-                NCryptCreatePersistedKey(
-                    provider,
-                    &mut key,
-                    NCRYPT_RSA_ALGORITHM,
-                    &name,
-                    CERT_KEY_SPEC(0),
-                    NCRYPT_FLAGS(*flags),
-                )
-            };
-            let created_msg = match &created {
-                Err(error) => describe(error),
-                Ok(()) => "ok".to_string(),
-            };
-            eprintln!("diagnose: {label} create -> {created_msg}");
-            if created.is_err() {
-                continue;
-            }
-            let length = unsafe {
-                NCryptSetProperty(
-                    key.into(),
-                    NCRYPT_LENGTH_PROPERTY,
-                    &NCRYPT_RSA_KEY_LENGTH.to_le_bytes(),
-                    NCRYPT_FLAGS(0),
-                )
-            };
-            let export = unsafe {
-                NCryptSetProperty(
-                    key.into(),
-                    NCRYPT_EXPORT_POLICY_PROPERTY,
-                    &export_policy.to_le_bytes(),
-                    NCRYPT_FLAGS(0),
-                )
-            };
-            let finalized = unsafe { NCryptFinalizeKey(key, NCRYPT_FLAGS(0)) };
-            eprintln!(
-                "diagnose: {label} length -> {}",
-                match &length {
-                    Ok(()) => "ok".to_string(),
-                    Err(error) => describe(error),
-                }
-            );
-            eprintln!(
-                "diagnose: {label} export-policy -> {}",
-                match &export {
-                    Ok(()) => "ok".to_string(),
-                    Err(error) => describe(error),
-                }
-            );
-            eprintln!(
-                "diagnose: {label} finalize -> {}",
-                match &finalized {
-                    Ok(()) => "ok".to_string(),
-                    Err(error) => describe(error),
-                }
-            );
-            if length.is_ok() && export.is_ok() && finalized.is_ok() {
-                let padding = BCRYPT_OAEP_PADDING_INFO {
-                    pszAlgId: BCRYPT_SHA256_ALGORITHM,
-                    pbLabel: core::ptr::null_mut(),
-                    cbLabel: 0,
-                };
-                let mut out = [0u8; NCRYPT_RSA_CIPHERTEXT_LEN];
-                let mut written = 0u32;
-                let encrypted = unsafe {
-                    NCryptEncrypt(
-                        key,
-                        Some(b"diagnostic-token"),
-                        Some(
-                            &padding as *const BCRYPT_OAEP_PADDING_INFO as *const core::ffi::c_void,
-                        ),
-                        Some(&mut out),
-                        &mut written,
-                        NCRYPT_FLAGS(0),
-                    )
-                };
-                eprintln!(
-                    "diagnose: {label} encrypt -> {}",
-                    match &encrypted {
-                        Ok(()) => "ok".to_string(),
-                        Err(error) => describe(error),
-                    }
-                );
-                let _ = unsafe { NCryptDeleteKey(key, 0) };
-            }
-            unsafe {
-                key.free();
-            }
-        }
-        unsafe {
-            provider.free();
         }
     }
 }
