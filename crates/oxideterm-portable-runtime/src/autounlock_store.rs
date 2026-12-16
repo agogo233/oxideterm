@@ -750,41 +750,52 @@ mod tests {
                         NCRYPT_FLAGS(0),
                     )
                 };
-                report.push_str(&format!("probe {label}: export-policy -> {}\n", status(&set)));
+                report.push_str(&format!(
+                    "probe {label}: export-policy -> {}\n",
+                    status(&set)
+                ));
             }
             let finalized = unsafe { NCryptFinalizeKey(key, NCRYPT_FLAGS(0)) };
-            report.push_str(&format!("probe {label}: finalize -> {}\n", status(&finalized)));
+            report.push_str(&format!(
+                "probe {label}: finalize -> {}\n",
+                status(&finalized)
+            ));
             if finalized.is_ok() {
                 // The current OAEP-SHA256 wrap reports NTE_BAD_PADDING, so
                 // probe every supported padding/struct pair to pin down
                 // which one the MS software KSP actually accepts: OAEP and
                 // PKCS1 v1.5, each with SHA1 and SHA256.
-                let round_trip = |name: &str, padding: *const core::ffi::c_void| {
-                    let mut out = [0u8; NCRYPT_RSA_CIPHERTEXT_LEN];
-                    let mut written = 0u32;
+                let mut round_trip = |name: &str, padding: *const core::ffi::c_void| {
+                    let mut cipher = [0u8; NCRYPT_RSA_CIPHERTEXT_LEN];
+                    let mut plain = [0u8; NCRYPT_RSA_CIPHERTEXT_LEN];
+                    let mut len = 0u32;
                     let encrypted = unsafe {
                         NCryptEncrypt(
                             key,
                             Some("probe-token".as_bytes()),
                             Some(padding),
-                            Some(&mut out),
-                            &mut written,
+                            Some(&mut cipher),
+                            &mut len,
                             NCRYPT_FLAGS(0),
                         )
                     };
-                    report.push_str(&format!("probe {label}: encrypt ({name}) -> {encrypted:?}\n"));
+                    report.push_str(&format!(
+                        "probe {label}: encrypt ({name}) -> {encrypted:?}\n"
+                    ));
                     if encrypted.is_ok() {
                         let decrypted = unsafe {
                             NCryptDecrypt(
                                 key,
-                                Some(&out),
+                                Some(&cipher),
                                 Some(padding),
-                                Some(&mut out),
-                                &mut written,
+                                Some(&mut plain),
+                                &mut len,
                                 NCRYPT_FLAGS(0),
                             )
                         };
-                        report.push_str(&format!("probe {label}: decrypt ({name}) -> {decrypted:?}\n"));
+                        report.push_str(&format!(
+                            "probe {label}: decrypt ({name}) -> {decrypted:?}\n"
+                        ));
                     }
                 };
                 let oep256 = BCRYPT_OAEP_PADDING_INFO {
