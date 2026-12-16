@@ -658,11 +658,18 @@ mod tests {
             format!("0x{:08X}", error.code().0 as u32)
         }
 
+        fn status(result: &windows::core::Result<()>) -> String {
+            match result {
+                Ok(()) => "ok".to_string(),
+                Err(error) => describe(error),
+            }
+        }
+
         let mut provider = NCRYPT_PROV_HANDLE::default();
         let opened =
             unsafe { NCryptOpenStorageProvider(&mut provider, MS_KEY_STORAGE_PROVIDER, 0) };
         if let Err(error) = opened {
-            panic!("probe: open storage provider failed -> {}", describe(error));
+            panic!("probe: open storage provider failed -> {}", describe(&error));
         }
 
         // Production is the exact current property chain; minimal omits
@@ -696,7 +703,7 @@ mod tests {
                     if let Err(error) = opened {
                         report.push_str(&format!(
                             "probe {label}: create NTE_EXISTS, open failed -> {}\n",
-                            describe(error)
+                            describe(&error)
                         ));
                         continue;
                     }
@@ -722,10 +729,7 @@ mod tests {
             };
             report.push_str(&format!(
                 "probe {label}: length -> {}\n",
-                length
-                    .as_ref()
-                    .map(|_| "ok".to_string())
-                    .unwrap_or_else(|error| describe(error))
+                status(&length)
             ));
             if let Some(usage) = usage {
                 let set = unsafe {
@@ -738,9 +742,7 @@ mod tests {
                 };
                 report.push_str(&format!(
                     "probe {label}: key-usage -> {}\n",
-                    set.as_ref()
-                        .map(|_| "ok".to_string())
-                        .unwrap_or_else(|error| describe(error))
+                    status(&set)
                 ));
             }
             if let Some(export) = export {
@@ -754,18 +756,13 @@ mod tests {
                 };
                 report.push_str(&format!(
                     "probe {label}: export-policy -> {}\n",
-                    set.as_ref()
-                        .map(|_| "ok".to_string())
-                        .unwrap_or_else(|error| describe(error))
+                    status(&set)
                 ));
             }
             let finalized = unsafe { NCryptFinalizeKey(key, NCRYPT_FLAGS(0)) };
             report.push_str(&format!(
                 "probe {label}: finalize -> {}\n",
-                finalized
-                    .as_ref()
-                    .map(|_| "ok".to_string())
-                    .unwrap_or_else(|error| describe(error))
+                status(&finalized)
             ));
             if finalized.is_ok() {
                 let padding = BCRYPT_OAEP_PADDING_INFO {
@@ -789,10 +786,7 @@ mod tests {
                 };
                 report.push_str(&format!(
                     "probe {label}: encrypt -> {}\n",
-                    encrypted
-                        .as_ref()
-                        .map(|_| "ok".to_string())
-                        .unwrap_or_else(|error| describe(error))
+                    status(&encrypted)
                 ));
             }
             unsafe {
