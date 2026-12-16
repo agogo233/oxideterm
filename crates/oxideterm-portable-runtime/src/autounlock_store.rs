@@ -32,9 +32,9 @@ use windows::Win32::Security::Cryptography::{
     BCRYPT_PKCS1_PADDING_INFO, BCRYPT_SHA256_ALGORITHM, CERT_KEY_SPEC, CRYPT_INTEGER_BLOB,
     CRYPTPROTECT_UI_FORBIDDEN, CryptUnprotectData, MS_KEY_STORAGE_PROVIDER,
     NCRYPT_ALLOW_DECRYPT_FLAG, NCRYPT_EXPORT_POLICY_PROPERTY, NCRYPT_FLAGS, NCRYPT_KEY_HANDLE,
-    NCRYPT_KEY_USAGE_PROPERTY, NCRYPT_LENGTH_PROPERTY, NCRYPT_PROV_HANDLE, NCRYPT_RSA_ALGORITHM,
-    NCryptCreatePersistedKey, NCryptDecrypt, NCryptDeleteKey, NCryptEncrypt, NCryptFinalizeKey,
-    NCryptOpenKey, NCryptOpenStorageProvider, NCryptSetProperty,
+    NCRYPT_KEY_USAGE_PROPERTY, NCRYPT_LENGTH_PROPERTY, NCRYPT_PAD_PKCS1_FLAG, NCRYPT_PROV_HANDLE,
+    NCRYPT_RSA_ALGORITHM, NCryptCreatePersistedKey, NCryptDecrypt, NCryptDeleteKey, NCryptEncrypt,
+    NCryptFinalizeKey, NCryptOpenKey, NCryptOpenStorageProvider, NCryptSetProperty,
 };
 
 use super::keystore::PortableKeystoreError;
@@ -403,7 +403,7 @@ fn protect_token(
             Some(&padding as *const BCRYPT_PKCS1_PADDING_INFO as *const core::ffi::c_void),
             Some(&mut ciphertext),
             &mut written,
-            NCRYPT_FLAGS(0),
+            NCRYPT_PAD_PKCS1_FLAG,
         )
     }
     .map_err(|_| PortableKeystoreError::CredentialStore);
@@ -434,7 +434,7 @@ fn unwrap_token(vault_identity: &str, ciphertext: &[u8]) -> Option<Zeroizing<Str
                 Some(&padding as *const BCRYPT_PKCS1_PADDING_INFO as *const core::ffi::c_void),
                 Some(&mut plaintext),
                 &mut read,
-                NCRYPT_FLAGS(0),
+                NCRYPT_PAD_PKCS1_FLAG,
             )
         }
         .map_err(|_| ());
@@ -649,7 +649,8 @@ mod tests {
     fn diagnose_ksp_property_chain_reports_hresults() {
         use windows::Win32::Foundation::NTE_EXISTS;
         use windows::Win32::Security::Cryptography::{
-            BCRYPT_OAEP_PADDING_INFO, BCRYPT_SHA1_ALGORITHM,
+            BCRYPT_OAEP_PADDING_INFO, BCRYPT_SHA1_ALGORITHM, NCRYPT_PAD_OAEP_FLAG,
+            NCRYPT_PAD_PKCS1_FLAG,
         };
         use windows::core::Free;
 
@@ -761,63 +762,80 @@ mod tests {
                 status(&finalized)
             ));
             if finalized.is_ok() {
-                // The current OAEP-SHA256 wrap reports NTE_BAD_PADDING, so
-                // probe every supported padding/struct pair to pin down
-                // which one the MS software KSP actually accepts: OAEP and
-                // PKCS1 v1.5, each with SHA1 and SHA256.
-                let mut round_trip = |name: &str, padding: *const core::ffi::c_void| {
-                    let mut cipher = [0u8; NCRYPT_RSA_CIPHERTEXT_LEN];
-                    let mut plain = [0u8; NCRYPT_RSA_CIPHERTEXT_LEN];
-                    let mut len = 0u32;
-                    let encrypted = unsafe {
-                        NCryptEncrypt(
-                            key,
-                            Some("probe-token".as_bytes()),
-                            Some(padding),
-                            Some(&mut cipher),
-                            &mut len,
-                            NCRYPT_FLAGS(0),
-                        )
-                    };
-                    report.push_str(&format!(
-                        "probe {label}: encrypt ({name}) -> {encrypted:?}\n"
-                    ));
-                    if encrypted.is_ok() {
-                        let decrypted = unsafe {
-                            NCryptDecrypt(
+                // NCryptEncrypt/Decrypt read dwFlags as the padding scheme;
+                // NCRYPT_FLAGS(0) made every padding struct fail with
+                // NTE_BAD_PADDING. Probe both schemes with the correct flag
+                // to confirm which ones the MS software KSP accepts.
+                let mut round_trip =
+                    |name: &str, padding: *const core::ffi::c_void, flags: NCRYPT_FLAGS| {
+                        let mut cipher = [0u8; NCRYPT_RSA_CIPHERTEXT_LEN];
+                        let mut plain = [0u8; NCRYPT_RSA_CIPHERTEXT_LEN];
+                        let mut len = 0u32;
+                        let encrypted = unsafe {
+                            NCryptEncrypt(
                                 key,
-                                Some(&cipher),
+                                Some("probe-token".as_bytes()),
                                 Some(padding),
-                                Some(&mut plain),
+                                Some(&mut cipher),
                                 &mut len,
-                                NCRYPT_FLAGS(0),
+                                flags,
                             )
                         };
                         report.push_str(&format!(
-                            "probe {label}: decrypt ({name}) -> {decrypted:?}\n"
+                            "probe {label}: encrypt ({name}) -> {encrypted:?}\n"
                         ));
-                    }
-                };
+                        if encrypted.is_ok() {
+                            let decrypted = unsafe {
+                                NCryptDecrypt(
+                                    key,
+                                    Some(&cipher),
+                                    Some(padding),
+                                    Some(&mut plain),
+                                    &mut len,
+                                    flags,
+                                )
+                            };
+                            report.push_str(&format!(
+                                "probe {label}: decrypt ({name}) -> {decrypted:?}\n"
+                            ));
+                        }
+                    };
                 let oep256 = BCRYPT_OAEP_PADDING_INFO {
                     pszAlgId: BCRYPT_SHA256_ALGORITHM,
                     pbLabel: core::ptr::null_mut(),
                     cbLabel: 0,
                 };
-                round_trip("oep-sha256", &oep256 as *const _ as *const core::ffi::c_void);
+                round_trip(
+                    "oep-sha256",
+                    &oep256 as *const _ as *const core::ffi::c_void,
+                    NCRYPT_PAD_OAEP_FLAG,
+                );
                 let oep1 = BCRYPT_OAEP_PADDING_INFO {
                     pszAlgId: BCRYPT_SHA1_ALGORITHM,
                     pbLabel: core::ptr::null_mut(),
                     cbLabel: 0,
                 };
-                round_trip("oep-sha1", &oep1 as *const _ as *const core::ffi::c_void);
+                round_trip(
+                    "oep-sha1",
+                    &oep1 as *const _ as *const core::ffi::c_void,
+                    NCRYPT_PAD_OAEP_FLAG,
+                );
                 let pk256 = BCRYPT_PKCS1_PADDING_INFO {
                     pszAlgId: BCRYPT_SHA256_ALGORITHM,
                 };
-                round_trip("pkcs1-sha256", &pk256 as *const _ as *const core::ffi::c_void);
+                round_trip(
+                    "pkcs1-sha256",
+                    &pk256 as *const _ as *const core::ffi::c_void,
+                    NCRYPT_PAD_PKCS1_FLAG,
+                );
                 let pk1 = BCRYPT_PKCS1_PADDING_INFO {
                     pszAlgId: BCRYPT_SHA1_ALGORITHM,
                 };
-                round_trip("pkcs1-sha1", &pk1 as *const _ as *const core::ffi::c_void);
+                round_trip(
+                    "pkcs1-sha1",
+                    &pk1 as *const _ as *const core::ffi::c_void,
+                    NCRYPT_PAD_PKCS1_FLAG,
+                );
             }
             unsafe {
                 let _ = NCryptDeleteKey(key, 0);
