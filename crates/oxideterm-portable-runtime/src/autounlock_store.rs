@@ -441,12 +441,15 @@ fn unwrap_token(vault_identity: &str, ciphertext: &[u8]) -> Option<Zeroizing<Str
         unsafe {
             key.free();
         }
-        outcome.ok()?;
-        let token = std::str::from_utf8(&plaintext[..read as usize])
-            .ok()
-            .map(|text| Zeroizing::new(text.to_owned()));
         // Wipe the stack buffer before any early exit path leaves scope;
-        // the Zeroizing owner keeps the returned copy wiped at drop.
+        // the Zeroizing owner keeps the returned copy wiped at drop. With
+        // `read` at zero the utf8 slice is empty, so decrypt failure can
+        // zeroize too instead of skipping the wipe.
+        let token = outcome.ok().and_then(|()| {
+            std::str::from_utf8(&plaintext[..read as usize])
+                .ok()
+                .map(|text| Zeroizing::new(text.to_owned()))
+        });
         plaintext.zeroize();
         token
     };
