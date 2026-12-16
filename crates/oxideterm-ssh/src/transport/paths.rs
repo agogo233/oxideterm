@@ -152,8 +152,11 @@ fn expand_tilde_path(path: &str) -> PathBuf {
         if let Some(home) = crate::local_paths::local_home_dir() {
             return home.join(rest);
         }
+        // Home unavailable: keep the raw value so the reader reports a
+        // missing file instead of anchoring `~` under the portable root.
+        return PathBuf::from(path);
     }
-    PathBuf::from(path)
+    oxideterm_portable_runtime::resolve_portable_relative(Path::new(path))
 }
 
 #[cfg(test)]

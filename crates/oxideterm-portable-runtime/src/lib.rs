@@ -14,7 +14,8 @@ pub use detection::{
     PORTABLE_MARKER_FILENAME, PORTABLE_SKILLS_DIRNAME, PortableActivationKind, PortableError,
     PortableHostKind, PortableInfo, detect_portable_info_from_exe,
     detect_portable_info_from_exe_with_appimage, is_portable_mode, portable_data_dir,
-    portable_info, portable_keystore_file_path, portable_skills_dir, portable_ssh_dir,
+    portable_host_dir, portable_info, portable_keystore_file_path, portable_relative_path,
+    portable_skills_dir, portable_ssh_dir, resolve_portable_relative,
 };
 pub use lock::{acquire_portable_instance_lock, portable_instance_lock_path};
 pub use status::{

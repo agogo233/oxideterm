@@ -190,9 +190,12 @@ fn auth_has_embedded_key(auth: &EncryptedAuth) -> bool {
 }
 
 fn expand_home(path: &Path) -> Option<PathBuf> {
-    if path.starts_with("~") {
+    let resolved = if path.starts_with("~") {
         dirs::home_dir().map(|home| home.join(path.strip_prefix("~").unwrap_or(path)))
     } else {
         Some(path.to_path_buf())
-    }
+    };
+    // `~`-expanded results are absolute and pass through unchanged; the
+    // portable anchor keeps embed reads aligned with transport auth.
+    resolved.map(|resolved| oxideterm_portable_runtime::resolve_portable_relative(&resolved))
 }

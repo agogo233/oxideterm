@@ -291,6 +291,42 @@ pub fn portable_keystore_file_path() -> Result<Option<PathBuf>, PortableError> {
     Ok(info.is_portable.then(|| info.keystore_path.clone()))
 }
 
+pub fn portable_host_dir() -> Result<Option<PathBuf>, PortableError> {
+    let info = portable_info()?;
+    Ok(info.is_portable.then(|| info.host_dir.clone()))
+}
+
+/// Anchors a relative path to the portable root. Absolute, empty, and
+/// non-portable paths are returned verbatim so every consumer keeps its
+/// legacy behavior outside portable mode.
+pub fn resolve_portable_relative(path: &Path) -> PathBuf {
+    resolve_portable_relative_with_root(path, portable_host_dir().ok().flatten().as_deref())
+}
+
+fn resolve_portable_relative_with_root(path: &Path, host_dir: Option<&Path>) -> PathBuf {
+    // Empty paths stay verbatim so file readers keep the old ENOENT
+    // failure instead of hitting the host dir itself; `..` stays allowed
+    // because the path is user-authored configuration, matching OpenSSH.
+    match host_dir {
+        Some(root) if !path.as_os_str().is_empty() && path.is_relative() => root.join(path),
+        _ => path.to_path_buf(),
+    }
+}
+
+/// Converts a path inside the portable root into a root-relative path so
+/// saved values survive moving the portable directory. Paths outside the
+/// root and non-portable runs are returned verbatim.
+pub fn portable_relative_path(path: &Path) -> PathBuf {
+    portable_relative_path_with_root(path, portable_host_dir().ok().flatten().as_deref())
+}
+
+fn portable_relative_path_with_root(path: &Path, host_dir: Option<&Path>) -> PathBuf {
+    match host_dir.and_then(|root| path.strip_prefix(root).ok()) {
+        Some(relative) if !relative.as_os_str().is_empty() => relative.to_path_buf(),
+        _ => path.to_path_buf(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use tempfile::tempdir;
@@ -389,5 +425,54 @@ mod tests {
 
         assert!(!info.is_portable);
         assert_eq!(info.activation, PortableActivationKind::Disabled);
+    }
+
+    #[test]
+    fn resolve_portable_relative_anchors_relative_paths_in_portable_mode() {
+        let host = Path::new("/tmp/oxideterm-anchor");
+
+        let resolved =
+            resolve_portable_relative_with_root(Path::new("keys/id_ed25519"), Some(host));
+
+        assert_eq!(resolved, host.join("keys/id_ed25519"));
+    }
+
+    #[test]
+    fn resolve_portable_relative_keeps_absolute_empty_and_non_portable_paths() {
+        let host = Path::new("/tmp/oxideterm-anchor");
+        for path in ["/abs/id_ed25519", ""] {
+            assert_eq!(
+                resolve_portable_relative_with_root(Path::new(path), Some(host)),
+                Path::new(path)
+            );
+        }
+        assert_eq!(
+            resolve_portable_relative_with_root(Path::new("keys/id_ed25519"), None),
+            Path::new("keys/id_ed25519")
+        );
+    }
+
+    #[test]
+    fn portable_relative_path_strips_the_portable_root_prefix() {
+        let host = Path::new("/tmp/oxideterm-anchor");
+
+        let saved = portable_relative_path_with_root(
+            &host.join("data/.ssh/imported/id_ed25519"),
+            Some(host),
+        );
+
+        assert_eq!(saved, Path::new("data/.ssh/imported/id_ed25519"));
+    }
+
+    #[test]
+    fn portable_relative_path_keeps_outside_and_non_portable_paths_verbatim() {
+        let host = Path::new("/tmp/oxideterm-anchor");
+        for path in [Path::new("/elsewhere/id_ed25519"), host] {
+            assert_eq!(portable_relative_path_with_root(path, Some(host)), path);
+        }
+        assert_eq!(
+            portable_relative_path_with_root(Path::new("/home/u/id_ed25519"), None),
+            Path::new("/home/u/id_ed25519")
+        );
     }
 }

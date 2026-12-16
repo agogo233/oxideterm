@@ -50,7 +50,13 @@ impl ExtractedKeyFiles {
                     self.0.push(path.clone());
                     file.write_all(&decoded)?;
                     file.sync_all()?;
-                    return Ok(path.to_string_lossy().into_owned());
+                    // Saved as a portable-root-relative path so the connection
+                    // survives moving the portable directory; reads re-anchor
+                    // through the transport resolver. The cleanup ledger keeps
+                    // the absolute path for Drop removal.
+                    return Ok(oxideterm_portable_runtime::portable_relative_path(&path)
+                        .display()
+                        .to_string());
                 }
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                     path = directory.join(format!("{}-{base}", Uuid::new_v4()));
