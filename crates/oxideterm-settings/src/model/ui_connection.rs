@@ -157,6 +157,8 @@ pub struct AppearanceSettings {
     pub in_app_frosted_glass: bool,
     #[serde(default = "default_in_app_frosted_glass_opacity")]
     pub in_app_frosted_glass_opacity: f64,
+    #[serde(default = "default_in_app_frosted_glass_blur_strength")]
+    pub in_app_frosted_glass_blur_strength: f64,
     pub render_profile: RenderProfile,
     #[serde(default)]
     pub gpu_backend: GpuBackendPreference,
@@ -187,6 +189,7 @@ impl Default for AppearanceSettings {
             frosted_glass: FrostedGlassMode::Off,
             in_app_frosted_glass: false,
             in_app_frosted_glass_opacity: DEFAULT_IN_APP_FROSTED_GLASS_OPACITY,
+            in_app_frosted_glass_blur_strength: DEFAULT_IN_APP_FROSTED_GLASS_BLUR_STRENGTH,
             render_profile: RenderProfile::Auto,
             gpu_backend: GpuBackendPreference::Auto,
             display_protocol: DisplayProtocolPreference::Auto,
@@ -212,6 +215,8 @@ pub const MAX_WINDOW_OPACITY: f64 = 1.0;
 pub const DEFAULT_IN_APP_FROSTED_GLASS_OPACITY: f64 = 0.78;
 pub const MIN_IN_APP_FROSTED_GLASS_OPACITY: f64 = 0.0;
 pub const MAX_IN_APP_FROSTED_GLASS_OPACITY: f64 = 1.0;
+/// The midpoint preserves the original per-surface blur radii.
+pub const DEFAULT_IN_APP_FROSTED_GLASS_BLUR_STRENGTH: f64 = 0.5;
 
 fn default_ui_font_size() -> i64 {
     DEFAULT_UI_FONT_SIZE
@@ -227,6 +232,10 @@ fn default_window_opacity() -> f64 {
 
 fn default_in_app_frosted_glass_opacity() -> f64 {
     DEFAULT_IN_APP_FROSTED_GLASS_OPACITY
+}
+
+fn default_in_app_frosted_glass_blur_strength() -> f64 {
+    DEFAULT_IN_APP_FROSTED_GLASS_BLUR_STRENGTH
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

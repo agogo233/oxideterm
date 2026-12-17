@@ -525,6 +525,7 @@ fn settings_search_specs(host: SettingsHost) -> Vec<SettingsSearchEntrySpec> {
                 "settings_view.appearance.frosted_glass",
                 "settings_view.appearance.in_app_frosted_glass",
                 "settings_view.appearance.in_app_frosted_glass_opacity",
+                "settings_view.appearance.in_app_frosted_glass_blur_strength",
             ],
         ),
         settings_search_entry(
