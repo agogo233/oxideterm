@@ -744,3 +744,50 @@ fn parses_global_validation_portable_and_auxiliary_commands() {
         })
     ));
 }
+
+#[test]
+fn parses_global_portable_password_env_before_and_after_subcommand() {
+    // Scripted portable workflows (e.g. `secrets import`) rely on the flag
+    // being global: it must parse both before and after the subcommand and
+    // carry the environment variable *name*, never the password itself.
+    let before = Cli::parse_from([
+        "oxideterm",
+        "--portable-password-env",
+        "PORTABLE_PASSWORD",
+        "secrets",
+        "import",
+        "./secrets.json",
+    ]);
+    assert_eq!(
+        before.portable_password_env.as_deref(),
+        Some("PORTABLE_PASSWORD")
+    );
+
+    let after = Cli::parse_from([
+        "oxideterm",
+        "secrets",
+        "import",
+        "./secrets.json",
+        "--portable-password-env",
+        "PORTABLE_PASSWORD",
+    ]);
+    assert_eq!(
+        after.portable_password_env.as_deref(),
+        Some("PORTABLE_PASSWORD")
+    );
+
+    // `portable` subcommands own their keystore lifecycle and must keep
+    // parsing when the global flag is present.
+    let portable = Cli::parse_from([
+        "oxideterm",
+        "portable",
+        "status",
+        "--portable-password-env",
+        "PORTABLE_PASSWORD",
+    ]);
+    assert_eq!(
+        portable.portable_password_env.as_deref(),
+        Some("PORTABLE_PASSWORD")
+    );
+    assert!(matches!(portable.command, Command::Portable(_)));
+}

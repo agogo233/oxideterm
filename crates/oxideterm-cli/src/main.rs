@@ -72,7 +72,8 @@ fn main() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     cli.normalize_output_format();
-    let result = run(cli, vault_password);
+    let portable_password = resolve_portable_password(&mut cli);
+    let result = run(cli, vault_password, portable_password);
     match result {
         Ok(0) => {}
         Ok(exit_code) => std::process::exit(exit_code),
@@ -88,10 +89,62 @@ fn main() {
     }
 }
 
-fn initialize_credential_vault(password: CliResult<Option<Zeroizing<String>>>) -> CliResult<()> {
+fn resolve_portable_password(cli: &mut Cli) -> CliResult<Option<Zeroizing<String>>> {
+    // The flag carries the *name* of the environment variable so the password
+    // itself never appears in the process list.
+    let Some(var) = cli.portable_password_env.take() else {
+        return Ok(None);
+    };
+    match std::env::var(&var) {
+        Ok(value) => {
+            // SAFETY: startup is still single-threaded. Drop the inherited
+            // secret before keychain services or child processes can start.
+            unsafe { std::env::remove_var(&var) };
+            if value.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(Zeroizing::new(value)))
+            }
+        }
+        Err(std::env::VarError::NotPresent) => Err(error::runtime_error(
+            format!("portable password environment variable {var} is not set"),
+            false,
+        )),
+        Err(std::env::VarError::NotUnicode(value)) => {
+            value.into_encoded_bytes().zeroize();
+            Err(error::runtime_error(
+                "portable password must be valid UTF-8",
+                false,
+            ))
+        }
+    }
+}
+
+fn initialize_credential_vault(
+    password: CliResult<Option<Zeroizing<String>>>,
+    portable_password: CliResult<Option<Zeroizing<String>>>,
+) -> CliResult<()> {
     if oxideterm_portable_runtime::is_portable_mode()
         .map_err(|error| error::runtime_error(error, false))?
     {
+        // The portable keystore is process-scoped: without this in-process
+        // unlock, scripted commands such as `secrets import` always fail with
+        // `Locked` because each CLI invocation is a fresh process.
+        let portable_password = portable_password?;
+        if let Some(portable_password) = portable_password {
+            oxideterm_portable_runtime::keystore::unlock_portable_keystore(
+                portable_password.as_str(),
+            )
+            .map_err(|error| {
+                error::runtime_error(
+                    format!(
+                        "failed to unlock the portable keystore: {error}; \
+                         create or verify it with 'oxideterm portable setup' / 'portable status'"
+                    ),
+                    false,
+                )
+            })?;
+        }
         return Ok(());
     }
 
@@ -116,16 +169,23 @@ fn initialize_credential_vault(password: CliResult<Option<Zeroizing<String>>>) -
     Ok(())
 }
 
-fn run(cli: Cli, vault_password: CliResult<Option<Zeroizing<String>>>) -> CliResult<i32> {
+fn run(
+    cli: Cli,
+    vault_password: CliResult<Option<Zeroizing<String>>>,
+    portable_password: CliResult<Option<Zeroizing<String>>>,
+) -> CliResult<i32> {
     // Keep dispatch thin: command modules own domain-specific loading and output mapping.
     paths::set_cli_path_context(cli.config_dir, cli.profile);
     if !matches!(
         cli.command,
-        Command::Paths(_) | Command::Completion(_) | Command::Errors(_)
+        Command::Paths(_) | Command::Completion(_) | Command::Errors(_) | Command::Portable(_)
     ) {
-        initialize_credential_vault(vault_password)?;
+        initialize_credential_vault(vault_password, portable_password)?;
     } else {
+        // `portable` owns its keystore lifecycle (setup/unlock); unlocking here
+        // would break `portable setup` on a fresh data directory.
         drop(vault_password);
+        drop(portable_password);
     }
     let audit_name = audit::command_name(&cli.command);
     let audit_service = audit_name.and_then(|_| {

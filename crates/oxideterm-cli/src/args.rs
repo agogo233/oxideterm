@@ -50,7 +50,7 @@ use crate::uri::ConnectionUriArgs;
     long_about = "OxideTerm headless management CLI for settings, saved connections, portable .oxide bundles, cloud sync, backups, and support diagnostics."
 )]
 #[command(
-    after_help = "Examples:\n  oxideterm doctor --strict\n  oxideterm settings validate --strict --json\n  oxideterm connections search prod\n  oxideterm backup create --output ./oxideterm-backup.json --json\n  oxideterm oxide export ./profile.oxide --connection prod --password-stdin\n  oxideterm cloud-sync push --dry-run --json\n  oxideterm portable status --json\n  oxideterm completion zsh > ~/.zfunc/_oxideterm"
+    after_help = "Examples:\n  oxideterm doctor --strict\n  oxideterm settings validate --strict --json\n  oxideterm connections search prod\n  oxideterm backup create --output ./oxideterm-backup.json --json\n  oxideterm oxide export ./profile.oxide --connection prod --password-stdin\n  oxideterm secrets import ./secrets.json --portable-password-env PORTABLE_PASSWORD\n  oxideterm cloud-sync push --dry-run --json\n  oxideterm portable status --json\n  oxideterm completion zsh > ~/.zfunc/_oxideterm"
 )]
 pub struct Cli {
     #[arg(
@@ -69,6 +69,13 @@ pub struct Cli {
         help = "Use a named profile under the config directory"
     )]
     pub profile: Option<String>,
+    #[arg(
+        long,
+        global = true,
+        value_name = "VAR",
+        help = "Read the portable keystore password from environment variable VAR and unlock the keystore in-process before the command runs (portable mode only)"
+    )]
+    pub portable_password_env: Option<String>,
     #[command(subcommand)]
     pub command: Command,
 }

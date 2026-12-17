@@ -8697,6 +8697,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.20",
  "tracing",
+ "windows 0.61.3",
  "zeroize",
 ]
 
