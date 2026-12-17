@@ -3,23 +3,30 @@
 
 //! OS storage for the portable auto-unlock key.
 //!
-//! Windows wraps the token with a non-exportable RSA key persisted in the
-//! user's CNG key store, named by the vault identity: the common path makes
-//! no credential-manager or DPAPI calls, which is the pattern behavioral
-//! antivirus engines flag as credential theft. Legacy DPAPI blobs and
-//! credential-manager entries are migrated once on first read. Non-Windows
-//! platforms keep the native secret store.
+//! Two storage modes protect the derived token: `machine` binds it to one
+//! device, `folder` keeps it usable wherever the portable folder moves.
+//!
+//! The machine form wraps the token with a non-exportable RSA key persisted
+//! in the user's CNG key store (Windows) or the native secret store
+//! elsewhere; folder mode wraps it with a key file that lives beside the
+//! vault. Both wrapped forms are written next to the vault as a JSON
+//! envelope. The status path reads that file only: no credential-manager or
+//! DPAPI calls, the pattern behavioral antivirus engines flag as credential
+//! theft. Legacy DPAPI blobs and credential-manager entries are migrated
+//! once on first read; unreleased raw wrapped blobs are treated as stale.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use oxideterm_secret_store::NativeSecretStore;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use chacha20poly1305::{ChaCha20Poly1305, KeyInit, Nonce, aead::Aead};
+use rand::RngCore;
 use zeroize::Zeroizing;
+
+use oxideterm_atomic_file::{durable_remove, durable_write};
+use oxideterm_secret_store::NativeSecretStore;
 
 #[cfg(target_os = "windows")]
 use zeroize::Zeroize;
-
-#[cfg(target_os = "windows")]
-use oxideterm_atomic_file::{durable_remove, durable_write};
 
 #[cfg(target_os = "windows")]
 use windows::core::{Free, HSTRING};
@@ -37,12 +44,27 @@ use windows::Win32::Security::Cryptography::{
     NCryptFinalizeKey, NCryptOpenKey, NCryptOpenStorageProvider, NCryptSetProperty,
 };
 
-use super::keystore::PortableKeystoreError;
+use super::keystore::{PortableAutoUnlockMode, PortableKeystoreError};
 
 const PORTABLE_AUTO_UNLOCK_SERVICE: &str = "com.oxideterm.portable-auto-unlock";
 
-#[cfg(target_os = "windows")]
+// The auto-unlock file forms next to the vault.
 const AUTO_UNLOCK_TOKEN_FILE_SUFFIX: &str = "autounlock";
+const AUTO_UNLOCK_KEY_FILE_SUFFIX: &str = "unlockkey";
+
+// Folder-mode wrapping key and AEAD nonce lengths.
+const FILE_MODE_KEY_LEN: usize = 32;
+const FILE_MODE_NONCE_LEN: usize = 12;
+
+// Envelope markers for the JSON form written next to the vault.
+const AUTO_UNLOCK_ENVELOPE_FORMAT: &str = "oxideterm.portable.autounlock";
+const AUTO_UNLOCK_ENVELOPE_VERSION: u32 = 1;
+
+// CryptProtectData blobs start with this version word and GUID, so a legacy
+// blob stays recognizable even when it happens to match any envelope length.
+const DPAPI_BLOB_MAGIC: &[u8] = &[
+    0x01, 0x00, 0x00, 0x00, 0xd0, 0x8c, 0x9d, 0xdf, 0x01, 0x15, 0xd1, 0x11,
+];
 
 // Fixed application entropy for legacy DPAPI blobs. It is not a secret; it
 // only prevents unrelated DPAPI consumers from decrypting a blob without
@@ -50,20 +72,12 @@ const AUTO_UNLOCK_TOKEN_FILE_SUFFIX: &str = "autounlock";
 #[cfg(target_os = "windows")]
 const AUTO_UNLOCK_DPAPI_ENTROPY: &[u8] = b"OxideTerm.PortableAutoUnlock.v1";
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(target_os = "windows")]
 const NCRYPT_RSA_KEY_LENGTH: u32 = 2048;
 
-// The RSA-2048 ciphertext length doubles as the wrapped form's marker.
-#[cfg(any(target_os = "windows", test))]
+// The RSA-2048 ciphertext length of the machine envelope.
+#[cfg(target_os = "windows")]
 const NCRYPT_RSA_CIPHERTEXT_LEN: usize = 256;
-
-// CryptProtectData blobs start with this version word and GUID, so a legacy
-// blob stays recognizable even when it happens to match the RSA ciphertext
-// length.
-#[cfg(any(target_os = "windows", test))]
-const DPAPI_BLOB_MAGIC: &[u8] = &[
-    0x01, 0x00, 0x00, 0x00, 0xd0, 0x8c, 0x9d, 0xdf, 0x01, 0x15, 0xd1, 0x11,
-];
 
 fn legacy_store() -> NativeSecretStore {
     // The legacy entry lives in the OS credential manager; bypass the app
@@ -72,105 +86,249 @@ fn legacy_store() -> NativeSecretStore {
     NativeSecretStore::os_only(PORTABLE_AUTO_UNLOCK_SERVICE)
 }
 
-#[cfg(any(target_os = "windows", test))]
-#[derive(Debug, PartialEq, Eq)]
+/// The JSON envelope written next to the vault holds one wrapped token. The
+/// version stays at one because the form shipped with no released build yet.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct AutoUnlockEnvelope {
+    format: String,
+    version: u32,
+    mode: PortableAutoUnlockMode,
+    nonce: String,
+    ciphertext: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AutoUnlockBlobKind {
     LegacyDpapi,
-    Ksp,
+    Envelope,
     Invalid,
 }
 
-// Classification is pure byte logic so it stays testable on non-Windows CI
-// hosts.
-#[cfg(any(target_os = "windows", test))]
-pub(crate) fn classify_auto_unlock_blob(bytes: &[u8]) -> AutoUnlockBlobKind {
+// Classification is pure byte logic so it stays testable on every host.
+fn classify_auto_unlock_blob(bytes: &[u8]) -> AutoUnlockBlobKind {
     if bytes.starts_with(DPAPI_BLOB_MAGIC) {
         AutoUnlockBlobKind::LegacyDpapi
-    } else if bytes.len() == NCRYPT_RSA_CIPHERTEXT_LEN {
-        AutoUnlockBlobKind::Ksp
+    } else if parse_auto_unlock_envelope(bytes).is_ok() {
+        AutoUnlockBlobKind::Envelope
     } else {
         AutoUnlockBlobKind::Invalid
     }
 }
 
-/// Persists the auto-unlock token. On Windows the token is wrapped with the
-/// vault's CNG key and written next to the vault; the legacy credential
-/// manager entry is removed afterwards so later launches never read the
-/// credential manager.
+fn parse_auto_unlock_envelope(bytes: &[u8]) -> Result<AutoUnlockEnvelope, PortableKeystoreError> {
+    let envelope: AutoUnlockEnvelope = serde_json::from_slice(bytes)
+        .map_err(|_| PortableKeystoreError::InvalidAutoUnlockCredential)?;
+    if envelope.format != AUTO_UNLOCK_ENVELOPE_FORMAT
+        || envelope.version != AUTO_UNLOCK_ENVELOPE_VERSION
+    {
+        return Err(PortableKeystoreError::InvalidAutoUnlockCredential);
+    }
+    Ok(envelope)
+}
+
+fn auto_unlock_envelope_bytes(
+    mode: PortableAutoUnlockMode,
+    nonce: &str,
+    ciphertext: &str,
+) -> Result<Vec<u8>, PortableKeystoreError> {
+    let envelope = AutoUnlockEnvelope {
+        format: AUTO_UNLOCK_ENVELOPE_FORMAT.to_string(),
+        version: AUTO_UNLOCK_ENVELOPE_VERSION,
+        mode,
+        nonce: nonce.to_string(),
+        ciphertext: ciphertext.to_string(),
+    };
+    serde_json::to_vec(&envelope).map_err(PortableKeystoreError::Json)
+}
+
+fn token_file_path(vault_path: &Path) -> PathBuf {
+    vault_path.with_extension(AUTO_UNLOCK_TOKEN_FILE_SUFFIX)
+}
+
+// The folder-mode wrapping key lives beside the vault so it travels with
+// the portable folder; its name is derived from the vault file name.
+fn key_file_path(vault_path: &Path) -> PathBuf {
+    vault_path.with_extension(AUTO_UNLOCK_KEY_FILE_SUFFIX)
+}
+
+// Reports dropping a stale blob. The caller must not claim the removal when
+// the blob still exists.
+fn discard_stale_token(path: &Path) -> PortableKeystoreError {
+    // The folder-mode key file is inert once the envelope is gone, so its
+    // cleanup must not block the credential removal.
+    let _ = durable_remove(&key_file_path(path));
+    match durable_remove(path) {
+        Ok(()) => PortableKeystoreError::InvalidAutoUnlockCredential,
+        Err(error) => PortableKeystoreError::Io(error),
+    }
+}
+
+/// Persists the auto-unlock token in the requested mode. Machine mode wraps
+/// it on-device (CNG key on Windows, native store elsewhere); folder mode
+/// wraps it with the portable folder's key file. The envelope write
+/// succeeds before the superseded mode's artifacts are cleaned up.
 pub fn store_auto_unlock_token(
     vault_path: &Path,
     vault_identity: &str,
+    mode: PortableAutoUnlockMode,
     account: &str,
     token: &str,
 ) -> Result<(), PortableKeystoreError> {
-    #[cfg(target_os = "windows")]
-    {
-        let wrapped = protect_token(vault_identity, token)?;
-        durable_write(&token_file_path(vault_path), wrapped.as_slice())
-            .map_err(PortableKeystoreError::Io)?;
-        remove_legacy_entry(account);
-        Ok(())
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = (vault_path, vault_identity);
-        legacy_store()
-            .store(account, token)
-            .map_err(|_| PortableKeystoreError::CredentialStore)
+    match mode {
+        PortableAutoUnlockMode::Folder => {
+            let key_file = key_file_path(vault_path);
+            if !key_file.exists() {
+                create_key_file(&key_file)?;
+            }
+            let (nonce, ciphertext) = wrap_token_file_mode(&key_file, token)?;
+            let envelope =
+                auto_unlock_envelope_bytes(PortableAutoUnlockMode::Folder, &nonce, &ciphertext)?;
+            durable_write(&token_file_path(vault_path), &envelope)
+                .map_err(PortableKeystoreError::Io)?;
+            post_store_cleanup(mode, vault_path, vault_identity, account);
+            Ok(())
+        }
+        PortableAutoUnlockMode::Machine => {
+            #[cfg(target_os = "windows")]
+            {
+                let wrapped = protect_token(vault_identity, token)?;
+                let envelope = auto_unlock_envelope_bytes(
+                    PortableAutoUnlockMode::Machine,
+                    "",
+                    &STANDARD.encode(wrapped.as_slice()),
+                )?;
+                durable_write(&token_file_path(vault_path), &envelope)
+                    .map_err(PortableKeystoreError::Io)?;
+                post_store_cleanup(mode, vault_path, vault_identity, account);
+                Ok(())
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                legacy_store()
+                    .store(account, token)
+                    .map_err(|_| PortableKeystoreError::CredentialStore)?;
+                post_store_cleanup(mode, vault_path, vault_identity, account);
+                Ok(())
+            }
+        }
     }
 }
 
-/// Removes the legacy credential manager entry. The deletion is best
-/// effort: a leftover entry cannot unlock the vault on its own, and
-/// `delete_auto_unlock_token` retries the cleanup when the portable
-/// keystore is removed.
-#[cfg(target_os = "windows")]
-fn remove_legacy_entry(account: &str) {
-    let _ = legacy_store().delete(account);
+// Cleans up the artifacts of the mode that just lost, after the new
+// envelope or store entry is durable. A leftover form cannot unlock the
+// vault without the matching envelope, so every cleanup is best effort.
+fn post_store_cleanup(
+    mode: PortableAutoUnlockMode,
+    vault_path: &Path,
+    vault_identity: &str,
+    account: &str,
+) {
+    match mode {
+        PortableAutoUnlockMode::Folder => {
+            // The CNG key and the native entry are superseded by the folder
+            // envelope; the user-initiated cleanup keeps both stores quiet.
+            #[cfg(target_os = "windows")]
+            let _ = delete_ksp_key(vault_identity);
+            let _ = legacy_store().delete(account);
+            let _ = vault_path;
+            #[cfg(not(target_os = "windows"))]
+            let _ = vault_identity;
+        }
+        PortableAutoUnlockMode::Machine => {
+            let _ = durable_remove(&key_file_path(vault_path));
+            // On non-Windows the machine token lives in the native store,
+            // so a folder envelope left from a previous session would still
+            // be read first; drop it and its inert key file.
+            #[cfg(not(target_os = "windows"))]
+            let _ = durable_remove(&token_file_path(vault_path));
+            let _ = (vault_identity, account);
+        }
+    }
 }
 
 /// Loads the auto-unlock token, returning `None` when automatic unlock is
-/// not configured. On Windows legacy forms are migrated once into the CNG
-/// wrapped file: the file write must succeed before the legacy source is
-/// dropped, so a failure leaves it as the fallback for the next start.
+/// not configured. The envelope declares which form wraps the token;
+/// legacy forms are migrated once into the current machine envelope. A
+/// stale credential is dropped so it cannot block the password
+/// fallback or be retried on every subsequent launch.
 pub fn take_auto_unlock_token(
     vault_path: &Path,
     vault_identity: &str,
     account: &str,
 ) -> Result<Option<Zeroizing<String>>, PortableKeystoreError> {
-    #[cfg(target_os = "windows")]
-    {
-        let path = token_file_path(vault_path);
-        match std::fs::read(&path) {
-            Ok(bytes) => {
-                let token = match classify_auto_unlock_blob(&bytes) {
-                    AutoUnlockBlobKind::Ksp => match unwrap_token(vault_identity, &bytes) {
-                        Some(token) => token,
-                        // A stale credential must not block the password
-                        // fallback or be retried on every subsequent launch.
-                        None => return Err(discard_stale_token(&path)),
-                    },
-                    AutoUnlockBlobKind::LegacyDpapi => {
+    let path = token_file_path(vault_path);
+    match std::fs::read(&path) {
+        Ok(bytes) => {
+            let token = match classify_auto_unlock_blob(&bytes) {
+                AutoUnlockBlobKind::Envelope => {
+                    let envelope = parse_auto_unlock_envelope(&bytes)?;
+                    match envelope.mode {
+                        PortableAutoUnlockMode::Folder => {
+                            match unwrap_token_file_mode(&key_file_path(vault_path), &envelope) {
+                                Some(token) => token,
+                                None => return Err(discard_stale_token(&path)),
+                            }
+                        }
+                        PortableAutoUnlockMode::Machine => {
+                            #[cfg(target_os = "windows")]
+                            {
+                                match unwrap_token(vault_identity, &envelope.ciphertext) {
+                                    Some(token) => token,
+                                    None => return Err(discard_stale_token(&path)),
+                                }
+                            }
+                            #[cfg(not(target_os = "windows"))]
+                            {
+                                // A machine envelope only ever ships in
+                                // folder form on non-Windows hosts; the
+                                // machine token lives in the native store.
+                                let _ = vault_identity;
+                                return Err(discard_stale_token(&path));
+                            }
+                        }
+                    }
+                }
+                AutoUnlockBlobKind::LegacyDpapi => {
+                    #[cfg(target_os = "windows")]
+                    {
                         let token = match legacy_dpapi_token(&bytes) {
                             Some(token) => token,
                             None => return Err(discard_stale_token(&path)),
                         };
-                        // Migrate the legacy blob into the CNG form in place;
-                        // a write failure keeps the blob as the fallback.
+                        // Migrate the legacy blob into the machine form in
+                        // place; a write failure keeps the blob as the
+                        // fallback.
                         let wrapped = protect_token(vault_identity, &token)?;
-                        durable_write(&path, wrapped.as_slice())
-                            .map_err(PortableKeystoreError::Io)?;
+                        let envelope = auto_unlock_envelope_bytes(
+                            PortableAutoUnlockMode::Machine,
+                            "",
+                            &STANDARD.encode(wrapped.as_slice()),
+                        )?;
+                        durable_write(&path, &envelope).map_err(PortableKeystoreError::Io)?;
                         token
                     }
-                    AutoUnlockBlobKind::Invalid => {
+                    #[cfg(not(target_os = "windows"))]
+                    {
+                        // DPAPI cannot run off Windows; a copied blob is
+                        // stale wherever it lands.
                         return Err(discard_stale_token(&path));
                     }
-                };
-                return Ok(Some(token));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(PortableKeystoreError::Io(error)),
+                }
+                AutoUnlockBlobKind::Invalid => {
+                    return Err(discard_stale_token(&path));
+                }
+            };
+            return Ok(Some(token));
         }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(PortableKeystoreError::Io(error)),
+    }
+    #[cfg(target_os = "windows")]
+    {
+        // The token file is absent, so the legacy credential-manager entry
+        // is read once and migrated into the machine envelope. This
+        // upgrade path is the only credential-manager reader outside of
+        // user-initiated actions.
         let Some(token) = legacy_store()
             .get(account)
             .map_err(|_| PortableKeystoreError::CredentialStore)?
@@ -178,25 +336,39 @@ pub fn take_auto_unlock_token(
             return Ok(None);
         };
         let wrapped = protect_token(vault_identity, &token)?;
-        durable_write(&path, wrapped.as_slice()).map_err(PortableKeystoreError::Io)?;
-        remove_legacy_entry(account);
+        let envelope = auto_unlock_envelope_bytes(
+            PortableAutoUnlockMode::Machine,
+            "",
+            &STANDARD.encode(wrapped.as_slice()),
+        )?;
+        durable_write(&path, &envelope).map_err(PortableKeystoreError::Io)?;
+        // Best effort: a leftover entry cannot unlock the vault on its own.
+        let _ = legacy_store().delete(account);
         Ok(Some(token))
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (vault_path, vault_identity);
+        let _ = vault_identity;
         legacy_store()
             .get(account)
             .map_err(|_| PortableKeystoreError::CredentialStore)
     }
 }
 
-/// Reports whether an auto-unlock token exists without loading it.
+/// Reports whether an auto-unlock token exists without loading it. On
+/// Windows the token file is the single source of truth; the legacy
+/// credential-manager probe stays out of the status path so the common
+/// flow makes no credential-manager calls.
 pub fn auto_unlock_token_exists(
     vault_path: &Path,
     account: &str,
 ) -> Result<bool, PortableKeystoreError> {
     #[cfg(target_os = "windows")]
+    {
+        let _ = account;
+        Ok(token_file_path(vault_path).exists())
+    }
+    #[cfg(not(target_os = "windows"))]
     {
         if token_file_path(vault_path).exists() {
             return Ok(true);
@@ -205,20 +377,47 @@ pub fn auto_unlock_token_exists(
             .exists(account)
             .map_err(|_| PortableKeystoreError::CredentialStore)
     }
+}
+
+/// The mode that wraps the stored token, for display. Windows reads the
+/// token file only: the status path never probes the credential manager.
+/// Non-Windows hosts fall back to the native store when no envelope file
+/// exists.
+pub fn auto_unlock_token_mode(
+    vault_path: &Path,
+    account: &str,
+) -> Result<Option<PortableAutoUnlockMode>, PortableKeystoreError> {
+    match std::fs::read(&token_file_path(vault_path)) {
+        Ok(bytes) => {
+            return Ok(match classify_auto_unlock_blob(&bytes) {
+                AutoUnlockBlobKind::Envelope => Some(parse_auto_unlock_envelope(&bytes)?.mode),
+                AutoUnlockBlobKind::LegacyDpapi => Some(PortableAutoUnlockMode::Machine),
+                AutoUnlockBlobKind::Invalid => None,
+            });
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(PortableKeystoreError::Io(error)),
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = account;
+        Ok(None)
+    }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = vault_path;
-        legacy_store()
+        let exists = legacy_store()
             .exists(account)
-            .map_err(|_| PortableKeystoreError::CredentialStore)
+            .map_err(|_| PortableKeystoreError::CredentialStore)?;
+        Ok(exists.then_some(PortableAutoUnlockMode::Machine))
     }
 }
 
 /// Removes every stored form of the auto-unlock token. On Windows the
-/// legacy credential manager entry is deleted before the file because a
-/// surviving entry would be re-migrated into the file on the next start
-/// and re-enable auto-unlock. The CNG key cannot unlock a missing blob,
-/// so it is cleaned up best effort.
+/// legacy credential-manager entry and the CNG key are cleaned up best
+/// effort; the file removal is the hard step because a surviving blob
+/// would re-enable auto-unlock on the next start. If the credential-manager
+/// cleanup itself fails, the startup migration can restore that entry into
+/// the token file on a later start, re-enabling auto-unlock.
 pub fn delete_auto_unlock_token(
     vault_path: &Path,
     vault_identity: Option<&str>,
@@ -226,21 +425,28 @@ pub fn delete_auto_unlock_token(
 ) -> Result<(), PortableKeystoreError> {
     #[cfg(target_os = "windows")]
     {
-        legacy_store()
-            .delete(account)
-            .map_err(|_| PortableKeystoreError::CredentialStore)?;
+        // Best effort: an offline credential store must not block a disable
+        // whose authoritative form is the file.
+        let _ = legacy_store().delete(account);
         if let Some(vault_identity) = vault_identity {
             let _ = delete_ksp_key(vault_identity);
         }
+        // The folder-mode key file is inert without the envelope.
+        let _ = durable_remove(&key_file_path(vault_path));
         durable_remove(&token_file_path(vault_path)).map_err(PortableKeystoreError::Io)?;
         Ok(())
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (vault_path, vault_identity);
+        let _ = vault_identity;
         legacy_store()
             .delete(account)
-            .map_err(|_| PortableKeystoreError::CredentialStore)
+            .map_err(|_| PortableKeystoreError::CredentialStore)?;
+        // The folder-mode artifacts are inert once the native entry is
+        // gone; their removal must not block the disable.
+        let _ = durable_remove(&key_file_path(vault_path));
+        let _ = durable_remove(&token_file_path(vault_path));
+        Ok(())
     }
 }
 
@@ -257,27 +463,63 @@ pub fn delete_stale_auto_unlock_key(vault_identity: &str) {
 #[cfg(not(target_os = "windows"))]
 pub fn delete_stale_auto_unlock_key(_vault_identity: &str) {}
 
-#[cfg(target_os = "windows")]
-fn token_file_path(vault_path: &Path) -> std::path::PathBuf {
-    vault_path.with_extension(AUTO_UNLOCK_TOKEN_FILE_SUFFIX)
+// ---------------- folder-mode wrapping, all platforms ----------------
+
+// Creates the random per-folder key. The key persists on disk by design
+// (that is the folder mode's trade-off), so the owner is a zeroizing
+// container and the on-disk bytes are wiped from memory at drop.
+fn create_key_file(key_file: &Path) -> Result<(), PortableKeystoreError> {
+    let mut key = Zeroizing::new([0u8; FILE_MODE_KEY_LEN]);
+    rand::rngs::OsRng.fill_bytes(&mut *key);
+    durable_write(key_file, key.as_slice()).map_err(PortableKeystoreError::Io)?;
+    Ok(())
 }
 
-// CNG key names are per account, so a short stable prefix keeps the vault's
-// keys away from unrelated applications.
-#[cfg(target_os = "windows")]
-fn ksp_key_name(vault_identity: &str) -> String {
-    format!("OxideTerm.AutoUnlock.{vault_identity}")
-}
-
-// Reports dropping a stale blob. The caller must not claim the removal when
-// the blob still exists.
-#[cfg(target_os = "windows")]
-fn discard_stale_token(path: &Path) -> PortableKeystoreError {
-    match durable_remove(path) {
-        Ok(()) => PortableKeystoreError::InvalidAutoUnlockCredential,
-        Err(error) => PortableKeystoreError::Io(error),
+fn wrap_token_file_mode(
+    key_file: &Path,
+    token: &str,
+) -> Result<(String, String), PortableKeystoreError> {
+    // The read key file is a temporary secret owner and is wiped at drop.
+    let key_bytes = Zeroizing::new(std::fs::read(key_file).map_err(PortableKeystoreError::Io)?);
+    if key_bytes.len() != FILE_MODE_KEY_LEN {
+        return Err(PortableKeystoreError::InvalidAutoUnlockCredential);
     }
+    let cipher = ChaCha20Poly1305::new_from_slice(key_bytes.as_slice())
+        .map_err(|_| PortableKeystoreError::Crypto)?;
+    let mut nonce = [0u8; FILE_MODE_NONCE_LEN];
+    rand::rngs::OsRng.fill_bytes(&mut nonce);
+    let ciphertext = cipher
+        .encrypt(Nonce::from_slice(&nonce), token.as_bytes())
+        .map_err(|_| PortableKeystoreError::Crypto)?;
+    Ok((STANDARD.encode(nonce), STANDARD.encode(ciphertext)))
 }
+
+fn unwrap_token_file_mode(
+    key_file: &Path,
+    envelope: &AutoUnlockEnvelope,
+) -> Option<Zeroizing<String>> {
+    // The read key file is a temporary secret owner and is wiped at drop.
+    let key_bytes = Zeroizing::new(std::fs::read(key_file).ok()?);
+    if key_bytes.len() != FILE_MODE_KEY_LEN {
+        return None;
+    }
+    let nonce = STANDARD.decode(&envelope.nonce).ok()?;
+    if nonce.len() != FILE_MODE_NONCE_LEN {
+        return None;
+    }
+    let ciphertext = STANDARD.decode(&envelope.ciphertext).ok()?;
+    let cipher = ChaCha20Poly1305::new_from_slice(key_bytes.as_slice()).ok()?;
+    let plaintext = Zeroizing::new(
+        cipher
+            .decrypt(Nonce::from_slice(&nonce), ciphertext.as_ref())
+            .ok()?,
+    );
+    std::str::from_utf8(plaintext.as_slice())
+        .ok()
+        .map(|text| Zeroizing::new(text.to_owned()))
+}
+
+// ---------------- Windows CNG machine-mode wrapping ----------------
 
 // Opens the user's CNG key store and returns the vault's persisted key.
 // The provider handle is released on every path before returning.
@@ -383,6 +625,13 @@ fn ksp_key(vault_identity: &str, create: bool) -> Result<NCRYPT_KEY_HANDLE, Port
     outcome
 }
 
+// CNG key names are per account, so a short stable prefix keeps the vault's
+// keys away from unrelated applications.
+#[cfg(target_os = "windows")]
+fn ksp_key_name(vault_identity: &str) -> String {
+    format!("OxideTerm.AutoUnlock.{vault_identity}")
+}
+
 /// Wraps the token with the vault's CNG key. The caller owns the key and
 /// releases it through `Free` after use.
 #[cfg(target_os = "windows")]
@@ -419,7 +668,11 @@ fn protect_token(
 /// failure is reported as `None` so the caller can drop the blob and keep
 /// the password fallback.
 #[cfg(target_os = "windows")]
-fn unwrap_token(vault_identity: &str, ciphertext: &[u8]) -> Option<Zeroizing<String>> {
+fn unwrap_token(vault_identity: &str, ciphertext_b64: &str) -> Option<Zeroizing<String>> {
+    let ciphertext = STANDARD.decode(ciphertext_b64).ok()?;
+    if ciphertext.len() != NCRYPT_RSA_CIPHERTEXT_LEN {
+        return None;
+    }
     let attempt = || -> Option<Zeroizing<String>> {
         let mut key = ksp_key(vault_identity, false).ok()?;
         let padding = BCRYPT_PKCS1_PADDING_INFO {
@@ -430,7 +683,7 @@ fn unwrap_token(vault_identity: &str, ciphertext: &[u8]) -> Option<Zeroizing<Str
         let outcome = unsafe {
             NCryptDecrypt(
                 key,
-                Some(ciphertext),
+                Some(ciphertext.as_slice()),
                 Some(&padding as *const BCRYPT_PKCS1_PADDING_INFO as *const core::ffi::c_void),
                 Some(&mut plaintext),
                 &mut read,
@@ -520,6 +773,8 @@ fn unprotect_blob(blob: &mut [u8], entropy: &mut [u8]) -> Option<CRYPT_INTEGER_B
     unprotected.is_ok().then_some(output_blob)
 }
 
+// ---------------- tests ----------------
+
 #[cfg(all(test, target_os = "windows"))]
 mod tests {
     use super::*;
@@ -543,11 +798,16 @@ mod tests {
     #[test]
     fn token_file_replaces_the_vault_extension() {
         let vault = Path::new("C:\\OxideTerm").join(PORTABLE_KEYSTORE_FILENAME);
-        let path = token_file_path(&vault);
         // The directory is preserved and only the extension is swapped.
         assert_eq!(
-            path,
+            token_file_path(&vault),
             std::path::Path::new("C:\\OxideTerm\\keystore.autounlock")
+        );
+        // The folder-mode key file sits beside the vault under its own
+        // suffix, so it travels with the portable folder.
+        assert_eq!(
+            key_file_path(&vault),
+            std::path::Path::new("C:\\OxideTerm\\keystore.unlockkey")
         );
     }
 
@@ -558,18 +818,31 @@ mod tests {
     }
 
     #[test]
-    fn ksp_wrap_round_trip_preserves_the_token() {
+    fn machine_wrap_round_trip_preserves_the_token() {
         let (_temp, vault) = temp_vault();
         let identity = "v2-test-round-trip";
-        store_auto_unlock_token(&vault, identity, "acct", TOKEN).unwrap();
+        store_auto_unlock_token(
+            &vault,
+            identity,
+            PortableAutoUnlockMode::Machine,
+            "acct",
+            TOKEN,
+        )
+        .unwrap();
         let taken = take_auto_unlock_token(&vault, identity, "acct")
             .unwrap()
             .expect("stored token");
         assert_eq!(taken.as_str(), TOKEN);
-        // The file now holds the wrapped form, not a legacy one.
+        // The file now holds the machine envelope, not a legacy form.
         assert_eq!(
             classify_auto_unlock_blob(&std::fs::read(token_file_path(&vault)).unwrap()),
-            AutoUnlockBlobKind::Ksp
+            AutoUnlockBlobKind::Envelope
+        );
+        assert_eq!(
+            parse_auto_unlock_envelope(&std::fs::read(token_file_path(&vault)).unwrap())
+                .unwrap()
+                .mode,
+            PortableAutoUnlockMode::Machine
         );
         delete_auto_unlock_token(&vault, Some(identity), "acct").unwrap();
         assert!(!token_file_path(&vault).exists());
@@ -579,10 +852,24 @@ mod tests {
     fn re_store_reuses_the_leftover_key() {
         let (_temp, vault) = temp_vault();
         let identity = "v2-test-leftover-key";
-        store_auto_unlock_token(&vault, identity, "acct", TOKEN).unwrap();
+        store_auto_unlock_token(
+            &vault,
+            identity,
+            PortableAutoUnlockMode::Machine,
+            "acct",
+            TOKEN,
+        )
+        .unwrap();
         // Simulate an interrupted store: the key exists, the blob is gone.
         durable_remove(&token_file_path(&vault)).unwrap();
-        store_auto_unlock_token(&vault, identity, "acct", TOKEN).unwrap();
+        store_auto_unlock_token(
+            &vault,
+            identity,
+            PortableAutoUnlockMode::Machine,
+            "acct",
+            TOKEN,
+        )
+        .unwrap();
         let taken = take_auto_unlock_token(&vault, identity, "acct")
             .unwrap()
             .expect("stored token");
@@ -591,7 +878,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_dpapi_blob_is_migrated_to_the_ksp_form() {
+    fn legacy_dpapi_blob_is_migrated_to_the_machine_envelope() {
         let (_temp, vault) = temp_vault();
         let identity = "v2-test-dpapi-migration";
         let blob = dpapi_protect_for_test(TOKEN);
@@ -605,21 +892,28 @@ mod tests {
             .unwrap()
             .expect("migrated token");
         assert_eq!(taken.as_str(), TOKEN);
-        // The wrapped form replaced the legacy blob in place.
+        // The machine envelope replaced the legacy blob in place.
         assert_eq!(
             classify_auto_unlock_blob(&std::fs::read(token_file_path(&vault)).unwrap()),
-            AutoUnlockBlobKind::Ksp
+            AutoUnlockBlobKind::Envelope
         );
         delete_auto_unlock_token(&vault, Some(identity), "acct").unwrap();
     }
 
     #[test]
-    fn stale_ksp_blob_falls_back_to_the_password_prompt() {
+    fn stale_machine_blob_falls_back_to_the_password_prompt() {
         let (_temp, vault) = temp_vault();
         let identity = "v2-test-stale-blob";
-        store_auto_unlock_token(&vault, identity, "acct", TOKEN).unwrap();
-        // Simulate the blob outliving its key, as after a lost profile or
-        // a move to another machine.
+        store_auto_unlock_token(
+            &vault,
+            identity,
+            PortableAutoUnlockMode::Machine,
+            "acct",
+            TOKEN,
+        )
+        .unwrap();
+        // Simulate the envelope outliving its key, as after a lost profile
+        // or a move to another machine.
         delete_stale_auto_unlock_key(identity);
         assert!(matches!(
             take_auto_unlock_token(&vault, identity, "acct"),
@@ -629,10 +923,48 @@ mod tests {
     }
 
     #[test]
+    fn machine_store_cleans_up_the_folder_key_file() {
+        let (_temp, vault) = temp_vault();
+        let identity = "v2-test-mode-switch";
+        store_auto_unlock_token(
+            &vault,
+            identity,
+            PortableAutoUnlockMode::Folder,
+            "acct",
+            TOKEN,
+        )
+        .unwrap();
+        assert!(key_file_path(&vault).exists());
+        store_auto_unlock_token(
+            &vault,
+            identity,
+            PortableAutoUnlockMode::Machine,
+            "acct",
+            TOKEN,
+        )
+        .unwrap();
+        // The CNG key now owns the token, so the superseded folder key is
+        // dropped instead of outliving its envelope.
+        assert!(!key_file_path(&vault).exists());
+        let taken = take_auto_unlock_token(&vault, identity, "acct")
+            .unwrap()
+            .expect("stored token");
+        assert_eq!(taken.as_str(), TOKEN);
+        delete_auto_unlock_token(&vault, Some(identity), "acct").unwrap();
+    }
+
+    #[test]
     fn delete_leaves_no_unlockable_form() {
         let (_temp, vault) = temp_vault();
         let identity = "v2-test-delete";
-        store_auto_unlock_token(&vault, identity, "acct", TOKEN).unwrap();
+        store_auto_unlock_token(
+            &vault,
+            identity,
+            PortableAutoUnlockMode::Machine,
+            "acct",
+            TOKEN,
+        )
+        .unwrap();
         delete_auto_unlock_token(&vault, Some(identity), "acct").unwrap();
         // No surviving file, key, or credential-manager form can re-enable
         // automatic unlock after a disable.
@@ -683,32 +1015,130 @@ mod tests {
     }
 }
 
-// The classifier is platform-independent, so it runs on every CI host,
-// not only where the CNG store exists.
+// The classifier and the folder-mode wrap are platform-independent, so
+// they run on every CI host, not only where the CNG store exists.
 #[cfg(test)]
 mod blob_tests {
-    use super::{AutoUnlockBlobKind, DPAPI_BLOB_MAGIC, classify_auto_unlock_blob};
+    use super::{
+        AUTO_UNLOCK_ENVELOPE_FORMAT, AUTO_UNLOCK_ENVELOPE_VERSION, AutoUnlockBlobKind,
+        DPAPI_BLOB_MAGIC, FILE_MODE_KEY_LEN, PortableAutoUnlockMode, PortableKeystoreError,
+        auto_unlock_envelope_bytes, classify_auto_unlock_blob, key_file_path,
+        store_auto_unlock_token, take_auto_unlock_token, token_file_path,
+    };
+    use crate::PORTABLE_KEYSTORE_FILENAME;
+
+    // The base64 shape every real token takes: the encoded 32-byte
+    // derived key.
+    const TOKEN: &str = "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFh";
+
+    fn envelope_bytes(mode: PortableAutoUnlockMode, nonce: &str, ciphertext: &str) -> Vec<u8> {
+        auto_unlock_envelope_bytes(mode, nonce, ciphertext).unwrap()
+    }
 
     #[test]
-    fn blob_classifier_dispatches_on_magic_and_length() {
-        // The DPAPI form is recognized by its magic even at the RSA
-        // length, where the two forms would otherwise be indistinguishable.
-        let mut dpapi_at_rsa_length = DPAPI_BLOB_MAGIC.to_vec();
-        dpapi_at_rsa_length.resize(256, 0);
+    fn blob_classifier_dispatches_on_envelope_and_magic() {
+        // A valid JSON envelope in either mode is the wrapped form.
+        for mode in [
+            PortableAutoUnlockMode::Machine,
+            PortableAutoUnlockMode::Folder,
+        ] {
+            assert_eq!(
+                classify_auto_unlock_blob(&envelope_bytes(mode, "nonce", "ct")),
+                AutoUnlockBlobKind::Envelope
+            );
+        }
+        // An envelope claiming an unknown mode is corrupt, not a new
+        // format: it must classify as invalid, not be guessed.
+        let unknown_mode = serde_json::to_vec(&serde_json::json!({
+            "format": AUTO_UNLOCK_ENVELOPE_FORMAT,
+            "version": AUTO_UNLOCK_ENVELOPE_VERSION,
+            "mode": "portable",
+            "nonce": "",
+            "ciphertext": ""
+        }))
+        .unwrap();
         assert_eq!(
-            classify_auto_unlock_blob(&dpapi_at_rsa_length),
+            classify_auto_unlock_blob(&unknown_mode),
+            AutoUnlockBlobKind::Invalid
+        );
+        // The DPAPI form is recognized by its magic even at arbitrary
+        // lengths, where it would otherwise be indistinguishable.
+        let mut dpapi = DPAPI_BLOB_MAGIC.to_vec();
+        dpapi.resize(512, 0);
+        assert_eq!(
+            classify_auto_unlock_blob(&dpapi),
             AutoUnlockBlobKind::LegacyDpapi
         );
-
-        // An RSA-length blob without the magic is the wrapped form.
-        let mut wrapped = vec![0u8; 256];
-        wrapped[0] = 1;
-        assert_eq!(classify_auto_unlock_blob(&wrapped), AutoUnlockBlobKind::Ksp);
-
         // Anything else is corrupt and must not be guessed.
         assert_eq!(
             classify_auto_unlock_blob(&[1, 2, 3]),
             AutoUnlockBlobKind::Invalid
         );
+    }
+
+    #[test]
+    fn folder_mode_wrap_round_trip_preserves_the_token() {
+        let temp = tempfile::tempdir().unwrap();
+        let vault = temp.path().join(PORTABLE_KEYSTORE_FILENAME);
+        store_auto_unlock_token(
+            &vault,
+            "v2-test-folder",
+            PortableAutoUnlockMode::Folder,
+            "acct",
+            TOKEN,
+        )
+        .unwrap();
+        // The key file that makes the token travel lives beside the vault.
+        assert_eq!(
+            std::fs::read(key_file_path(&vault)).unwrap().len(),
+            FILE_MODE_KEY_LEN
+        );
+        let taken = take_auto_unlock_token(&vault, "v2-test-folder", "acct")
+            .unwrap()
+            .expect("stored token");
+        assert_eq!(taken.as_str(), TOKEN);
+        assert_eq!(
+            classify_auto_unlock_blob(&std::fs::read(token_file_path(&vault)).unwrap()),
+            AutoUnlockBlobKind::Envelope
+        );
+        assert_eq!(
+            super::parse_auto_unlock_envelope(&std::fs::read(token_file_path(&vault)).unwrap())
+                .unwrap()
+                .mode,
+            PortableAutoUnlockMode::Folder
+        );
+        // The disable sweep touches the native secret store on non-Windows
+        // hosts, where a headless CI runner has none; only the Windows CI
+        // host exercises the full cleanup.
+        #[cfg(target_os = "windows")]
+        {
+            super::delete_auto_unlock_token(&vault, Some("v2-test-folder"), "acct").unwrap();
+            // Both the envelope and its key file are gone after a disable.
+            assert!(!token_file_path(&vault).exists());
+            assert!(!key_file_path(&vault).exists());
+        }
+    }
+
+    #[test]
+    fn folder_mode_falls_back_when_the_key_file_is_missing() {
+        let temp = tempfile::tempdir().unwrap();
+        let vault = temp.path().join(PORTABLE_KEYSTORE_FILENAME);
+        store_auto_unlock_token(
+            &vault,
+            "v2-test-stale-folder",
+            PortableAutoUnlockMode::Folder,
+            "acct",
+            TOKEN,
+        )
+        .unwrap();
+        // The key file was lost (or the folder was copied to a host where
+        // it never existed): the envelope must be dropped, not retried on
+        // every launch.
+        std::fs::remove_file(key_file_path(&vault)).unwrap();
+        assert!(matches!(
+            take_auto_unlock_token(&vault, "v2-test-stale-folder", "acct"),
+            Err(PortableKeystoreError::InvalidAutoUnlockCredential)
+        ));
+        assert!(!token_file_path(&vault).exists());
     }
 }

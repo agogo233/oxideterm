@@ -219,6 +219,10 @@ impl SettingsWorkspaceEntity {
         self.portable_action_error.as_deref()
     }
 
+    pub fn portable_auto_unlock_error(&self) -> Option<PortableAutoUnlockErrorTag> {
+        self.portable_auto_unlock_error
+    }
+
     pub fn portable_auto_unlock_pending(&self) -> bool {
         self.portable_action_pending == Some(PortableSettingsAction::AutoUnlock)
     }
@@ -227,7 +231,30 @@ impl SettingsWorkspaceEntity {
         &mut self,
         runtime: std::sync::Arc<tokio::runtime::Runtime>,
         enabled: bool,
-        action_error: String,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use oxideterm_portable_runtime::keystore::PortableAutoUnlockMode;
+        let apply = if enabled {
+            PortableAutoUnlockApply::Enable(PortableAutoUnlockMode::Machine)
+        } else {
+            PortableAutoUnlockApply::Disable
+        };
+        self.apply_portable_auto_unlock(runtime, apply, cx)
+    }
+
+    pub fn set_portable_auto_unlock_mode(
+        &mut self,
+        runtime: std::sync::Arc<tokio::runtime::Runtime>,
+        mode: oxideterm_portable_runtime::keystore::PortableAutoUnlockMode,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.apply_portable_auto_unlock(runtime, PortableAutoUnlockApply::Enable(mode), cx)
+    }
+
+    fn apply_portable_auto_unlock(
+        &mut self,
+        runtime: std::sync::Arc<tokio::runtime::Runtime>,
+        apply: PortableAutoUnlockApply,
         cx: &mut Context<Self>,
     ) -> bool {
         if self.portable_action_pending.is_some() {
@@ -235,27 +262,37 @@ impl SettingsWorkspaceEntity {
         }
         self.portable_action_pending = Some(PortableSettingsAction::AutoUnlock);
         self.portable_action_error = None;
+        self.portable_auto_unlock_error = None;
         self.portable_action_task = Some(cx.spawn(async move |settings, cx| {
+            use oxideterm_portable_runtime::keystore::PortableKeystoreError;
             let result = runtime
-                .spawn_blocking(move || {
-                    if enabled {
-                        oxideterm_portable_runtime::keystore::enable_portable_auto_unlock()
-                    } else {
+                .spawn_blocking(move || match apply {
+                    PortableAutoUnlockApply::Disable => {
                         oxideterm_portable_runtime::keystore::disable_portable_auto_unlock()
+                    }
+                    PortableAutoUnlockApply::Enable(mode) => {
+                        oxideterm_portable_runtime::keystore::enable_portable_auto_unlock(mode)
                     }
                 })
                 .await
-                .map_err(|_| ())
-                .and_then(|result| result.map_err(|_| ()));
+                // A task abort is rare enough to fold into the generic class
+                // instead of a dedicated tag.
+                .map_err(|_| PortableKeystoreError::Crypto)
+                .and_then(|result| result);
             let _ = settings.update(cx, |settings, cx| {
                 settings.portable_action_task = None;
                 settings.portable_action_pending = None;
                 match result {
                     Ok(()) => {
-                        settings.portable_action_error = None;
                         settings.invalidate_portable_status(cx);
                     }
-                    Err(()) => settings.portable_action_error = Some(action_error),
+                    Err(error) => {
+                        // The error display names the failure class only, so
+                        // it stays log-safe without credential detail.
+                        tracing::warn!(error = %error, "portable auto-unlock action failed");
+                        settings.portable_auto_unlock_error =
+                            Some(portable_auto_unlock_error_tag(&error));
+                    }
                 }
                 cx.notify();
             });
@@ -281,5 +318,26 @@ impl SettingsWorkspaceEntity {
         zeroize::Zeroize::zeroize(&mut *self.portable_current_password);
         zeroize::Zeroize::zeroize(&mut *self.portable_new_password);
         zeroize::Zeroize::zeroize(&mut *self.portable_confirm_password);
+    }
+}
+
+/// Which backend action the auto-unlock toggle is waiting on.
+enum PortableAutoUnlockApply {
+    Disable,
+    Enable(oxideterm_portable_runtime::keystore::PortableAutoUnlockMode),
+}
+
+/// Maps a backend failure to the tag the render layer translates; the tag
+/// never carries the error's text, so no file path can reach the UI.
+fn portable_auto_unlock_error_tag(
+    error: &oxideterm_portable_runtime::keystore::PortableKeystoreError,
+) -> PortableAutoUnlockErrorTag {
+    use oxideterm_portable_runtime::keystore::PortableKeystoreError;
+    match error {
+        PortableKeystoreError::CredentialStore
+        | PortableKeystoreError::InvalidAutoUnlockCredential => PortableAutoUnlockErrorTag::Storage,
+        PortableKeystoreError::Io(_) => PortableAutoUnlockErrorTag::Io,
+        PortableKeystoreError::Locked => PortableAutoUnlockErrorTag::Locked,
+        _ => PortableAutoUnlockErrorTag::Other,
     }
 }

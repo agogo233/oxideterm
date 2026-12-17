@@ -217,11 +217,12 @@ fn hash_settings_section_layout(
                 portable.refresh_pending.hash(hasher);
                 portable.error.is_some().hash(hasher);
                 portable.exportable_secret_count.hash(hasher);
+                state.portable_auto_unlock_error().hash(hasher);
                 if let Some(status) = portable.status.as_ref() {
                     status.is_portable.hash(hasher);
                     format!("{:?}", status.status).hash(hasher);
                     status.is_unlocked.hash(hasher);
-                    status.auto_unlock_enabled.hash(hasher);
+                    status.auto_unlock_mode.hash(hasher);
                 }
             }
         }
@@ -313,11 +314,12 @@ fn hash_settings_section_layout(
             portable.refresh_pending.hash(hasher);
             portable.error.is_some().hash(hasher);
             portable.exportable_secret_count.hash(hasher);
+            state.portable_auto_unlock_error().hash(hasher);
             if let Some(status) = portable.status.as_ref() {
                 status.is_portable.hash(hasher);
                 format!("{:?}", status.status).hash(hasher);
                 status.is_unlocked.hash(hasher);
-                status.auto_unlock_enabled.hash(hasher);
+                status.auto_unlock_mode.hash(hasher);
             }
         }
         _ => {}

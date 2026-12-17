@@ -11,6 +11,7 @@ impl WorkspaceApp {
         use oxideterm_gpui_settings_view::portable_runtime::PortableSettingsRequest::*;
         match request {
             ToggleAutoUnlock(enabled) => self.set_portable_auto_unlock_enabled(enabled, cx),
+            SelectAutoUnlockMode(mode) => self.set_portable_auto_unlock_mode(mode, cx),
             ChangePassword => self.open_portable_password_change_dialog(cx),
             Export => self.open_oxide_export_portable_migration_dialog(cx),
             Import => self.open_oxide_import_portable_migration_dialog(cx),
@@ -108,11 +109,19 @@ impl WorkspaceApp {
         cx: &mut Context<Self>,
     ) {
         let runtime = self.forwarding_runtime.clone();
-        let action_error = self
-            .i18n
-            .t("settings_view.general.portable_auto_unlock_action_failed");
         self.settings_workspace.update(cx, |settings, cx| {
-            settings.set_portable_auto_unlock_enabled(runtime, enabled, action_error, cx);
+            settings.set_portable_auto_unlock_enabled(runtime, enabled, cx);
+        });
+    }
+
+    pub(in crate::workspace) fn set_portable_auto_unlock_mode(
+        &mut self,
+        mode: oxideterm_portable_runtime::keystore::PortableAutoUnlockMode,
+        cx: &mut Context<Self>,
+    ) {
+        let runtime = self.forwarding_runtime.clone();
+        self.settings_workspace.update(cx, |settings, cx| {
+            settings.set_portable_auto_unlock_mode(runtime, mode, cx);
         });
     }
 }

@@ -73,6 +73,17 @@ pub enum PortableSettingsAction {
     ChangePassword,
 }
 
+/// Which backend failure class a portable auto-unlock action hit. The
+/// render layer maps the tag to a localized message, so the stored value
+/// stays free of backend detail and of any file path the error may carry.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum PortableAutoUnlockErrorTag {
+    Storage,
+    Io,
+    Locked,
+    Other,
+}
+
 pub fn settings_store_modified_time(path: &std::path::Path) -> Option<std::time::SystemTime> {
     std::fs::metadata(path)
         .and_then(|metadata| metadata.modified())
@@ -433,6 +444,7 @@ pub struct SettingsWorkspaceEntity {
     vault_action_task: Option<Task<()>>,
     pub portable_action_pending: Option<PortableSettingsAction>,
     pub portable_action_error: Option<String>,
+    pub portable_auto_unlock_error: Option<PortableAutoUnlockErrorTag>,
     pub portable_current_password: Zeroizing<String>,
     pub portable_new_password: Zeroizing<String>,
     pub portable_confirm_password: Zeroizing<String>,
@@ -674,6 +686,7 @@ impl SettingsWorkspaceEntity {
             vault_action_task: None,
             portable_action_pending: None,
             portable_action_error: None,
+            portable_auto_unlock_error: None,
             portable_current_password: Zeroizing::new(String::new()),
             portable_new_password: Zeroizing::new(String::new()),
             portable_confirm_password: Zeroizing::new(String::new()),

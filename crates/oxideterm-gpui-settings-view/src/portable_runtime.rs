@@ -53,6 +53,7 @@ fn portable_status_badge_color(
 #[derive(Clone, Copy)]
 pub enum PortableSettingsRequest {
     ToggleAutoUnlock(bool),
+    SelectAutoUnlockMode(oxideterm_portable_runtime::keystore::PortableAutoUnlockMode),
     ChangePassword,
     Export,
     Import,
@@ -268,11 +269,19 @@ impl PortableSettingsPage<'_> {
         &self,
         status: &oxideterm_portable_runtime::PortableStatusSnapshot,
     ) -> AnyElement {
+        use oxideterm_portable_runtime::keystore::PortableAutoUnlockMode;
         let can_change_password = status.is_unlocked;
-        let auto_unlock_enabled = status.auto_unlock_enabled;
+        let auto_unlock_mode = status
+            .auto_unlock_mode
+            .unwrap_or(PortableAutoUnlockMode::Machine);
+        let auto_unlock_enabled = status.auto_unlock_mode.is_some();
         let auto_unlock_pending = self.state.portable_auto_unlock_pending();
         let can_toggle_auto_unlock = status.is_unlocked && !auto_unlock_pending;
-        let action_error = self.state.portable_action_error().map(str::to_owned);
+        // The classified auto-unlock error wins over the generic action
+        // error so the user sees why the storage write failed.
+        let error_text = self
+            .portable_auto_unlock_error_text()
+            .or_else(|| self.state.portable_action_error().map(str::to_owned));
         div()
             .w_full()
             .flex()
@@ -289,15 +298,7 @@ impl PortableSettingsPage<'_> {
                             self.tokens.ui.text,
                             Some(gpui::FontWeight::MEDIUM),
                         ),
-                        Some(
-                            self.portable_settings_text(
-                                self.i18n
-                                    .t("settings_view.general.portable_auto_unlock_hint"),
-                                self.tokens.metrics.ui_text_xs,
-                                self.tokens.ui.text_muted,
-                                None,
-                            ),
-                        ),
+                        None,
                         checkbox_with(
                             &self.tokens,
                             "portable-auto-unlock",
@@ -318,6 +319,28 @@ impl PortableSettingsPage<'_> {
                                 !auto_unlock_enabled,
                             )),
                         )
+                    })
+                    .when(auto_unlock_enabled, |row| {
+                        // Mode choice nests under the master switch: it only
+                        // applies while automatic unlock is on.
+                        row.child(
+                            div()
+                                .w_full()
+                                .pl(px(24.0))
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(self.portable_auto_unlock_mode_row(
+                                    PortableAutoUnlockMode::Machine,
+                                    auto_unlock_mode,
+                                    can_toggle_auto_unlock,
+                                ))
+                                .child(self.portable_auto_unlock_mode_row(
+                                    PortableAutoUnlockMode::Folder,
+                                    auto_unlock_mode,
+                                    can_toggle_auto_unlock,
+                                )),
+                        )
                     }),
             )
             .child(
@@ -337,7 +360,7 @@ impl PortableSettingsPage<'_> {
                         ),
                     ),
             )
-            .when_some(action_error, |group, error| {
+            .when_some(error_text, |group, error| {
                 group.child(self.settings_callout(
                     SettingsCalloutTone::Error,
                     Some("lucide/alert-circle.svg"),
@@ -345,6 +368,84 @@ impl PortableSettingsPage<'_> {
                 ))
             })
             .into_any_element()
+    }
+
+    fn portable_auto_unlock_mode_row(
+        &self,
+        mode: oxideterm_portable_runtime::keystore::PortableAutoUnlockMode,
+        current_mode: oxideterm_portable_runtime::keystore::PortableAutoUnlockMode,
+        interactive: bool,
+    ) -> AnyElement {
+        use oxideterm_portable_runtime::keystore::PortableAutoUnlockMode;
+        let checked = current_mode == mode;
+        let (label_key, hint_key, checkbox_id) = match mode {
+            PortableAutoUnlockMode::Machine => (
+                "settings_view.general.portable_auto_unlock_mode_device",
+                "settings_view.general.portable_auto_unlock_hint",
+                "portable-auto-unlock-mode-machine",
+            ),
+            PortableAutoUnlockMode::Folder => (
+                "settings_view.general.portable_auto_unlock_mode_folder",
+                "settings_view.general.portable_auto_unlock_mode_folder_hint",
+                "portable-auto-unlock-mode-folder",
+            ),
+        };
+        let row = div().w_full().child(crate::settings_row(
+            &self.tokens,
+            self.portable_settings_text(
+                self.i18n.t(label_key),
+                self.tokens.metrics.ui_text_xs,
+                self.tokens.ui.text,
+                None,
+            ),
+            Some(self.portable_settings_text(
+                self.i18n.t(hint_key),
+                self.tokens.metrics.ui_text_xs,
+                self.tokens.ui.text_muted,
+                None,
+            )),
+            checkbox_with(
+                &self.tokens,
+                checkbox_id,
+                String::new(),
+                checked,
+                CheckboxOptions {
+                    disabled: !interactive,
+                    ..CheckboxOptions::default()
+                },
+            )
+            .into_any_element(),
+        ));
+        // Re-storing the same mode would re-wrap the token for no reason.
+        if interactive && !checked {
+            row.cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    self.request(PortableSettingsRequest::SelectAutoUnlockMode(mode)),
+                )
+                .into_any_element()
+        } else {
+            row.into_any_element()
+        }
+    }
+
+    fn portable_auto_unlock_error_text(&self) -> Option<String> {
+        let tag = self.state.portable_auto_unlock_error()?;
+        use crate::entity::PortableAutoUnlockErrorTag;
+        Some(match tag {
+            PortableAutoUnlockErrorTag::Storage => self
+                .i18n
+                .t("settings_view.general.portable_auto_unlock_error_storage"),
+            PortableAutoUnlockErrorTag::Io => self
+                .i18n
+                .t("settings_view.general.portable_auto_unlock_error_io"),
+            PortableAutoUnlockErrorTag::Locked => self
+                .i18n
+                .t("settings_view.general.portable_auto_unlock_error_locked"),
+            PortableAutoUnlockErrorTag::Other => self
+                .i18n
+                .t("settings_view.general.portable_auto_unlock_action_failed"),
+        })
     }
 
     fn portable_migration_card(&self, portable_snapshot: &PortableStatusSnapshot) -> AnyElement {

@@ -4,7 +4,10 @@
 use parking_lot::RwLock;
 use serde::Serialize;
 
-use crate::{PortableActivationKind, PortableError, PortableHostKind, portable_info};
+use crate::{
+    PortableActivationKind, PortableError, PortableHostKind, keystore::PortableAutoUnlockMode,
+    portable_info,
+};
 
 static PORTABLE_BOOTSTRAP_STATUS: std::sync::LazyLock<RwLock<Option<PortableBootstrapStatus>>> =
     std::sync::LazyLock::new(|| RwLock::new(None));
@@ -38,7 +41,7 @@ pub struct PortableStatusSnapshot {
     pub can_launch_app: bool,
     pub has_keystore: bool,
     pub is_unlocked: bool,
-    pub auto_unlock_enabled: bool,
+    pub auto_unlock_mode: Option<PortableAutoUnlockMode>,
     pub portable_root_dir: String,
     pub marker_path: String,
     pub config_path: String,
@@ -97,9 +100,11 @@ pub fn portable_status_snapshot() -> Result<PortableStatusSnapshot, PortableErro
         is_unlocked: crate::keystore::is_portable_keystore_unlocked(),
         // Status inspection remains usable when the auto-unlock storage is
         // temporarily unavailable; the toggle action will surface failure.
-        auto_unlock_enabled: info.is_portable
-            && status.has_keystore()
-            && crate::keystore::portable_auto_unlock_enabled().unwrap_or(false),
+        auto_unlock_mode: if info.is_portable && status.has_keystore() {
+            crate::keystore::portable_auto_unlock_mode().ok().flatten()
+        } else {
+            None
+        },
         portable_root_dir: info.host_dir.display().to_string(),
         marker_path: info.marker_path.display().to_string(),
         config_path: info.config_path.display().to_string(),

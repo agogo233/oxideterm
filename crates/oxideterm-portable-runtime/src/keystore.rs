@@ -134,6 +134,17 @@ pub enum PortableAutoUnlockOutcome {
     InvalidCredentialRemoved,
 }
 
+/// How the auto-unlock token is protected. `machine` keeps it bound to one
+/// device (CNG key on Windows, native secret store elsewhere); `folder`
+/// wraps it with a key file beside the vault so it travels with the
+/// portable data directory. The kebab-case names are the stored form.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PortableAutoUnlockMode {
+    Machine,
+    Folder,
+}
+
 impl fmt::Debug for PortableKeystoreSession {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -327,12 +338,14 @@ fn store_auto_unlock_key(
     path: &Path,
     key: &[u8; 32],
     salt: &[u8; PORTABLE_KEYSTORE_SALT_LEN],
+    mode: PortableAutoUnlockMode,
 ) -> Result<(), PortableKeystoreError> {
     let account = portable_auto_unlock_account(path);
     let token = encode_auto_unlock_key(key);
     autounlock_store::store_auto_unlock_token(
         path,
         &portable_vault_identity(salt),
+        mode,
         &account,
         token.as_str(),
     )
@@ -346,7 +359,21 @@ pub fn portable_auto_unlock_enabled() -> Result<bool, PortableKeystoreError> {
     autounlock_store::auto_unlock_token_exists(&path, &portable_auto_unlock_account(&path))
 }
 
-pub fn enable_portable_auto_unlock() -> Result<(), PortableKeystoreError> {
+/// The mode that protects the stored auto-unlock token, or `None` when
+/// automatic unlock is off. Used by the status snapshot so the settings
+/// view can show which protection the token currently has.
+pub fn portable_auto_unlock_mode() -> Result<Option<PortableAutoUnlockMode>, PortableKeystoreError>
+{
+    let path = portable_keystore_path()?;
+    if !path.exists() {
+        return Ok(None);
+    }
+    autounlock_store::auto_unlock_token_mode(&path, &portable_auto_unlock_account(&path))
+}
+
+pub fn enable_portable_auto_unlock(
+    mode: PortableAutoUnlockMode,
+) -> Result<(), PortableKeystoreError> {
     let path = portable_keystore_path()?;
     let (token, salt) = {
         let guard = PORTABLE_KEYSTORE_SESSION.read();
@@ -356,6 +383,7 @@ pub fn enable_portable_auto_unlock() -> Result<(), PortableKeystoreError> {
     autounlock_store::store_auto_unlock_token(
         &path,
         &portable_vault_identity(&salt),
+        mode,
         &portable_auto_unlock_account(&path),
         token.as_str(),
     )
@@ -460,6 +488,10 @@ pub fn change_portable_keystore_password(
     }
     let current_session = load_session_from_path(&path, current_password)?;
     let auto_unlock_enabled = portable_auto_unlock_enabled()?;
+    // The password change re-derives the key under a fresh salt,
+    // so the stored token must be re-wrapped in the mode that protects it
+    // today; a missing token defaults to the machine binding.
+    let auto_unlock_mode = portable_auto_unlock_mode()?.unwrap_or(PortableAutoUnlockMode::Machine);
     let mut new_salt = [0u8; PORTABLE_KEYSTORE_SALT_LEN];
     rand::rngs::OsRng.fill_bytes(&mut new_salt);
     let new_key = derive_key(new_password, &new_salt, PORTABLE_KEYSTORE_CURRENT_KDF)?;
@@ -471,14 +503,24 @@ pub fn change_portable_keystore_password(
     if auto_unlock_enabled {
         // Publish the matching device credential first so a successful vault
         // replacement can never leave automatic unlock bound to the old key.
-        store_auto_unlock_key(&path, &next_session.key, &next_session.salt)?;
+        store_auto_unlock_key(
+            &path,
+            &next_session.key,
+            &next_session.salt,
+            auto_unlock_mode,
+        )?;
     }
     if let Err(error) = persist_session_to_path(&path, &next_session) {
         tracing::warn!(error = %error, "failed to persist portable keystore after password change");
         if auto_unlock_enabled {
             // The old vault is still authoritative. Best-effort restoration
             // avoids turning an atomic file-write failure into a stale binding.
-            let _ = store_auto_unlock_key(&path, &current_session.key, &current_session.salt);
+            let _ = store_auto_unlock_key(
+                &path,
+                &current_session.key,
+                &current_session.salt,
+                auto_unlock_mode,
+            );
         }
         return Err(error);
     }
