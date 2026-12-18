@@ -74,9 +74,13 @@ pub use oxideterm_sftp::{
     SftpSession, SftpTransferManager, SftpTransferPermit, SftpTransferRuntimeSettings, SortOrder,
     TransferDirection, TransferProgress, TransferState,
 };
+#[cfg(windows)]
+pub use oxideterm_x11_forwarding::WindowsX11Runtime;
 pub use oxideterm_x11_forwarding::{
-    MacOsXQuartzState, MacOsXQuartzStatus, X11ForwardPolicy, X11ForwardTrust, XQUARTZ_DOWNLOAD_URL,
-    XQUARTZ_HOMEBREW_COMMAND, probe_macos_xquartz_status,
+    MacOsXQuartzState, MacOsXQuartzStatus, WindowsSystemX11Server, WindowsX11RuntimeSource,
+    WindowsX11ServerKind, WindowsX11State, WindowsX11Status, X11ForwardPolicy, X11ForwardTrust,
+    XQUARTZ_DOWNLOAD_URL, XQUARTZ_HOMEBREW_COMMAND, probe_macos_xquartz_status,
+    probe_windows_x11_status,
 };
 pub use reconnect::{
     MAX_RETAINED_RECONNECT_JOBS, PhaseEvent, PhaseResult, ReconnectForwardRestorePlan,

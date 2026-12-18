@@ -7372,6 +7372,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.20",
  "windows 0.62.2",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -7389,7 +7390,7 @@ dependencies = [
 
 [[package]]
 name = "oxideterm-cli"
-version = "2.5.4"
+version = "2.5.5"
 dependencies = [
  "chrono",
  "clap",
@@ -7748,7 +7749,7 @@ dependencies = [
 
 [[package]]
 name = "oxideterm-gpui-app"
-version = "2.5.4"
+version = "2.5.5"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -8372,7 +8373,7 @@ dependencies = [
 
 [[package]]
 name = "oxideterm-gpui-web"
-version = "2.5.4"
+version = "2.5.5"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -8511,6 +8512,7 @@ dependencies = [
  "md5 0.7.0",
  "oxideterm-atomic-file",
  "oxideterm-audit",
+ "rustix",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -8780,6 +8782,7 @@ dependencies = [
  "oxideterm-terminal",
  "oxideterm-terminal-recording",
  "oxideterm-workspace",
+ "oxideterm-x11-forwarding",
  "parking_lot",
  "rand 0.10.2",
  "russh",
@@ -9033,6 +9036,7 @@ name = "oxideterm-ssh-launch"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "dunce",
  "encoding_rs",
  "percent-encoding",
  "serde",
@@ -9051,6 +9055,7 @@ dependencies = [
  "btleplug",
  "criterion 0.5.1",
  "crossbeam-channel",
+ "dunce",
  "fernomade-predict",
  "foldhash 0.2.0",
  "futures-util",
@@ -9255,6 +9260,7 @@ dependencies = [
  "thiserror 2.0.20",
  "tokio",
  "tracing",
+ "windows 0.61.3",
  "zeroize",
 ]
 

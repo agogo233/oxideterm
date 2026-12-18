@@ -2821,16 +2821,11 @@ impl TerminalPane {
             self.command_fold_action(id)
                 .map(|label| (id.to_string(), label))
         });
-        let free_type_insert_selection_available =
-            self.free_type_context_insert_selection_available(&menu);
-        let free_type_replace_command_available =
-            self.free_type_context_replace_command_available(&menu);
         let insert_target = menu.target;
         let replace_target = menu.target;
         let tokens = &self.theme.tokens;
         let menu_visible =
             self.context_menu_presence.phase() == oxideterm_gpui_ui::motion::ExitPhase::Visible;
-        let telnet_line_endings = self.terminal.lock().telnet_line_endings();
         let popup = if menu.command_copy {
             self.render_command_copy_menu(menu.command_mark_id.as_deref(), cx)
         } else if let Some(trigger) = menu.trigger.as_ref() {
@@ -2856,11 +2851,12 @@ impl TerminalPane {
                         )
                     })),
             )
-        } else if menu.kermit_menu {
-            self.render_kermit_menu(cx)
         } else if menu.serial_transfer_menu {
             self.render_serial_transfer_menu(cx)
         } else {
+            let (free_type_insert_selection_available, free_type_replace_command_available) =
+                self.free_type_context_command_edit_availability(&menu);
+            let telnet_line_endings = self.terminal.lock().telnet_line_endings();
             let labels = &self.preferences.command_selection_labels;
             let long_line_label = labels.long_line_view.clone();
             let mut label_rows: Vec<(&str, Option<&str>)> = vec![
@@ -2885,9 +2881,6 @@ impl TerminalPane {
                     clear_screen_shortcut.as_deref(),
                 ),
             ];
-            if self.session_kind == TerminalSessionKind::SshPty {
-                label_rows.push((&self.preferences.modem_labels.kermit_options, None));
-            }
             if menu.link.is_some() {
                 label_rows.push((open_link_label.as_str(), None));
             }
@@ -3205,9 +3198,6 @@ impl TerminalPane {
                         },
                         cx,
                     ))
-                    .when(self.session_kind == TerminalSessionKind::SshPty, |menu| {
-                        menu.child(self.kermit_options_item(cx))
-                    })
                     .when_some(telnet_line_endings, |menu, options| {
                         let labels = &self.preferences.serial_control_labels;
                         menu.child(context_menu_separator(tokens)).children(
@@ -3273,135 +3263,6 @@ impl TerminalPane {
         .into_any_element()
     }
 
-    fn kermit_options_item(&self, cx: &mut Context<Self>) -> AnyElement {
-        self.render_terminal_context_menu_item(
-            "lucide/settings.svg",
-            self.preferences.modem_labels.kermit_options.clone(),
-            self.modem_transfer_active(),
-            |this, _, _, _| {
-                if let Some(menu) = &mut this.context_menu {
-                    menu.kermit_menu = true;
-                }
-            },
-            cx,
-        )
-    }
-
-    fn render_kermit_menu(&self, cx: &mut Context<Self>) -> gpui::Div {
-        use crate::modem_worker::KermitConflict;
-        use oxideterm_modem_transfer::kermit::{KermitCharset, KermitTransferMode};
-        let tokens = &self.theme.tokens;
-        let labels = &self.preferences.modem_labels;
-        let options = &self.kermit_options;
-        let config = &options.config;
-        let mode = match config.charset {
-            KermitCharset::Transparent => &labels.kermit_binary,
-            KermitCharset::Utf8 => &labels.kermit_utf8,
-            KermitCharset::Latin1 => &labels.kermit_latin1,
-        };
-        let conflict = match options.conflict {
-            KermitConflict::Rename => &labels.kermit_rename,
-            KermitConflict::Skip => &labels.kermit_skip,
-            KermitConflict::Replace => &labels.kermit_replace,
-        };
-        let width = oxideterm_gpui_ui::estimate_menu_width(
-            tokens,
-            TERMINAL_CONTEXT_MENU_WIDTH,
-            380.0,
-            true,
-            [
-                &labels.kermit_upload,
-                &labels.kermit_receive,
-                mode,
-                conflict,
-                &labels.kermit_recursive,
-                &labels.kermit_resume,
-                &labels.kermit_streaming,
-            ]
-            .map(String::as_str),
-        );
-        let check = |on| {
-            if on {
-                "lucide/check.svg"
-            } else {
-                "lucide/square.svg"
-            }
-        };
-        context_menu_event_boundary(
-            context_menu_content(tokens)
-                .w(px(width))
-                .child(self.render_terminal_context_menu_item(
-                    "lucide/chevrons-up-down.svg",
-                    mode.clone(),
-                    false,
-                    |this, _, _, _| {
-                        let cfg = &mut this.kermit_options.config;
-                        cfg.charset = match cfg.charset {
-                            KermitCharset::Transparent => KermitCharset::Utf8,
-                            KermitCharset::Utf8 => KermitCharset::Latin1,
-                            KermitCharset::Latin1 => KermitCharset::Transparent,
-                        };
-                        cfg.mode = if cfg.charset == KermitCharset::Transparent {
-                            KermitTransferMode::Binary
-                        } else {
-                            KermitTransferMode::Text
-                        };
-                        cfg.request_resume = false;
-                    },
-                    cx,
-                ))
-                .child(self.render_terminal_context_menu_item(
-                    "lucide/chevrons-up-down.svg",
-                    conflict.clone(),
-                    false,
-                    |this, _, _, _| {
-                        this.kermit_options.conflict = match this.kermit_options.conflict {
-                            KermitConflict::Rename => KermitConflict::Skip,
-                            KermitConflict::Skip => KermitConflict::Replace,
-                            KermitConflict::Replace => KermitConflict::Rename,
-                        };
-                    },
-                    cx,
-                ))
-                .child(self.render_terminal_context_menu_item(
-                    check(config.recursive),
-                    labels.kermit_recursive.clone(),
-                    false,
-                    |this, _, _, _| this.kermit_options.config.recursive ^= true,
-                    cx,
-                ))
-                .child(self.render_terminal_context_menu_item(
-                    check(config.request_resume),
-                    labels.kermit_resume.clone(),
-                    config.mode != KermitTransferMode::Binary,
-                    |this, _, _, _| this.kermit_options.config.request_resume ^= true,
-                    cx,
-                ))
-                .when(self.session_kind == TerminalSessionKind::SshPty, |menu| {
-                    menu.child(self.render_terminal_context_menu_item(
-                        check(config.streaming),
-                        labels.kermit_streaming.clone(),
-                        false,
-                        |this, _, _, _| this.kermit_options.config.streaming ^= true,
-                        cx,
-                    ))
-                })
-                .child(context_menu_separator(tokens))
-                .child(self.render_terminal_modem_context_menu_item(
-                    labels.kermit_upload.clone(),
-                    DetectedModemProtocol::Kermit,
-                    ModemTransferDirection::Upload,
-                    cx,
-                ))
-                .child(self.render_terminal_modem_context_menu_item(
-                    labels.kermit_receive.clone(),
-                    DetectedModemProtocol::Kermit,
-                    ModemTransferDirection::Download,
-                    cx,
-                )),
-        )
-    }
-
     fn render_serial_transfer_menu(&self, cx: &mut Context<Self>) -> gpui::Div {
         let tokens = &self.theme.tokens;
         let modem_labels = self.preferences.modem_labels.clone();
@@ -3419,7 +3280,6 @@ impl TerminalPane {
                 modem_labels.zmodem_receive.as_str(),
                 modem_labels.kermit_upload.as_str(),
                 modem_labels.kermit_receive.as_str(),
-                modem_labels.kermit_options.as_str(),
             ],
         );
         context_menu_event_boundary(
@@ -3472,8 +3332,7 @@ impl TerminalPane {
                     DetectedModemProtocol::Kermit,
                     ModemTransferDirection::Download,
                     cx,
-                ))
-                .child(self.kermit_options_item(cx)),
+                )),
         )
     }
 

@@ -1597,6 +1597,7 @@ impl WorkspaceApp {
             }
             "terminal.recording" => self.toggle_active_terminal_recording(cx),
             "terminal.toggleFreeTypeMode" => self.toggle_free_type_mode(cx),
+            "terminal.duplicate" => self.duplicate_active_terminal(window, cx),
             "terminal.closePanel" => self.close_terminal_panel(window, cx),
             "split.horizontal" => self.split_active_pane(SplitDirection::Horizontal, window, cx),
             "split.vertical" => self.split_active_pane(SplitDirection::Vertical, window, cx),
@@ -3710,6 +3711,20 @@ impl WorkspaceApp {
     pub(super) fn toggle_active_terminal_long_line_view(&mut self, cx: &mut Context<Self>) {
         if let Some(pane) = self.active_pane(cx) {
             let _ = pane.update(cx, |pane, cx| pane.toggle_long_line_view(cx));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn start_active_terminal_kermit_upload(&mut self, cx: &mut Context<Self>) {
+        if let Some(pane) = self.active_pane(cx) {
+            let _ = pane.update(cx, |pane, cx| pane.start_manual_kermit_upload(cx));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn start_active_terminal_kermit_receive(&mut self, cx: &mut Context<Self>) {
+        if let Some(pane) = self.active_pane(cx) {
+            let _ = pane.update(cx, |pane, cx| pane.start_manual_kermit_receive(cx));
         }
         cx.notify();
     }

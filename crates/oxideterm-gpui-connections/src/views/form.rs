@@ -108,8 +108,8 @@ const TAURI_EDIT_COLOR_FALLBACK: u32 = 0x22d3ee;
 const TAURI_EDIT_COLOR_FALLBACK_TEXT: &str = "#22d3ee";
 const TAURI_PROMPT_FEEDBACK_ALPHA: u32 = 0x1a;
 const TAURI_PROMPT_FEEDBACK_BORDER_ALPHA: u32 = 0x80;
-const SECRET_VISIBILITY_BUTTON_SIZE: f32 = 28.0;
-const SECRET_VISIBILITY_BUTTON_OFFSET: f32 = 4.0;
+const SECRET_VISIBILITY_BUTTON_SIZE: f32 = 26.0;
+const SECRET_VISIBILITY_BUTTON_OFFSET: f32 = 3.0;
 const SECRET_VISIBILITY_ICON_SIZE: f32 = 16.0;
 const JUMP_STUDIO_MODAL_WIDTH: f32 = 560.0;
 const JUMP_STUDIO_MAX_HEIGHT: f32 = 620.0;
@@ -215,6 +215,7 @@ pub struct ConnectionFormEnvironment {
     pub installed_plugins: std::collections::HashSet<String>,
     pub mosh_available: bool,
     pub et_available: bool,
+    pub x11_vcxsrv_available: bool,
     pub rdp_available: bool,
     pub vnc_available: bool,
     pub spice_capabilities: Option<oxideterm_remote_desktop::RemoteDesktopProviderCapabilities>,
@@ -615,6 +616,26 @@ impl ConnectionFormView {
         if let (FormOwner::Desktop(flow), Some(runtime)) = (&self.flow, &self.runtime) {
             flow.update(_cx, |flow, cx| {
                 flow.ensure_macos_xquartz_status(runtime.clone(), _force, cx)
+            });
+        }
+    }
+
+    fn ensure_windows_x11_status(&self, _force: bool, _cx: &mut Context<Self>) {
+        #[cfg(not(target_family = "wasm"))]
+        if let (FormOwner::Desktop(flow), Some(runtime)) = (&self.flow, &self.runtime) {
+            let plugin_installed = self
+                .environment
+                .installed_plugins
+                .contains("com.oxideterm.x11.vcxsrv");
+            let plugin_approved = self.environment.x11_vcxsrv_available;
+            flow.update(_cx, |flow, cx| {
+                flow.ensure_windows_x11_status(
+                    runtime.clone(),
+                    plugin_installed,
+                    plugin_approved,
+                    _force,
+                    cx,
+                )
             });
         }
     }

@@ -686,6 +686,8 @@ impl WorkspaceApp {
         );
         let inline_owner = cx.weak_entity();
         let floating_approval_owner = inline_owner.clone();
+        let floating_mcp_inspect_owner = inline_owner.clone();
+        let floating_mcp_resolve_owner = inline_owner.clone();
         let floating_approval = cx.new(|cx| {
             use oxideterm_gpui_ai::floating_approval::{
                 FloatingApprovalFrame, FloatingApprovalOverlay,
@@ -698,10 +700,21 @@ impl WorkspaceApp {
                     right_offset: 0.0,
                     tokens,
                     i18n: i18n.clone(),
+                    external_approvals: Vec::new(),
                 },
                 Rc::new(move |conversation_id, agent_run_id, cx| {
                     let _ = floating_approval_owner.update(cx, |workspace, cx| {
                         workspace.inspect_ai_floating_approval(conversation_id, agent_run_id, cx);
+                    });
+                }),
+                Rc::new(move |_id, window, cx| {
+                    let _ = floating_mcp_inspect_owner.update(cx, |workspace, cx| {
+                        workspace.open_public_mcp_settings(window, cx);
+                    });
+                }),
+                Rc::new(move |id, approved, cx| {
+                    let _ = floating_mcp_resolve_owner.update(cx, |workspace, cx| {
+                        workspace.resolve_public_mcp_floating_approval(&id, approved, cx);
                     });
                 }),
                 cx,
@@ -815,6 +828,8 @@ impl WorkspaceApp {
             plugin_entity::PluginWorkspaceEntity::new(plugin_task_runtime, plugin_registry, cx)
         });
         plugin_entity.update(cx, |plugins, _cx| {
+            #[cfg(windows)]
+            plugins.bind_x11_runtime(ssh_registry.x11_runtime().clone());
             plugins.set_plugin_deactivation_sink(plugin_deactivation_tx);
             // Toolbar plugins are mode-gated: the generic toolbar surface
             // starts their runtimes from pane states on demand, so they must
@@ -1904,16 +1919,6 @@ impl WorkspaceApp {
                 zmodem_receive: self.i18n.t("terminal.modem.zmodem_receive"),
                 kermit_upload: self.i18n.t("terminal.modem.kermit_upload"),
                 kermit_receive: self.i18n.t("terminal.modem.kermit_receive"),
-                kermit_options: self.i18n.t("terminal.modem.kermit_options"),
-                kermit_binary: self.i18n.t("terminal.modem.kermit_binary"),
-                kermit_utf8: self.i18n.t("terminal.modem.kermit_utf8"),
-                kermit_latin1: self.i18n.t("terminal.modem.kermit_latin1"),
-                kermit_rename: self.i18n.t("terminal.modem.kermit_rename"),
-                kermit_skip: self.i18n.t("terminal.modem.kermit_skip"),
-                kermit_replace: self.i18n.t("terminal.modem.kermit_replace"),
-                kermit_recursive: self.i18n.t("terminal.modem.kermit_recursive"),
-                kermit_resume: self.i18n.t("terminal.modem.kermit_resume"),
-                kermit_streaming: self.i18n.t("terminal.modem.kermit_streaming"),
                 timeout: self.i18n.t("terminal.modem.timeout"),
                 protocol_error: self.i18n.t("terminal.modem.protocol_error"),
                 file_error: self.i18n.t("terminal.modem.file_error"),
@@ -2078,6 +2083,7 @@ impl WorkspaceApp {
             highlight_rules: terminal_highlight_rules(terminal.effective_highlight_rules()),
             trzsz_policy,
             xmodem_block_size: terminal.xmodem_block_size,
+            kermit: terminal.kermit.clone(),
             drop_fallback_labels: oxideterm_gpui_terminal::TerminalDropFallbackLabels {
                 confirm_title: self.i18n.t("terminal.drop_fallback.confirm_title"),
                 confirm_description: self.i18n.t("terminal.drop_fallback.confirm_description"),

@@ -851,6 +851,179 @@ impl ConnectionFormView {
         }
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn render_windows_x11_status(
+        &self,
+        status: Option<crate::form_model::WindowsX11Status>,
+        check_pending: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use crate::form_model::{WindowsX11RuntimeSource, WindowsX11State};
+
+        let Some(status) = status else {
+            let color = self.tokens.ui.text_muted;
+            return div()
+                .pb(px(8.0))
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_size(px(self.tokens.metrics.ui_text_xs))
+                .child(div().size(px(8.0)).rounded_full().bg(rgb(color)))
+                .child(
+                    div()
+                        .text_color(rgb(color))
+                        .child(self.i18n.t("ssh.x11.windows_checking")),
+                )
+                .into_any_element();
+        };
+
+        match status.state {
+            WindowsX11State::Ready(source) => {
+                let (dot_color, text_color, message_key) = match source {
+                    WindowsX11RuntimeSource::ManagedPlugin => (
+                        self.tokens.ui.success,
+                        self.tokens.ui.success,
+                        "ssh.x11.windows_ready_plugin",
+                    ),
+                    WindowsX11RuntimeSource::ExternalDisplay => (
+                        self.tokens.ui.success,
+                        self.tokens.ui.success,
+                        "ssh.x11.windows_ready_display",
+                    ),
+                    WindowsX11RuntimeSource::ExternalLocalZero => (
+                        self.tokens.ui.success,
+                        self.tokens.ui.success,
+                        "ssh.x11.windows_ready_local_server",
+                    ),
+                    WindowsX11RuntimeSource::SystemVcXsrv => (
+                        self.tokens.ui.accent,
+                        self.tokens.ui.text_muted,
+                        "ssh.x11.windows_ready_system_vcxsrv",
+                    ),
+                    WindowsX11RuntimeSource::SystemXming => (
+                        self.tokens.ui.accent,
+                        self.tokens.ui.text_muted,
+                        "ssh.x11.windows_ready_system_xming",
+                    ),
+                };
+                div()
+                    .pb(px(8.0))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_size(px(self.tokens.metrics.ui_text_xs))
+                    .child(div().size(px(8.0)).rounded_full().bg(rgb(dot_color)))
+                    .child(
+                        div()
+                            .text_color(rgb(text_color))
+                            .child(self.i18n.t(message_key)),
+                    )
+                    .into_any_element()
+            }
+            WindowsX11State::PluginNeedsAttention | WindowsX11State::NotInstalled => {
+                let warning = self.tokens.ui.warning;
+                let chip_options = ActionChipOptions::new()
+                    .height(22.0)
+                    .padding_x(8.0)
+                    .font_size(self.tokens.metrics.ui_text_xs)
+                    .radius(ButtonRadius::Sm)
+                    .icon_gap(4.0)
+                    .idle_text_tone(ActionChipTextTone::Primary)
+                    .hover_border_accent(true);
+                let chip_icon_color = action_chip_foreground(&self.tokens, chip_options);
+                let recheck_options = chip_options.disabled(check_pending);
+                let recheck_icon_color = action_chip_foreground(&self.tokens, recheck_options);
+
+                let (message, plugin_action_label) = if status.state
+                    == WindowsX11State::PluginNeedsAttention
+                {
+                    (
+                        self.plugin_requirement_message("com.oxideterm.x11.vcxsrv", "VcXsrv", cx),
+                        self.i18n.t("remote_desktop.manage_plugin"),
+                    )
+                } else {
+                    (
+                        self.i18n.t("ssh.x11.windows_not_installed"),
+                        self.i18n.t("ssh.x11.windows_install_plugin"),
+                    )
+                };
+
+                let plugin_chip = action_chip(
+                    &self.tokens,
+                    plugin_action_label,
+                    Some(Self::render_lucide_icon(
+                        LucideIcon::Puzzle,
+                        11.0,
+                        chip_icon_color,
+                    )),
+                    chip_options,
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _event, window, cx| {
+                        this.close_new_connection_form(window, cx);
+                        this.request(FormAction::OpenX11Plugin, Some(window), cx);
+                        cx.stop_propagation();
+                    }),
+                );
+
+                let recheck_chip = action_chip(
+                    &self.tokens,
+                    self.i18n.t("ssh.x11.macos_recheck"),
+                    Some(Self::render_lucide_icon(
+                        LucideIcon::RefreshCw,
+                        11.0,
+                        recheck_icon_color,
+                    )),
+                    recheck_options,
+                )
+                .when(!check_pending, |chip| {
+                    chip.on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _event, _window, cx| {
+                            this.ensure_windows_x11_status(true, cx);
+                            cx.stop_propagation();
+                        }),
+                    )
+                });
+
+                div()
+                    .pb(px(8.0))
+                    .child(
+                        div()
+                            .rounded(px(self.tokens.radii.sm))
+                            .border_1()
+                            .border_color(rgba((warning << 8) | 0x4d))
+                            .bg(rgba((warning << 8) | 0x12))
+                            .px(px(10.0))
+                            .py(px(8.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .text_size(px(self.tokens.metrics.ui_text_xs))
+                                    .child(div().size(px(8.0)).rounded_full().bg(rgb(warning)))
+                                    .child(div().text_color(rgb(warning)).child(message)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(plugin_chip)
+                                    .child(recheck_chip),
+                            ),
+                    )
+                    .into_any_element()
+            }
+        }
+    }
+
     pub(super) fn render_prompt_feedback_box(&self, message: String, success: bool) -> AnyElement {
         let feedback_color = if success {
             self.tokens.ui.success
@@ -1108,6 +1281,28 @@ impl ConnectionFormView {
         ))
     }
 
+    fn secret_visibility_button_size(&self) -> f32 {
+        (self.tokens.metrics.ui_control_height - 6.0).clamp(20.0, SECRET_VISIBILITY_BUTTON_SIZE)
+    }
+
+    fn mount_secret_visibility_button(&self, input: AnyElement, button: Div) -> AnyElement {
+        div()
+            .relative()
+            .child(input)
+            .child(
+                // Center vertically across compact/comfortable/spacious control heights.
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right(px(SECRET_VISIBILITY_BUTTON_OFFSET))
+                    .flex()
+                    .items_center()
+                    .child(button),
+            )
+            .into_any_element()
+    }
+
     fn render_connection_secret_visibility(
         &self,
         input: AnyElement,
@@ -1121,39 +1316,31 @@ impl ConnectionFormView {
             } else {
                 LucideIcon::Eye
             };
-            div()
-                .relative()
-                .child(input)
-                .child(
-                    self.workspace_icon_action_button(
-                        icon,
-                        SECRET_VISIBILITY_ICON_SIZE,
-                        rgb(self.tokens.ui.text_muted),
-                        IconButtonOptions {
-                            hover_background: Some(rgba((self.tokens.ui.bg_hover << 8) | 0x99)),
-                            ..IconButtonOptions::opaque_toolbar(
-                                SECRET_VISIBILITY_BUTTON_SIZE,
-                                ButtonRadius::Sm,
-                            )
-                        },
-                        move |this, _event, _window, cx| {
-                            let toggled = this.update_connection_form_state(cx, |state| {
-                                state.form.as_mut().is_some_and(|form| {
-                                    toggle_connection_secret_field_visibility(form, field)
-                                })
-                            });
-                            if toggled {
-                                cx.notify();
-                            }
-                            cx.stop_propagation();
-                        },
-                        cx,
+            let button = self.workspace_icon_action_button(
+                icon,
+                SECRET_VISIBILITY_ICON_SIZE,
+                rgb(self.tokens.ui.text_muted),
+                IconButtonOptions {
+                    hover_background: Some(rgba((self.tokens.ui.bg_hover << 8) | 0x99)),
+                    ..IconButtonOptions::opaque_toolbar(
+                        self.secret_visibility_button_size(),
+                        ButtonRadius::Sm,
                     )
-                    .absolute()
-                    .right(px(SECRET_VISIBILITY_BUTTON_OFFSET))
-                    .top(px(SECRET_VISIBILITY_BUTTON_OFFSET)),
-                )
-                .into_any_element()
+                },
+                move |this, _event, _window, cx| {
+                    let toggled = this.update_connection_form_state(cx, |state| {
+                        state.form.as_mut().is_some_and(|form| {
+                            toggle_connection_secret_field_visibility(form, field)
+                        })
+                    });
+                    if toggled {
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                },
+                cx,
+            );
+            self.mount_secret_visibility_button(input, button)
         } else {
             input
         }
@@ -1176,6 +1363,7 @@ impl ConnectionFormView {
         }
         let loading = form.password_load_id.is_some();
         let error = form.password_load_error;
+        let button_size = self.secret_visibility_button_size();
         let button = if loading {
             oxideterm_gpui_ui::button::icon_button(
                 &self.tokens,
@@ -1186,10 +1374,7 @@ impl ConnectionFormView {
                 ),
                 IconButtonOptions {
                     loading: true,
-                    ..IconButtonOptions::opaque_toolbar(
-                        SECRET_VISIBILITY_BUTTON_SIZE,
-                        ButtonRadius::Sm,
-                    )
+                    ..IconButtonOptions::opaque_toolbar(button_size, ButtonRadius::Sm)
                 },
             )
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1200,10 +1385,7 @@ impl ConnectionFormView {
                 rgb(self.tokens.ui.text_muted),
                 IconButtonOptions {
                     hover_background: Some(rgba((self.tokens.ui.bg_hover << 8) | 0x99)),
-                    ..IconButtonOptions::opaque_toolbar(
-                        SECRET_VISIBILITY_BUTTON_SIZE,
-                        ButtonRadius::Sm,
-                    )
+                    ..IconButtonOptions::opaque_toolbar(button_size, ButtonRadius::Sm)
                 },
                 |this, _, _, cx| {
                     this.reveal_edit_saved_password(cx);
@@ -1212,12 +1394,7 @@ impl ConnectionFormView {
                 cx,
             )
         };
-        let control = div().relative().child(input).child(
-            button
-                .absolute()
-                .right(px(SECRET_VISIBILITY_BUTTON_OFFSET))
-                .top(px(SECRET_VISIBILITY_BUTTON_OFFSET)),
-        );
+        let control = self.mount_secret_visibility_button(input, button);
         div()
             .flex()
             .flex_col()
@@ -8881,6 +9058,8 @@ impl ConnectionFormView {
             macos_xquartz_status,
             macos_xquartz_check_pending,
             macos_xquartz_brew_copied,
+            windows_x11_status,
+            windows_x11_check_pending,
             ssh_channel_strategy,
             dedicated_new_terminal_connection,
             gssapi_enabled,
@@ -8898,6 +9077,8 @@ impl ConnectionFormView {
                 form.macos_xquartz_status,
                 form.macos_xquartz_check_pending,
                 form.macos_xquartz_brew_copied,
+                form.windows_x11_status,
+                form.windows_x11_check_pending,
                 form.ssh_channel_strategy,
                 form.dedicated_new_terminal_connection,
                 form.gssapi_enabled,
@@ -8927,6 +9108,23 @@ impl ConnectionFormView {
             && !macos_xquartz_check_pending
         {
             self.ensure_macos_xquartz_status(false, cx);
+        }
+        if cfg!(target_os = "windows")
+            && x11_forwarding.enabled
+            && !ssh_channel_strategy.requires_dedicated_consumers()
+            && !windows_x11_check_pending
+        {
+            let plugin_installed = self
+                .environment
+                .installed_plugins
+                .contains("com.oxideterm.x11.vcxsrv");
+            let plugin_approved = self.environment.x11_vcxsrv_available;
+            if windows_x11_status.is_none_or(|status| {
+                status.plugin_installed != plugin_installed
+                    || status.plugin_approved != plugin_approved
+            }) {
+                self.ensure_windows_x11_status(false, cx);
+            }
         }
         let theme = self.tokens.ui;
         let x11_mode_label = match x11_forwarding.mode {
@@ -9243,10 +9441,20 @@ impl ConnectionFormView {
                 cx,
             ))
             .when(
-                cfg!(target_os = "windows") && x11_forwarding.enabled,
+                cfg!(target_os = "windows")
+                    && x11_forwarding.enabled
+                    && !ssh_channel_strategy.requires_dedicated_consumers(),
                 |content| {
-                    content.child(div().pb(px(8.0)).child(
-                        self.render_connection_hint(self.i18n.t("ssh.x11.windows_requirement")),
+                    #[cfg(target_family = "wasm")]
+                    {
+                        let _ = (windows_x11_status, windows_x11_check_pending);
+                        content
+                    }
+                    #[cfg(not(target_family = "wasm"))]
+                    content.child(self.render_windows_x11_status(
+                        windows_x11_status,
+                        windows_x11_check_pending,
+                        cx,
                     ))
                 },
             )

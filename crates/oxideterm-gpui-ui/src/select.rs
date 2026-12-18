@@ -168,6 +168,8 @@ pub enum SelectAnchorId {
     SettingsRemoteShellIntegrationMode,
     SettingsTerminalDropFallback,
     SettingsXmodemBlockSize,
+    SettingsKermitMode,
+    SettingsKermitConflict,
     SettingsTerminalTriggerMatchMode,
     SettingsTerminalTriggerAction,
     SettingsTerminalTriggerClickAction,
@@ -336,6 +338,8 @@ impl SelectAnchorId {
                 | Self::SettingsRemoteShellIntegrationMode
                 | Self::SettingsTerminalDropFallback
                 | Self::SettingsXmodemBlockSize
+                | Self::SettingsKermitMode
+                | Self::SettingsKermitConflict
                 | Self::SettingsTerminalTriggerMatchMode
                 | Self::SettingsTerminalTriggerAction
                 | Self::SettingsTerminalTriggerClickAction

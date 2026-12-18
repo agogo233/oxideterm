@@ -432,6 +432,23 @@ fn settings_search_specs(host: SettingsHost) -> Vec<SettingsSearchEntrySpec> {
         ),
         terminal_search_entry(
             TerminalSettingsPage::Transfer,
+            SettingsSectionId::TerminalTransferKermit,
+            "settings_view.terminal.kermit.title",
+            &[
+                "settings_view.terminal.kermit.mode",
+                "settings_view.terminal.kermit.mode_hint",
+                "settings_view.terminal.kermit.conflict",
+                "settings_view.terminal.kermit.conflict_hint",
+                "settings_view.terminal.kermit.recursive",
+                "settings_view.terminal.kermit.recursive_hint",
+                "settings_view.terminal.kermit.resume",
+                "settings_view.terminal.kermit.resume_hint",
+                "settings_view.terminal.kermit.streaming",
+                "settings_view.terminal.kermit.streaming_hint",
+            ],
+        ),
+        terminal_search_entry(
+            TerminalSettingsPage::Transfer,
             SettingsSectionId::TerminalLoggingSession,
             "settings_view.terminal.session_log_title",
             &[
@@ -1092,7 +1109,11 @@ fn settings_search_specs(host: SettingsHost) -> Vec<SettingsSearchEntrySpec> {
         SettingsTab::Appearance,
         SettingsSectionId::AppearanceLayout,
         "settings_view.appearance.layout",
-        &["settings_view.appearance.show_window_titlebar"],
+        &[
+            "settings_view.appearance.use_system_titlebar",
+            "settings_view.appearance.use_system_titlebar_hint",
+            "settings_view.appearance.show_window_titlebar",
+        ],
     ));
     if cfg!(target_os = "linux") && desktop_operations {
         specs.extend([

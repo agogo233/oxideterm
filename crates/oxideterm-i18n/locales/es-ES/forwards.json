@@ -118,7 +118,13 @@
       "action": "Acción",
       "scanning": "Detectando puertos en escucha...",
       "noPorts": "Aún no se han detectado puertos en escucha",
-      "alreadyForwarded": "Reenviado"
+      "retryScan": "Falló la detección de puertos. Reintentar",
+      "alreadyForwarded": "Reenviado",
+      "myTunnel": "Mi túnel",
+      "otherSsh": "Otro SSH",
+      "filterAll": "Todos",
+      "filterMine": "Míos",
+      "filterServices": "Servicios"
     },
     "messages": {
       "node_not_ready": "No se pudo iniciar la conexión SSH. Conéctese a este servidor e inténtelo de nuevo.",

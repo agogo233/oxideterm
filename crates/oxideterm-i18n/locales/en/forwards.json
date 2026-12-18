@@ -118,7 +118,13 @@
       "action": "Action",
       "scanning": "Detecting listening ports...",
       "noPorts": "No listening ports detected yet",
-      "alreadyForwarded": "Forwarded"
+      "retryScan": "Port scan failed. Retry",
+      "alreadyForwarded": "Forwarded",
+      "myTunnel": "My Tunnel",
+      "otherSsh": "Other SSH",
+      "filterAll": "All",
+      "filterMine": "Mine",
+      "filterServices": "Services"
     },
     "messages": {
       "node_not_ready": "Unable to start the SSH connection. Connect this server and try again.",

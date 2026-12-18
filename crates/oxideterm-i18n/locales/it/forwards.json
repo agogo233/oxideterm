@@ -118,7 +118,13 @@
       "action": "Azione",
       "scanning": "Rilevamento delle porte in ascolto...",
       "noPorts": "Nessuna porta in ascolto rilevata",
-      "alreadyForwarded": "Inoltrata"
+      "retryScan": "Ricerca porte non riuscita. Riprova",
+      "alreadyForwarded": "Inoltrata",
+      "myTunnel": "Mio tunnel",
+      "otherSsh": "Altro SSH",
+      "filterAll": "Tutti",
+      "filterMine": "Miei",
+      "filterServices": "Servizi"
     },
     "messages": {
       "node_not_ready": "Impossibile avviare la connessione SSH. Connettiti a questo server e riprova.",

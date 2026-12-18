@@ -118,7 +118,13 @@
       "action": "Action",
       "scanning": "Détection des ports d'écoute...",
       "noPorts": "Aucun port d'écoute détecté",
-      "alreadyForwarded": "Transféré"
+      "retryScan": "Échec de la détection des ports. Réessayer",
+      "alreadyForwarded": "Transféré",
+      "myTunnel": "Mon tunnel",
+      "otherSsh": "Autre SSH",
+      "filterAll": "Tous",
+      "filterMine": "Les miens",
+      "filterServices": "Services"
     },
     "messages": {
       "node_not_ready": "Impossible de démarrer la connexion SSH. Connectez-vous à ce serveur et réessayez.",

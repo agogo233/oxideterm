@@ -1214,6 +1214,12 @@ impl WorkspaceApp {
             .on_action(cx.listener(|this, _: &TerminalFreeTypeMode, _window, cx| {
                 this.toggle_free_type_mode(cx);
             }))
+            .on_action(cx.listener(|this, _: &DuplicateTerminal, window, cx| {
+                this.duplicate_active_terminal(window, cx);
+                // GPUI dispatches the action before raw key capture; stop here
+                // so one shortcut press does not open two duplicate terminals.
+                cx.stop_propagation();
+            }))
             .on_action(cx.listener(|this, _: &PaletteEventLog, window, cx| {
                 this.open_notification_center_tab(window, cx);
             }))
@@ -1612,6 +1618,7 @@ impl WorkspaceApp {
                         .active_content_tab(cx)
                         .is_some_and(|tab| tab.kind == TabKind::RemoteDesktop);
                 let right_offset = self.tabbar_right_width();
+                let external_approvals = self.pending_public_mcp_floating_approvals(cx);
                 self.ai.floating_approval.update(cx, |overlay, cx| {
                     overlay.configure(
                         oxideterm_gpui_ai::floating_approval::FloatingApprovalFrame {
@@ -1620,6 +1627,7 @@ impl WorkspaceApp {
                             right_offset,
                             tokens: self.tokens,
                             i18n: self.i18n.clone(),
+                            external_approvals,
                         },
                         cx,
                     );
