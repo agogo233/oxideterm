@@ -15,10 +15,10 @@ use oxideterm_gpui_ui::button::{
 use oxideterm_settings_model::SettingsSectionId;
 
 use crate::{
+    SettingsSelect,
     components::{SettingsControls, settings_mono_font_family},
     diagnostics_log_level_label, set_show_terminal_performance_overlay,
     surface::nav::render_icon,
-    SettingsSelect,
 };
 
 const HELP_WEBSITE_URL: &str = "https://oxideterm.app";
