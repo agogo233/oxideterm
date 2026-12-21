@@ -124,7 +124,7 @@ jobs:
 
       - name: Compile Windows-only crates
         if: steps.scope.outputs.rust == 'true'
-        run: cargo check -p gpui-pre-windows -p oxideterm-portable-runtime -p oxideterm-gpui-app
+        run: cargo check -p gpui_platform_windows -p oxideterm-portable-runtime -p oxideterm-gpui-app
 
       # The portable auto-unlock store is Windows-gated, so its tests only
       # exercise real behavior on a Windows host.

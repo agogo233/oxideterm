@@ -19,8 +19,6 @@ from package_native import (
     APP_BIN,
     BASE_APP_NAME,
     CLI_BIN,
-    UPDATE_HELPER_BIN,
-    UPDATE_HELPER_DIR,
     host_triple,
     linux_gnu_multiarch_triplet,
     macos_binary_paths,
@@ -555,7 +553,6 @@ def windows_seven_zip() -> str:
 def verify_windows_payload(root: Path, target: str, version: str, seven_zip: str) -> None:
     for executable in (
         root / f"{APP_BIN}.exe",
-        root / UPDATE_HELPER_DIR / f"{UPDATE_HELPER_BIN}.exe",
         root / "resources" / "cli-bin" / target / f"{CLI_BIN}.exe",
     ):
         verify_windows_version_info(executable, version, seven_zip)
