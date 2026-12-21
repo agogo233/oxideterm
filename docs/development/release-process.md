@@ -56,6 +56,7 @@ gh release create <tag> dist/portable/* sha256sums.txt \
 
 ## Failure Boundaries
 
+
 - Distinguish compilation, packaging, binary verification, and upload failures before changing code. macOS packages use SDK 26.2 from Xcode 26.3 with a 13.0 deployment target for both architectures. Keep the Mach-O deployment target and `LSMinimumSystemVersion` aligned through `scripts/release/package_native.py`; changing only the plist does not change the executable.
 - A packaging fix must be present in the commit used by a new dispatch. Re-running a job against an old commit does not pick up a later fix.
 - If a tag exists unexpectedly, compare its annotated object and peeled commit with the intended release commit, then stop.
@@ -63,6 +64,7 @@ gh release create <tag> dist/portable/* sha256sums.txt \
 - Moving an existing tag requires explicit authorization and a force-with-lease update against the recorded annotated tag object. Never delete the remote tag as a shortcut.
 - If a GitHub Release already exists or release assets may have reached users, keep the tag immutable and publish the next patch version.
 - If a completed packaging run produced artifacts but the release upload was incomplete, rebuild the package and replace the assets with `gh release upload --clobber`. A failed build produces no artifact, so fix the build and dispatch the workflow again.
+
 
 ## Verify And Recover
 

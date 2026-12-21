@@ -32,7 +32,7 @@ OxideTerm 是一款免費開源的原生 SSH 用戶端，支援 macOS、Windows 
 ## 為什麼選擇 OxideTerm
 
 - **舊工具一鍵遷移。** 支援匯入 `~/.ssh/config`，以及 SecureCRT、Xshell、Termius、MobaXterm、WindTerm、Electerm、FinalShell 和 XTerminal 的工作階段，儲存前可預覽。
-- **全平台，全協定。** macOS、Windows 和 Linux，涵蓋 x64、ARM64、RISC-V 和 LoongArch64。支援 SSH、SFTP、RDP/VNC/SPICE、Mosh、Eternal Terminal、Docker、序列埠、Telnet 和 BLE，從舊版 OpenSSH 伺服器到後量子金鑰交換和 SM2/SM3/SM4 國密演算法都能連線。
+- **全平台，全協定。** macOS、Windows 和 Linux（涵蓋 x64、ARM64、RISC-V 和 LoongArch64），以及 [iOS 和 Android](https://github.com/AnalyseDeCircuit/OxideTerm-mobile)。支援 SSH、SFTP、RDP/VNC/SPICE、Mosh、Eternal Terminal、Docker、序列埠、Telnet 和 BLE，從舊版 OpenSSH 伺服器到後量子金鑰交換和 SM2/SM3/SM4 國密演算法都能連線。
 - **持續維護，不斷更新。**
 - **省記憶體。** 基於 [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui)（Zed 編輯器背後的框架）在 GPU 上繪製，無 Electron、無 WebView、無 GC。搭配終端機回捲壓縮，閒置時 macOS 約 81 MB、Windows 約 24 MB。
 - **隨心自訂。** 應用程式與終端機主題分開設定，內建主題編輯器，支援毛玻璃、圖片與影片背景，單一分頁最多 16 個分割窗格。
@@ -338,12 +338,16 @@ oxideterm oxide export ./profile.oxide --connection prod --password-stdin
 ### macOS
 
 ```bash
-brew install --cask AnalyseDeCircuit/tap/oxideterm
+brew install --cask oxideterm
 ```
 
 ### Windows
 
 ```powershell
+# Winget
+winget install AnalyseDeCircuit.OxideTerm
+
+# Scoop
 scoop bucket add extras
 scoop install oxideterm
 ```
@@ -357,7 +361,7 @@ scoop install oxideterm
 chmod +x OxideTerm_*_linux_*.AppImage && ./OxideTerm_*_linux_*.AppImage
 
 # Debian / Ubuntu
-sudo dpkg -i OxideTerm_*_linux_*.deb && sudo apt-get install -f
+sudo apt install ./OxideTerm_*_linux_*.deb
 
 # Fedora / RHEL-compatible
 sudo dnf install ./OxideTerm_*_linux_*.rpm
@@ -412,7 +416,9 @@ cargo run
 ./scripts/build/build-agent.sh
 ```
 
+
 此分支不支援 Nix 封裝。
+
 
 ### 整體架構
 
@@ -436,7 +442,7 @@ crates/
 ├── oxideterm-ai/              # OxideSens: providers, MCP, RAG
 ├── oxideterm-cli/             # The oxideterm command
 ├── oxideterm-i18n/            # Locale catalogs for the 11 interface languages
-└── gpui-pre/                   # Patched copy of GPUI
+└── gpui/                      # Patched Zed GPUI and Linux XIM
 ```
 
 延伸閱讀（英文）：[開發指南](../../docs/development/README.md)、[crate 地圖](../../docs/development/crate-map.md)和[架構概覽](../../docs/user-guide/en/architecture.md)。

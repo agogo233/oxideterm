@@ -32,7 +32,7 @@ OxideTerm est un client SSH natif, gratuit et open source pour macOS, Windows et
 ## Pourquoi OxideTerm
 
 - **Emmenez vos hôtes avec vous.** Importez depuis `~/.ssh/config` ou depuis SecureCRT, Xshell, Termius, MobaXterm, WindTerm, Electerm, FinalShell et XTerminal, avec aperçu avant enregistrement.
-- **Fonctionne partout, se connecte à tout.** macOS, Windows et Linux sur x64, ARM64, RISC-V et LoongArch64. SSH, SFTP, RDP/VNC/SPICE, Mosh, Eternal Terminal, Docker, port série, Telnet et BLE, des anciens serveurs OpenSSH au KEX post-quantique et à SM2/SM3/SM4 (GMSSL).
+- **Fonctionne partout, se connecte à tout.** macOS, Windows et Linux (x64, ARM64, RISC-V, LoongArch64), ainsi qu’[iOS et Android](https://github.com/AnalyseDeCircuit/OxideTerm-mobile). SSH, SFTP, RDP/VNC/SPICE, Mosh, Eternal Terminal, Docker, port série, Telnet et BLE, des anciens serveurs OpenSSH au KEX post-quantique et à SM2/SM3/SM4 (GMSSL).
 - **Maintenance active et mises à jour régulières.**
 - **Léger en mémoire.** Dessiné sur le GPU avec [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui), le framework de l’éditeur Zed. Sans Electron, sans WebView, sans GC. Environ 81 MB au repos sur macOS et 24 MB sur Windows, avec un historique de terminal compressé.
 - **À votre goût.** Thèmes distincts pour l’application et le terminal, éditeur de thèmes intégré, effet verre dépoli, fonds image et vidéo, et jusqu’à 16 volets divisés par onglet.
@@ -338,12 +338,16 @@ La page de version propose aussi des archives portables, signatures et un fichie
 ### macOS
 
 ```bash
-brew install --cask AnalyseDeCircuit/tap/oxideterm
+brew install --cask oxideterm
 ```
 
 ### Windows
 
 ```powershell
+# Winget
+winget install AnalyseDeCircuit.OxideTerm
+
+# Scoop
 scoop bucket add extras
 scoop install oxideterm
 ```
@@ -357,7 +361,7 @@ Si vous lancez l’installateur `.exe` manuellement et que SmartScreen affiche u
 chmod +x OxideTerm_*_linux_*.AppImage && ./OxideTerm_*_linux_*.AppImage
 
 # Debian / Ubuntu
-sudo dpkg -i OxideTerm_*_linux_*.deb && sudo apt-get install -f
+sudo apt install ./OxideTerm_*_linux_*.deb
 
 # Fedora / RHEL-compatible
 sudo dnf install ./OxideTerm_*_linux_*.rpm
@@ -412,7 +416,9 @@ cargo run
 ./scripts/build/build-agent.sh
 ```
 
+
 L'empaquetage Nix n'est pas pris en charge par ce fork.
+
 
 ### Organisation
 
@@ -436,7 +442,7 @@ crates/
 ├── oxideterm-ai/              # OxideSens: providers, MCP, RAG
 ├── oxideterm-cli/             # The oxideterm command
 ├── oxideterm-i18n/            # Locale catalogs for the 11 interface languages
-└── gpui-pre/                   # Patched copy of GPUI
+└── gpui/                      # Patched Zed GPUI and Linux XIM
 ```
 
 À lire (anglais) : [guide de développement](../../docs/development/README.md), [carte des crates](../../docs/development/crate-map.md) et [architecture](../../docs/user-guide/en/architecture.md).

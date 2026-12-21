@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "release"))
 
 import package_native
 import verify_background_package
+import verify_native_package
 
 
 class RuntimeResourceTests(unittest.TestCase):
@@ -121,6 +122,8 @@ class WindowsInstallerScriptTests(unittest.TestCase):
         self.assertIn("WriteUninstaller", script)
         self.assertIn("WriteRegStr HKCU", script)
         self.assertIn('VIProductVersion "1.2.0.0"', script)
+        self.assertIn('"ProductName" "OxideTerm"', script)
+        self.assertIn('"CompanyName" "AnalyseDeCircuit"', script)
         self.assertIn('"FileVersion" "1.2.0-gpui-preview.2"', script)
         self.assertIn('"FileDescription" "OxideTerm GPUI Preview Installer"', script)
         self.assertIn('"LegalCopyright" "Copyright (C) 2026 AnalyseDeCircuit"', script)
@@ -234,6 +237,10 @@ class WindowsInstallerScriptTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(installer.read_bytes()[:2], b"MZ")
+            if any(shutil.which(tool) for tool in ("7z", "7zz", "7za")):
+                verify_native_package.verify_windows_version_info(
+                    installer, "2.0.31", verify_native_package.windows_seven_zip()
+                )
 
     def test_all_install_modes_register_the_application_icon(self) -> None:
         script = package_native.windows_installer_script(
@@ -552,7 +559,7 @@ class ReleaseDocumentTests(unittest.TestCase):
                 "android",
             ],
         )
-        asset_directory = package_native.ROOT_DIR / "crates/oxideterm-gpui-app/resources/distro-icons"
+        asset_directory = package_native.ROOT_DIR / "crates/app/oxideterm-gpui-app/resources/distro-icons"
         self.assertEqual({Path(path).name for path, _ in assets}, {path.name for path in asset_directory.glob("*.svg")})
         for path, expected_hash in assets:
             with self.subTest(asset=path):
@@ -567,7 +574,7 @@ class ReleaseDocumentTests(unittest.TestCase):
                 {path.name for path in destination.iterdir()},
                 {
                     "BACKGROUND-ASSETS-LICENSE.md",
-                    "GPUI-CE-LICENSE-APACHE",
+                    "GPUI-LICENSE-APACHE",
                     "LICENSE",
                     "MATERIAL-ICON-THEME-LICENSE-MIT",
                     "MICROSOFT-TERMINAL-LICENSE-MIT",
@@ -997,7 +1004,7 @@ class LinuxPackagingTests(unittest.TestCase):
 
             release_documents = []
             for name in (
-                "GPUI-CE-LICENSE-APACHE",
+                "GPUI-LICENSE-APACHE",
                 "LICENSE",
                 "MICROSOFT-TERMINAL-LICENSE-MIT",
                 "NOTICE",

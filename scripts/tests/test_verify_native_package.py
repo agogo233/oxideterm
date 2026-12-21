@@ -70,6 +70,19 @@ class WindowsInstallerTests(unittest.TestCase):
         for label, missing, corrupt in cases:
             with self.subTest(case=label):
                 def extract(args):
+                    if "-tPE" in args:
+                        return "\n".join((
+                            "ProductName: OxideTerm",
+                            "CompanyName: AnalyseDeCircuit",
+                            f"OriginalFilename: {Path(args[-1]).name}",
+                            "FileVersion: 2.2.1.0",
+                            "FileVersion: 2.2.1",
+                            "ProductVersion: 2.2.1.0",
+                            "ProductVersion: 2.2.1",
+                            "InternalName: fixture",
+                            "FileDescription: OxideTerm fixture",
+                            "LegalCopyright: Copyright (C) 2026 AnalyseDeCircuit",
+                        ))
                     if args[1] == "l":
                         return "\n".join(verify_native_package.REQUIRED_DOCUMENTS | {
                             "VERSION", "oxideterm-native.exe",
@@ -399,15 +412,15 @@ class LinuxCompatibilityTests(unittest.TestCase):
             ["libc.so.6", "libgstreamer-1.0.so.0"],
         )
 
-    def test_linux_portable_binary_paths_includes_cli_and_excludes_update_helper(self) -> None:
+    def test_linux_portable_binary_paths_includes_cli_and_excludes_aux_tools(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             gui = root / "oxideterm-native"
             cli = root / "resources" / "cli-bin" / "loongarch64-unknown-linux-gnu" / "oxideterm"
-            helper = root / "tools" / "oxideterm-update-helper"
+            aux = root / "tools" / "oxideterm-aux-tool"
             cli.parent.mkdir(parents=True)
-            helper.parent.mkdir(parents=True)
-            for item in (gui, cli, helper):
+            aux.parent.mkdir(parents=True)
+            for item in (gui, cli, aux):
                 item.write_bytes(b"\x7fELF")
 
             self.assertEqual(

@@ -32,7 +32,7 @@ OxideTerm は、macOS、Windows、Linux に対応した無料・オープンソ�
 ## OxideTerm を選ぶ理由
 
 - **ホストをそのまま移行。** `~/.ssh/config` のほか、SecureCRT、Xshell、Termius、MobaXterm、WindTerm、Electerm、FinalShell、XTerminal からインポートでき、保存前にプレビューできます。
-- **どこでも動き、何にでもつながる。** macOS、Windows、Linux の x64、ARM64、RISC-V、LoongArch64 に対応。SSH、SFTP、RDP/VNC/SPICE、Mosh、Eternal Terminal、Docker、シリアル、Telnet、BLE をサポートし、古い OpenSSH サーバーから耐量子 KEX、SM2/SM3/SM4（GMSSL）まで接続できます。
+- **どこでも動き、何にでもつながる。** macOS、Windows、Linux（x64、ARM64、RISC-V、LoongArch64）、さらに [iOS・Android](https://github.com/AnalyseDeCircuit/OxideTerm-mobile) に対応。SSH、SFTP、RDP/VNC/SPICE、Mosh、Eternal Terminal、Docker、シリアル、Telnet、BLE をサポートし、古い OpenSSH サーバーから耐量子 KEX、SM2/SM3/SM4（GMSSL）まで接続できます。
 - **継続的なメンテナンスと定期的なアップデート。**
 - **省メモリ。** Zed の基盤でもある [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui) で GPU 描画。Electron も WebView も GC もありません。スクロールバックを圧縮し、アイドル時は macOS で約 81 MB、Windows で約 24 MB。
 - **好みに合わせて。** アプリとターミナルで別々のテーマ、内蔵テーマエディター、すりガラス、画像・動画の背景、1 タブあたり最大 16 の分割ペイン。
@@ -338,12 +338,16 @@ Bash、Zsh、Fish、PowerShell、Elvish の補完に対応。全コマンドは 
 ### macOS
 
 ```bash
-brew install --cask AnalyseDeCircuit/tap/oxideterm
+brew install --cask oxideterm
 ```
 
 ### Windows
 
 ```powershell
+# Winget
+winget install AnalyseDeCircuit.OxideTerm
+
+# Scoop
 scoop bucket add extras
 scoop install oxideterm
 ```
@@ -357,7 +361,7 @@ scoop install oxideterm
 chmod +x OxideTerm_*_linux_*.AppImage && ./OxideTerm_*_linux_*.AppImage
 
 # Debian / Ubuntu
-sudo dpkg -i OxideTerm_*_linux_*.deb && sudo apt-get install -f
+sudo apt install ./OxideTerm_*_linux_*.deb
 
 # Fedora / RHEL-compatible
 sudo dnf install ./OxideTerm_*_linux_*.rpm
@@ -412,7 +416,9 @@ cargo run
 ./scripts/build/build-agent.sh
 ```
 
+
 Nix によるパッケージングはこのフォークではサポートされていません。
+
 
 ### 全体の構成
 
@@ -436,7 +442,7 @@ crates/
 ├── oxideterm-ai/              # OxideSens: providers, MCP, RAG
 ├── oxideterm-cli/             # The oxideterm command
 ├── oxideterm-i18n/            # Locale catalogs for the 11 interface languages
-└── gpui-pre/                   # Patched copy of GPUI
+└── gpui/                      # Patched Zed GPUI and Linux XIM
 ```
 
 関連資料（英語）：[開発ガイド](../../docs/development/README.md)、[crate マップ](../../docs/development/crate-map.md)、[アーキテクチャー](../../docs/user-guide/en/architecture.md)。

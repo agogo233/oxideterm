@@ -28,16 +28,17 @@ PERMISSIVE_LICENSES = {
 
 VENDORED_WORKSPACE_PACKAGES = {
     "alacritty_terminal",
-    "gpui-pre",
-    "gpui-pre-apple",
-    "gpui-pre-d3d11",
-    "gpui-pre-linux",
-    "gpui-pre-macos",
-    "gpui-pre-web",
-    "gpui-pre-wgpu",
-    "gpui-pre-windows",
+    "gpui",
+    "gpui_platform_apple",
+    "gpui_renderer_d3d11",
+    "gpui_platform_linux",
+    "gpui_platform_macos",
+    "gpui_platform_web",
+    "gpui_renderer_wgpu",
+    "gpui_platform_windows",
     "vte",
-    "xim-ctext",
+    "zed-xim-ctext",
+    "zed-xim-parser",
     "zed-xim",
 }
 MICROSOFT_TERMINAL_REVISION = "1283c0f5b99a2961673249fa77c6b986efb5086c"
@@ -170,7 +171,7 @@ def crate_table(crates: list[CrateNotice]) -> str:
 def bundled_asset_notices(cwd: Path) -> list[BundledAssetNotice]:
     # The native app embeds decompressed terminal font subsets. Keep asset
     # notices here so binary distributions do not omit their attribution.
-    fonts_dir = cwd / "crates" / "oxideterm-gpui-app" / "resources" / "fonts"
+    fonts_dir = cwd / "crates" / "app" / "oxideterm-gpui-app" / "resources" / "fonts"
     candidates = [
         (
             "JetBrains Mono Subset",
@@ -342,7 +343,7 @@ def build_notices(args: argparse.Namespace) -> tuple[str, int, int]:
     output += "- Multi-license policy: where a crate offers multiple licenses, OxideTerm uses the most permissive compatible option available.\n"
     output += "- License data is generated from crate metadata through cargo-deny and may include multiple licenses per crate.\n"
     output += "- This notice list is for attribution and compliance tracking. It does not replace upstream license texts.\n"
-    output += "- GPUI-CE's complete Apache-2.0 text is shipped as `GPUI-CE-LICENSE-APACHE`.\n"
+    output += "- The Apache-2.0 license for Zed GPUI and retained GPUI-CE contributions is shipped as `GPUI-LICENSE-APACHE`.\n"
 
     return output, len(crates), len(copyleft_strict) + len(copyleft_with_permissive)
 

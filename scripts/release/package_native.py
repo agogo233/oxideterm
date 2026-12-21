@@ -22,7 +22,7 @@ from conpty_runtime import stage_runtime as stage_conpty_runtime
 
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
-RESOURCE_DIR = ROOT_DIR / "crates" / "oxideterm-gpui-app" / "resources"
+RESOURCE_DIR = ROOT_DIR / "crates" / "app" / "oxideterm-gpui-app" / "resources"
 MACOS_INFO_PLIST_EXTENSION_DIR = RESOURCE_DIR / "info"
 MACOS_ENTITLEMENTS = RESOURCE_DIR / "OxideTerm.entitlements"
 MACOS_DEPLOYMENT_TARGET = "13.0"
@@ -132,8 +132,8 @@ RELEASE_DOCUMENTS = (
         "BACKGROUND-ASSETS-LICENSE.md",
     ),
     (
-        THIRD_PARTY_LICENSE_DIR / "GPUI-CE-LICENSE-APACHE",
-        "GPUI-CE-LICENSE-APACHE",
+        THIRD_PARTY_LICENSE_DIR / "GPUI-LICENSE-APACHE",
+        "GPUI-LICENSE-APACHE",
     ),
     (
         THIRD_PARTY_LICENSE_DIR / "MICROSOFT-TERMINAL-LICENSE-MIT",
@@ -1305,7 +1305,7 @@ def windows_installer_languages(identity: ReleaseIdentity) -> str:
     )
     lines = []
     for locale, language in languages:
-        catalog = ROOT_DIR / "crates" / "oxideterm-i18n" / "locales" / locale / "common.json"
+        catalog = ROOT_DIR / "crates" / "foundation" / "oxideterm-i18n" / "locales" / locale / "common.json"
         messages = json.loads(catalog.read_text(encoding="utf-8"))["installer"]
         lines.append(f'!insertmacro MUI_LANGUAGE "{language}"')
         for key, name in (
@@ -1365,6 +1365,10 @@ InstallDir "{identity.windows_install_dir}"
 InstallDirRegKey HKCU "Software\\{identity.windows_registry_key}" "InstallDir"
 BrandingText "{identity.app_name}"
 VIProductVersion "{windows_numeric_version(version)}"
+VIAddVersionKey /LANG=1033 "ProductName" "{BASE_APP_NAME}"
+VIAddVersionKey /LANG=1033 "CompanyName" "AnalyseDeCircuit"
+VIAddVersionKey /LANG=1033 "InternalName" "OxideTerm Setup"
+VIAddVersionKey /LANG=1033 "OriginalFilename" "{nsis_string(installer_path.name)}"
 VIAddVersionKey /LANG=1033 "FileVersion" "{nsis_string(version)}"
 VIAddVersionKey /LANG=1033 "FileDescription" "{nsis_string(identity.app_name)} Installer"
 VIAddVersionKey /LANG=1033 "LegalCopyright" "Copyright (C) 2026 AnalyseDeCircuit"
@@ -1648,7 +1652,7 @@ def linux_deb_version(version: str) -> str:
 
 def windows_numeric_version(version: str) -> str:
     """Convert SemVer to the four numeric fields required by NSIS version info."""
-    core = version.split("-", 1)[0]
+    core = version.partition("+")[0].partition("-")[0]
     components = core.split(".")
     if len(components) != 3 or any(not part.isdigit() for part in components):
         raise RuntimeError(f"Windows package version is not SemVer: {version}")
