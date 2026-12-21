@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use gpui::{
-    AnyElement, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement,
+    AnyElement, App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, ParentElement, StatefulInteractiveElement, Styled, Subscription,
     Window, div, px, rgb,
 };
@@ -354,6 +354,62 @@ mod tests {
             });
         });
     }
+
+    #[gpui::test]
+    fn owns_focus_counts_focused_search_inputs_as_editor_owned(cx: &mut TestAppContext) {
+        let (editor, cx) = cx.add_window_view(|window, cx| {
+            let mut editor =
+                TextEditorView::new("alpha\nbeta\nalpha", &oxideterm_theme::default_tokens(), cx);
+            editor.set_search_labels(labels());
+            window.focus(&editor.focus_handle, cx);
+            editor
+        });
+        cx.simulate_resize(size(px(600.0), px(300.0)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Document focus still counts as editor-owned focus.
+        cx.update(|window, cx| {
+            let editor = editor.read(cx);
+            assert!(editor.focus_handle.contains_focused(window, cx));
+            assert!(editor.owns_focus(window, cx));
+        });
+
+        let modifier = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        cx.simulate_keystrokes(&format!("{modifier}-f"));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // The find input is a sibling of the document focus node, so the
+        // document handle no longer contains the focused element; the
+        // editor must still report focus ownership.
+        cx.update(|window, cx| {
+            let editor = editor.read(cx);
+            let bar = editor.search_bar.as_ref().unwrap();
+            assert!(bar.query.read(cx).focus_handle.is_focused(window));
+            assert!(!editor.focus_handle.contains_focused(window, cx));
+            assert!(editor.owns_focus(window, cx));
+        });
+
+        let toggle = cx.debug_bounds("toggle-replace").unwrap();
+        cx.simulate_click(toggle.center(), Modifiers::default());
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| {
+            let editor = editor.read(cx);
+            let bar = editor.search_bar.as_ref().unwrap();
+            assert!(bar.replacement.read(cx).focus_handle.is_focused(window));
+            assert!(editor.owns_focus(window, cx));
+        });
+
+        // An editor with no focused subtree and no open search owns no focus.
+        let plain = cx.new(|cx| TextEditorView::new("x", &oxideterm_theme::default_tokens(), cx));
+        cx.update(|window, cx| {
+            assert!(!plain.read(cx).owns_focus(window, cx));
+        });
+    }
 }
 
 pub(super) struct EditorSearchBar {
@@ -373,6 +429,20 @@ impl TextEditorView {
 
     pub fn search_is_open(&self) -> bool {
         self.search_bar.is_some()
+    }
+
+    // Search inputs render as siblings of the document focus node so their
+    // edits cannot bubble into the buffer. Hosts that decide which key
+    // events belong to this editor must treat focused search inputs as
+    // editor-owned focus even though `focus_handle` does not contain them.
+    pub fn owns_focus(&self, window: &Window, cx: &App) -> bool {
+        if self.focus_handle.contains_focused(window, cx) {
+            return true;
+        }
+        self.search_bar.as_ref().is_some_and(|bar| {
+            bar.query.read(cx).focus_handle.is_focused(window)
+                || bar.replacement.read(cx).focus_handle.is_focused(window)
+        })
     }
 
     pub(super) fn sync_search_input(&mut self, cx: &mut Context<Self>) {

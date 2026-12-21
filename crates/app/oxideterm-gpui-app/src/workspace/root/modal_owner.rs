@@ -1295,7 +1295,9 @@ impl WorkspaceApp {
                     .unwrap_or_else(|| self.sftp_view().read(cx))
                     .preview_editor
                     .as_ref()
-                    .is_some_and(|e| e.focus_handle(cx).contains_focused(window, cx)),
+                    // Search inputs sit outside the editor focus subtree, so
+                    // ownership must include them or their keys get dropped.
+                    .is_some_and(|e| e.read(cx).owns_focus(window, cx)),
                 _ => false,
             };
         };
