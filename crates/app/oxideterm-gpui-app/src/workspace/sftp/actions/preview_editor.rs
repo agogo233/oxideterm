@@ -238,7 +238,7 @@ mod tests {
         let window_handle = cx.windows()[0];
         window_handle
             .update(cx, |_, window, cx| {
-                let sftp_view = workspace.read(cx).sftp_view();
+                let sftp_view = workspace.read(cx).sftp_view().clone();
                 sftp_view.update(cx, |sftp, cx| {
                     sftp.preview_pane = Some(SftpPane::Remote);
                     sftp.preview_path = Some("preview.txt".to_string());
@@ -251,9 +251,12 @@ mod tests {
                         confidence: 1.0,
                         has_bom: false,
                     }));
+                    let tokens = workspace.read(cx).tokens;
+                    let i18n = workspace.read(cx).i18n.clone();
+                    let search_labels = workspace.read(cx).editor_search_labels();
                     sftp.open_preview_editor(
                         "preview.txt",
-                        workspace.read(cx).tokens,
+                        tokens,
                         &SftpPreviewEditorPreferences {
                             editor_font_family: "monospace".to_string(),
                             editor_font_weight: 400.0,
@@ -263,8 +266,8 @@ mod tests {
                             word_wrap: false,
                             background_active: true,
                         },
-                        &workspace.read(cx).i18n,
-                        workspace.read(cx).editor_search_labels(),
+                        &i18n,
+                        search_labels,
                         window,
                         cx,
                     );
@@ -301,7 +304,7 @@ mod tests {
         // gaining focus after the next draw.
         window_handle
             .update(cx, |_, window, cx| {
-                let sftp_view = workspace.read(cx).sftp_view();
+                let sftp_view = workspace.read(cx).sftp_view().clone();
                 let editor = sftp_view.read(cx).preview_editor.clone().unwrap();
                 editor.update(cx, |editor, cx| {
                     assert!(editor.open_search(cx), "editor find is not available");
