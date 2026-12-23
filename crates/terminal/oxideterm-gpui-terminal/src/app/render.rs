@@ -471,6 +471,7 @@ impl Render for TerminalPane {
         }
         let (mut snapshot, smooth_scroll_y_offset, viewport_rows) =
             self.render_snapshot_for_smooth_scroll();
+        let smooth_scroll_y_offset = window.pixel_snap(smooth_scroll_y_offset);
         if let Some(settled) = dilation_settle_row {
             let next = settled.saturating_add(super::THEME_DILATION_SETTLE_ROWS_PER_FRAME);
             self.theme_dilation_settle_row = (next < viewport_rows).then_some(next);
