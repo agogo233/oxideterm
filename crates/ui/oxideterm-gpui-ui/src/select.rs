@@ -236,6 +236,7 @@ pub enum SelectAnchorId {
     SettingsNetworkProxyProtocol,
     SettingsNetworkProxyAuth,
     SettingsAiProviderTemplate,
+    SettingsAiProviderProxy(usize),
     SettingsAiEmbeddingProvider,
     SettingsAiWebSearchProvider,
     SettingsAiSubagentModel,
@@ -245,6 +246,8 @@ pub enum SelectAnchorId {
     SettingsAiMcpAuthMode,
     SettingsSftpPresentation,
     SettingsSftpProtocol,
+    SettingsSftpDefaultEditor,
+    SettingsSftpExternalEditConflict,
     SettingsSftpConcurrent,
     SettingsSftpDirectoryParallelism,
     SettingsSftpConflict,
@@ -406,6 +409,7 @@ impl SelectAnchorId {
                 | Self::SettingsNetworkProxyProtocol
                 | Self::SettingsNetworkProxyAuth
                 | Self::SettingsAiProviderTemplate
+                | Self::SettingsAiProviderProxy(_)
                 | Self::SettingsAiEmbeddingProvider
                 | Self::SettingsAiWebSearchProvider
                 | Self::SettingsAiSubagentModel
@@ -415,6 +419,8 @@ impl SelectAnchorId {
                 | Self::SettingsAiMcpAuthMode
                 | Self::SettingsSftpPresentation
                 | Self::SettingsSftpProtocol
+                | Self::SettingsSftpDefaultEditor
+                | Self::SettingsSftpExternalEditConflict
                 | Self::SettingsSftpConcurrent
                 | Self::SettingsSftpDirectoryParallelism
                 | Self::SettingsSftpConflict

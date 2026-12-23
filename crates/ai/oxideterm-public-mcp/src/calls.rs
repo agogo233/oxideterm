@@ -231,6 +231,8 @@ pub struct PublicSshTools {
     pub ide: bool,
     pub port_forwarding: bool,
     pub drill_down: bool,
+    #[serde(default = "default_true")]
+    pub host_tools: bool,
 }
 
 impl Default for PublicSshTools {
@@ -240,6 +242,7 @@ impl Default for PublicSshTools {
             ide: true,
             port_forwarding: true,
             drill_down: true,
+            host_tools: true,
         }
     }
 }
@@ -805,6 +808,9 @@ pub struct SyncRestoreArgs {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct ConnectNodeArgs {
     pub connection_ref: ConnectionRef,
+    /// Return an operation handle for a cold connection instead of waiting synchronously.
+    #[serde(default)]
+    pub background: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]

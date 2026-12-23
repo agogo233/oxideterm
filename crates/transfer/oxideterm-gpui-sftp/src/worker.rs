@@ -42,7 +42,41 @@ impl SftpWorkspaceEntity {
         self.remote_load_inflight = state.inflight;
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn begin_browse(&mut self, pane: SftpPane) -> native::BrowseTicket {
+        self.cancel_drag_capture();
+        self.clear_context_menu_immediately();
+        self.clear_selection(pane);
+        self.browse[pane as usize].begin(pane)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn reset_browse(&mut self, pane: SftpPane) {
+        self.browse[pane as usize] = Default::default();
+        self.clear_selection(pane);
+        self.cancel_drag_capture();
+        self.clear_context_menu_immediately();
+        match pane {
+            SftpPane::Remote => {
+                self.remote_load_inflight = false;
+                self.remote_loading = self.remote_load_pending;
+                self.remote_files.clear();
+                self.clear_sftp_tree_state();
+                self.remote_load_retry_task = None;
+            }
+            SftpPane::Local => {
+                self.pair_primary_loading = false;
+                self.local_files.clear();
+            }
+        }
+    }
+
     pub fn request_remote_load(&mut self) {
+        #[cfg(not(target_family = "wasm"))]
+        if self.browse[SftpPane::Remote as usize].stop() {
+            self.remote_load_inflight = false;
+        }
+        self.remote_load_retry_task = None;
         let state = self.remote_load_state().request();
         self.set_remote_load_state(state);
     }
@@ -64,6 +98,8 @@ impl SftpWorkspaceEntity {
         #[cfg(not(target_family = "wasm"))]
         let audit_request = self.take_remote_browse_request(remote_id, &path);
         Some(SftpRemoteLoadRequest {
+            #[cfg(not(target_family = "wasm"))]
+            ticket: self.begin_browse(SftpPane::Remote),
             surface_id,
             remote_id: remote_id.clone(),
             view_generation: self.view_generation,
@@ -75,7 +111,15 @@ impl SftpWorkspaceEntity {
 
     pub fn activate_view(&mut self, surface_id: SftpSurfaceId, remote_id: SftpRemoteId) {
         let surface_changed = self.current_surface_id != Some(surface_id);
+        #[cfg(not(target_family = "wasm"))]
+        if self.pair_primary_remote_id.is_some() {
+            self.reset_browse(SftpPane::Local);
+        }
         if surface_changed || self.current_remote_id.as_ref() != Some(&remote_id) {
+            #[cfg(not(target_family = "wasm"))]
+            self.downloads.cancel();
+            #[cfg(not(target_family = "wasm"))]
+            self.reset_browse(SftpPane::Remote);
             self.sync_browsing = false;
             self.bookmark_menu = None;
             self.action_menu = None;
@@ -83,15 +127,32 @@ impl SftpWorkspaceEntity {
         }
         self.pair_primary_remote_id = None;
         self.pair_primary_loading = false;
+        self.pair_primary_elevation = None;
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.pair_primary_elevated_handle = None;
+        }
         self.current_surface_id = Some(surface_id);
         if self.current_remote_id.as_ref() == Some(&remote_id) {
             if surface_changed {
+                // Elevation is scoped to a single SFTP surface; switching between sidebar and tab resets it.
+                self.remote_elevation = None;
+                #[cfg(not(target_family = "wasm"))]
+                {
+                    self.remote_elevated_handle = None;
+                }
                 self.request_local_listing(surface_id);
             }
             // Returning to a hidden view consumes any pending load directly;
             // no workspace heartbeat is involved.
             self.request_remote_load();
             return;
+        }
+
+        self.remote_elevation = None;
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.remote_elevated_handle = None;
         }
 
         if let Some(previous_remote_id) = self.current_remote_id.take() {
@@ -128,8 +189,6 @@ impl SftpWorkspaceEntity {
         self.remote_last_selected = None;
         self.remote_path_scroll
             .set_offset(Point::new(px(0.0), px(0.0)));
-        // A request already in flight belongs to the previous generation. Its
-        // completion releases the shared slot before this pending view starts.
         self.request_remote_load();
         self.remote_load_retry_count = 0;
         self.remote_load_retry_task = None;
@@ -153,11 +212,20 @@ impl SftpWorkspaceEntity {
         primary_remote_id: SftpRemoteId,
         primary_initial_path: Option<String>,
     ) {
+        #[cfg(not(target_family = "wasm"))]
+        self.downloads.cancel();
         self.cancel_local_listing();
         self.local_completion_task = None;
         self.completion_selection.remove(&SftpPane::Local);
         self.local_path_completion.dismiss();
+        #[cfg(not(target_family = "wasm"))]
+        self.reset_browse(SftpPane::Local);
         self.pair_primary_remote_id = Some(primary_remote_id.clone());
+        self.pair_primary_elevation = None;
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.pair_primary_elevated_handle = None;
+        }
         self.sync_browsing = false;
         self.bookmark_menu = None;
         self.action_menu = None;
@@ -193,12 +261,22 @@ impl SftpWorkspaceEntity {
                 .insert(remote_id.clone(), self.remote_path.clone());
         }
         self.current_surface_id = None;
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.reset_browse(SftpPane::Remote);
+            if self.pair_primary_remote_id.is_some() {
+                self.reset_browse(SftpPane::Local);
+            }
+        }
+        #[cfg(not(target_family = "wasm"))]
+        self.downloads.cancel();
         self.cancel_local_listing();
         self.local_completion_task = None;
         self.sync_browsing = false;
         self.current_remote_id = None;
         self.pair_primary_remote_id = None;
         self.pair_primary_loading = false;
+        self.clear_all_elevations();
         self.view_generation = self.view_generation.wrapping_add(1);
         self.remote_load_pending = false;
         self.remote_load_retry_count = 0;
@@ -297,6 +375,8 @@ impl SftpWorkspaceEntity {
                     self.init_error = None;
                 } else {
                     self.sync_browsing = false;
+                    self.remote_files.clear();
+                    self.clear_sftp_tree_state();
                     self.remote_load_retry_count = 0;
                     self.remote_load_retry_task = None;
                     tracing::warn!(
@@ -373,6 +453,28 @@ impl SftpWorkspaceEntity {
         cx: &mut Context<Self>,
     ) -> bool {
         match result {
+            #[cfg(not(target_family = "wasm"))]
+            SftpWorkerResult::Browse {
+                pane,
+                ticket,
+                update,
+            } => {
+                // Test the request itself, not just its path: A → B → A can
+                // otherwise release the new slot with an old completion.
+                if ticket.strong_count() == 0 {
+                    return false;
+                }
+                let slot = &mut self.browse[pane as usize];
+                match update {
+                    native::BrowseUpdate::Delayed => slot.delayed = true,
+                    native::BrowseUpdate::Preview(files) => slot.preview = Some(files),
+                    native::BrowseUpdate::Finished(result) => {
+                        slot.stop();
+                        return self.reduce_worker_result(*result, effects, cx);
+                    }
+                }
+                true
+            }
             SftpWorkerResult::StartRemoteLoad {
                 surface_id,
                 remote_id,
@@ -416,6 +518,7 @@ impl SftpWorkspaceEntity {
                             .push_back(SftpWorkspaceEffect::LoadIncompleteTransfers { remote_id });
                     }
                 }
+                self.reap_closed_elevations(effects);
                 self.push_remote_load_pending_effect(effects);
                 outcome.changed
             }
@@ -448,6 +551,7 @@ impl SftpWorkspaceEntity {
                             .push_back(SftpWorkspaceEffect::TreeChildrenLoadFailed { path, error });
                     }
                 }
+                self.reap_closed_elevations(effects);
                 // Failed loads must advance the queue just like successful ones.
                 if let Some(next) = self.tree_pending.pop_front() {
                     self.tree_loading.insert(next.clone());
@@ -493,10 +597,12 @@ impl SftpWorkspaceEntity {
                         self.init_error = None;
                     }
                     Err(error) => {
+                        self.local_files.clear();
                         self.init_error =
                             Some(SftpViewError::Directory(format!("{path}: {error}")));
                     }
                 }
+                self.reap_closed_elevations(effects);
                 true
             }
             SftpWorkerResult::RemotePathCompletion {
@@ -528,6 +634,34 @@ impl SftpWorkspaceEntity {
             } => self.apply_transfer_progress(id, transferred, total, speed),
             SftpWorkerResult::TransferProtocolResolved { id, protocol } => {
                 self.apply_transfer_protocol(id, protocol)
+            }
+            #[cfg(not(target_family = "wasm"))]
+            SftpWorkerResult::LocalDownloadCollision {
+                remote_id,
+                transfer_id,
+                id,
+                error,
+            } => {
+                if self.retry_local_collision(id, &remote_id, &transfer_id, effects, cx) {
+                    effects.push_back(SftpWorkspaceEffect::TransferFinishedForReconnect {
+                        remote_id,
+                        transfer_id,
+                        success: false,
+                    });
+                    return true;
+                }
+                self.reduce_worker_result(
+                    SftpWorkerResult::TransferComplete {
+                        remote_id,
+                        transfer_id,
+                        id,
+                        result: Err(error),
+                        refresh_remote: false,
+                        refresh_local: false,
+                    },
+                    effects,
+                    cx,
+                )
             }
             SftpWorkerResult::TransferComplete {
                 remote_id,
@@ -574,6 +708,7 @@ impl SftpWorkspaceEntity {
                             .push_back(SftpWorkspaceEffect::LoadIncompleteTransfers { remote_id });
                     }
                 }
+                self.reap_closed_elevations(effects);
                 true
             }
             SftpWorkerResult::ResumeIncompleteTransferLoaded {
@@ -648,6 +783,7 @@ impl SftpWorkspaceEntity {
                         self.reload_local_directory(None, cx);
                     }
                 }
+                self.reap_closed_elevations(effects);
                 true
             }
             SftpWorkerResult::IncompleteTransfersLoaded { remote_id, result } => {
@@ -738,9 +874,163 @@ impl SftpWorkspaceEntity {
                     self.request_remote_load();
                     self.push_remote_load_pending_effect(effects);
                 }
+                self.reap_closed_elevations(effects);
                 changed
             }
+            SftpWorkerResult::ElevationComplete {
+                surface_id,
+                pane,
+                remote_id,
+                view_generation,
+                result,
+            } => {
+                let pane_matches = self.current_surface_id == Some(surface_id)
+                    && self.view_generation == view_generation
+                    && match pane {
+                        SftpPane::Local => self.pair_primary_remote_id.as_ref() == Some(&remote_id),
+                        SftpPane::Remote => self.current_remote_id.as_ref() == Some(&remote_id),
+                    };
+                let dialog_still_waiting = matches!(
+                    self.dialog.as_ref(),
+                    Some(SftpDialog::Elevate {
+                        pane: dialog_pane,
+                        remote_id: dialog_remote,
+                        submitting: true,
+                        ..
+                    }) if *dialog_pane == pane && *dialog_remote == remote_id
+                );
+                if !pane_matches || !dialog_still_waiting {
+                    // Dropping `result` closes any orphaned elevated sftp-server channel cleanly.
+                    return false;
+                }
+                match result {
+                    Ok(elevated) => {
+                        #[cfg(not(target_family = "wasm"))]
+                        let info = elevated.info.clone();
+                        #[cfg(not(target_family = "wasm"))]
+                        self.reset_browse(pane);
+                        #[cfg(target_family = "wasm")]
+                        let info = elevated;
+                        match pane {
+                            SftpPane::Local => {
+                                self.pair_primary_elevation = Some(info.clone());
+                                #[cfg(not(target_family = "wasm"))]
+                                {
+                                    self.pair_primary_elevated_handle = Some(elevated);
+                                }
+                            }
+                            SftpPane::Remote => {
+                                self.remote_elevation = Some(info.clone());
+                                #[cfg(not(target_family = "wasm"))]
+                                {
+                                    self.remote_elevated_handle = Some(elevated);
+                                }
+                            }
+                        }
+                        self.init_error = None;
+                        self.begin_dialog_exit(Duration::ZERO, cx);
+                        match pane {
+                            SftpPane::Local => {
+                                effects.push_back(SftpWorkspaceEffect::ReloadPairPrimaryDirectory);
+                            }
+                            SftpPane::Remote => {
+                                self.request_remote_load();
+                                self.push_remote_load_pending_effect(effects);
+                            }
+                        }
+                        effects.push_back(SftpWorkspaceEffect::ElevationEnabled {
+                            target_user: info.target_user,
+                            server_path: info.server_path,
+                        });
+                        true
+                    }
+                    Err(err) => {
+                        let prompt_password = matches!(
+                            err,
+                            oxideterm_sftp::SftpElevationError::PasswordRequired
+                                | oxideterm_sftp::SftpElevationError::AuthFailed
+                        );
+                        if let Some(SftpDialog::Elevate {
+                            selected_credential,
+                            submitting,
+                            error,
+                            ..
+                        }) = self.dialog.as_mut()
+                        {
+                            *submitting = false;
+                            *error = Some(err);
+                            if prompt_password {
+                                *selected_credential = None;
+                            }
+                        }
+                        if prompt_password {
+                            self.set_input_focus(Some(SftpInput::ElevatePassword), cx);
+                        }
+                        true
+                    }
+                }
+            }
+            SftpWorkerResult::ExternalEditUpdated {
+                sessions,
+                conflict_session,
+                refresh_remote,
+            } => {
+                self.external_edit_sessions = sessions;
+                if let Some(conflict) = conflict_session
+                    && self.dialog.is_none()
+                {
+                    self.set_dialog(SftpDialog::ExternalEditConflict {
+                        session_id: conflict.session_id,
+                        file_name: conflict.file_name,
+                        remote_path: conflict.remote_path,
+                        local_path: conflict.local_path,
+                    });
+                }
+                if refresh_remote {
+                    self.request_remote_load();
+                    self.push_remote_load_pending_effect(effects);
+                }
+                true
+            }
+            SftpWorkerResult::ExternalEditNotice { file_name, outcome } => {
+                effects.push_back(SftpWorkspaceEffect::ExternalEditNotice { file_name, outcome });
+                false
+            }
         }
+    }
+
+    fn reap_closed_elevations(&mut self, effects: &mut VecDeque<SftpWorkspaceEffect>) {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            if self
+                .remote_elevated_handle
+                .as_ref()
+                .is_some_and(|handle| handle.session.is_closed())
+            {
+                self.reset_browse(SftpPane::Remote);
+                self.remote_elevated_handle = None;
+                if let Some(info) = self.remote_elevation.take() {
+                    effects.push_back(SftpWorkspaceEffect::ElevationLost {
+                        target_user: info.target_user,
+                    });
+                }
+            }
+            if self
+                .pair_primary_elevated_handle
+                .as_ref()
+                .is_some_and(|handle| handle.session.is_closed())
+            {
+                self.reset_browse(SftpPane::Local);
+                self.pair_primary_elevated_handle = None;
+                if let Some(info) = self.pair_primary_elevation.take() {
+                    effects.push_back(SftpWorkspaceEffect::ElevationLost {
+                        target_user: info.target_user,
+                    });
+                }
+            }
+        }
+        #[cfg(target_family = "wasm")]
+        let _ = effects;
     }
 
     pub(crate) fn push_remote_load_pending_effect(
@@ -762,9 +1052,13 @@ impl SftpWorkspaceEntity {
 
 impl SftpWorkspaceEntity {
     pub fn apply_router_sftp_ready(&mut self, ready: bool, cwd: Option<String>) {
+        #[cfg(not(target_family = "wasm"))]
+        if !ready {
+            self.reset_browse(SftpPane::Remote);
+        }
         // Channel readiness does not finish a directory load that is pending or still in flight.
         self.remote_loading = !ready || self.remote_load_pending || self.remote_load_inflight;
-        if self.remote_load_pending {
+        if self.remote_load_pending || self.remote_load_inflight {
             // Readiness can report the shared session's older cwd while explicit navigation waits.
             return;
         }
@@ -970,10 +1264,15 @@ impl SftpWorkspaceEntity {
                     _ => None,
                 };
                 self.preview_asset_owner = asset_owner;
+                if !matches!(content, PreviewContent::Text { .. }) {
+                    // Non-text payloads stay in the preview dialog instead of opening the text editor.
+                    self.preview_open_in_editor = false;
+                }
                 self.preview_content = Some(Arc::new(content));
                 self.preview_error = None;
             }
             Err(error) => {
+                self.preview_open_in_editor = false;
                 self.preview_content = None;
                 self.preview_image = None;
                 self.preview_asset_owner = None;

@@ -89,6 +89,13 @@ impl SshConnectionHandle {
 }
 
 impl SftpChannelOpener for SshSftpChannelOpener {
+    fn transfer_windows(&self) -> oxideterm_sftp::SftpTransferWindows {
+        self.transport
+            .sftp_windows
+            .get_or_init(Default::default)
+            .clone()
+    }
+
     fn audit_context(&self) -> Option<oxideterm_audit::AuditContext> {
         self.transport.audit.clone()
     }
@@ -114,6 +121,11 @@ impl SftpChannelOpener for SshSftpChannelOpener {
 }
 
 impl SftpExecChannelOpener for SshConnectionHandle {
+    fn audit_context(&self) -> Option<oxideterm_audit::AuditContext> {
+        self.physical::<PooledSshConnection>()
+            .and_then(|transport| transport.audit.clone())
+    }
+
     fn open_exec_channel(
         &self,
     ) -> impl Future<Output = Result<russh::Channel<client::Msg>, SftpError>> + Send {

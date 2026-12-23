@@ -10,7 +10,8 @@ mod dialog;
 pub use browser::{SelectionRole, SftpBrowserFrame, SftpBrowserRequest, SftpBrowserView};
 mod diff;
 pub use dialog::{
-    SftpDialogFrame, SftpDialogIme, SftpDialogRequest, SftpDialogView, SftpPreviewEditorPreferences,
+    SftpDialogFrame, SftpDialogIme, SftpDialogRequest, SftpDialogView,
+    SftpExternalEditConflictResolution, SftpPreviewEditorPreferences,
 };
 #[cfg(not(target_family = "wasm"))]
 pub mod native_video;
@@ -82,6 +83,8 @@ mod layout;
 mod path_state;
 pub use keyboard::{SftpKeyAction, SftpKeyResult};
 pub use path_state::{SftpCompletionLoad, SftpPathLoad, remote_path_completion_request};
+#[cfg(not(target_family = "wasm"))]
+mod download;
 mod editor_state;
 mod file_mutation;
 mod local_host;

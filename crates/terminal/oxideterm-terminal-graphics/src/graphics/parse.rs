@@ -1,9 +1,9 @@
 fn parser_state_len(state: &ParserState) -> usize {
     match state {
-        ParserState::SyncStart(data)
-        | ParserState::Osc(data)
-        | ParserState::OscEsc(data)
-        | ParserState::Dcs(data)
+        ParserState::SyncStart(matched) => *matched,
+        // The wire prefix is retained for forwarding, not charged to the payload limit.
+        ParserState::Osc(data) | ParserState::OscEsc(data) => data.len().saturating_sub(2),
+        ParserState::Dcs(data)
         | ParserState::DcsEsc(data)
         | ParserState::Apc(data)
         | ParserState::ApcEsc(data) => data.len(),
@@ -34,16 +34,6 @@ fn parse_semicolon_params(data: &[u8]) -> HashMap<String, String> {
 
 fn parse_comma_params(data: &[u8]) -> HashMap<String, String> {
     split_params(data, b',')
-}
-
-fn parse_kitty_command(data: &[u8]) -> (HashMap<String, String>, Option<&[u8]>) {
-    match data.iter().position(|byte| *byte == b';') {
-        Some(separator) => (
-            parse_comma_params(&data[..separator]),
-            Some(&data[separator + 1..]),
-        ),
-        None => (parse_comma_params(data), None),
-    }
 }
 
 fn split_params(data: &[u8], separator: u8) -> HashMap<String, String> {

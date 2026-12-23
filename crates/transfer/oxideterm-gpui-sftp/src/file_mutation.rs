@@ -20,6 +20,13 @@ pub enum SftpDialogSubmission {
     },
     LocalNotice(TerminalNotice),
     Remote(SftpRemoteMutation),
+    Elevate {
+        pane: SftpPane,
+        remote_id: SftpRemoteId,
+        config: oxideterm_sftp::SftpElevationConfig,
+        password: Option<zeroize::Zeroizing<String>>,
+        saved_credential: Option<(String, String)>,
+    },
 }
 
 pub struct SftpRemoteMutation {
@@ -30,9 +37,16 @@ pub struct SftpRemoteMutation {
 }
 
 pub enum SftpFileOperation {
-    Rename { from: String, to: String },
+    Rename {
+        from: String,
+        to: String,
+    },
     NewFolder(String),
     Delete(Vec<String>),
+    Chmod {
+        targets: Vec<oxideterm_sftp::ChmodTarget>,
+        draft: oxideterm_sftp::PermissionModeDraft,
+    },
 }
 
 enum MutationDetail {
@@ -82,6 +96,10 @@ impl SftpRemoteMutation {
                     }
                     Ok(count)
                 }
+                SftpFileOperation::Chmod { targets, draft } => {
+                    let count = session.chmod_batch(targets, *draft).await?;
+                    Ok(count as u64)
+                }
             }
         }
         .await;
@@ -118,6 +136,89 @@ impl SftpWorkspaceEntity {
         let Some(dialog) = self.dialog.clone() else {
             return Wait;
         };
+        match &dialog {
+            SftpDialog::Rename { pane, .. }
+            | SftpDialog::NewFolder { pane, .. }
+            | SftpDialog::Delete { pane, .. }
+            | SftpDialog::Permissions { pane, .. }
+                if self.pane_loading(*pane) =>
+            {
+                return Wait;
+            }
+            SftpDialog::Conflict if self.transfer_blocked() => return Wait,
+            _ => {}
+        }
+        // Handle sudo elevation before touching `dialog_value` as a plain String so
+        // typed passwords move directly into a zeroizing buffer without extra copies.
+        if let SftpDialog::Elevate {
+            pane,
+            remote_id,
+            saved_credentials,
+            selected_credential,
+            submitting,
+            ..
+        } = dialog
+        {
+            if submitting {
+                return Wait;
+            }
+            let target_user = self.dialog_elevate_user.trim().to_owned();
+            let target_user = if target_user.is_empty() {
+                oxideterm_sftp::DEFAULT_SUDO_USER.to_owned()
+            } else {
+                target_user
+            };
+            if let Err(err) = oxideterm_sftp::validate_sudo_user(&target_user) {
+                if let Some(SftpDialog::Elevate { error, .. }) = self.dialog.as_mut() {
+                    *error = Some(err);
+                }
+                cx.notify();
+                return Wait;
+            }
+            let custom_server_path = self.dialog_elevate_server_path.trim().to_owned();
+            let custom_server_path = (!custom_server_path.is_empty()).then_some(custom_server_path);
+            if let Some(path) = custom_server_path.as_deref()
+                && let Err(err) = oxideterm_sftp::validate_sftp_server_path(path)
+            {
+                if let Some(SftpDialog::Elevate { error, .. }) = self.dialog.as_mut() {
+                    *error = Some(err);
+                }
+                cx.notify();
+                return Wait;
+            }
+            let saved = selected_credential
+                .and_then(|idx| saved_credentials.get(idx))
+                .map(|choice| (choice.scope_id.clone(), choice.credential_id.clone()));
+            let mut raw_password = std::mem::replace(
+                &mut self.dialog_elevate_password,
+                zeroize::Zeroizing::new(String::new()),
+            );
+            let password = if saved.is_some() || raw_password.is_empty() {
+                zeroize::Zeroize::zeroize(&mut *raw_password);
+                None
+            } else {
+                Some(raw_password)
+            };
+            if let Some(SftpDialog::Elevate {
+                submitting, error, ..
+            }) = self.dialog.as_mut()
+            {
+                *submitting = true;
+                *error = None;
+            }
+            self.set_input_focus(None, cx);
+            cx.notify();
+            return Elevate {
+                pane,
+                remote_id,
+                config: oxideterm_sftp::SftpElevationConfig {
+                    target_user,
+                    custom_server_path,
+                },
+                password,
+                saved_credential: saved,
+            };
+        }
         let name = self.input_value(SftpInput::DialogValue).trim().to_owned();
         let (pane, operation, notice, clear_selection) = match dialog {
             SftpDialog::Rename {
@@ -210,6 +311,44 @@ impl SftpWorkspaceEntity {
                 };
                 let clear = pane == SftpPane::Remote || !dir.remote;
                 (pane, SftpFileOperation::Delete(targets), notice, clear)
+            }
+            SftpDialog::Permissions {
+                pane,
+                targets,
+                display_path,
+                draft,
+                ..
+            } => {
+                if !self.can_submit_permissions() {
+                    return Wait;
+                }
+                let detail = if targets.len() == 1 {
+                    let target_label = display_path
+                        .rsplit('/')
+                        .find(|segment| !segment.is_empty())
+                        .unwrap_or(&display_path);
+                    let text = match draft.format_exact_octal() {
+                        Some(mode) => format!("{target_label} ({mode})"),
+                        None => target_label.to_owned(),
+                    };
+                    MutationDetail::Text(text)
+                } else {
+                    MutationDetail::Text(sftp_i18n_count(
+                        i18n.t("sftp.toast.permissions_updated_count"),
+                        targets.len(),
+                    ))
+                };
+                let notice = MutationNotice {
+                    title: i18n.t("sftp.toast.permissions_updated"),
+                    detail,
+                    error: i18n.t("sftp.toast.permissions_failed"),
+                };
+                (
+                    pane,
+                    SftpFileOperation::Chmod { targets, draft },
+                    notice,
+                    false,
+                )
             }
             SftpDialog::BookmarkEdit { bookmark_id, .. } => {
                 let local_path = self
@@ -324,6 +463,10 @@ impl SftpFileOperation {
                 result
             }
             Self::Delete(files) => delete_local_files(local_path, files, context),
+            Self::Chmod { .. } => Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "Changing permissions is only supported on SFTP connections.",
+            )),
         }
     }
 }

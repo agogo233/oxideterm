@@ -167,6 +167,7 @@ impl WorkspaceApp {
             settings,
             &connection_store,
         );
+        oxideterm_ai::provider_proxy::configure(settings, &connection_store);
         // Native plugin discovery intentionally stops at manifest parsing.
         // Legacy Tauri ESM plugins remain visible in Plugin Manager, but
         // the native path never evaluates JS or creates a WebView runtime.
@@ -334,6 +335,7 @@ impl WorkspaceApp {
                 tokens,
                 i18n: i18n.clone(),
             },
+            &connection_store,
             forwarding_runtime.handle().clone(),
             cx,
         );
@@ -731,7 +733,6 @@ impl WorkspaceApp {
         );
         let inline_owner = cx.weak_entity();
         let floating_approval_owner = inline_owner.clone();
-        let floating_mcp_inspect_owner = inline_owner.clone();
         let floating_mcp_resolve_owner = inline_owner.clone();
         let floating_approval = cx.new(|cx| {
             use oxideterm_gpui_ai::floating_approval::{
@@ -750,11 +751,6 @@ impl WorkspaceApp {
                 Rc::new(move |conversation_id, agent_run_id, cx| {
                     let _ = floating_approval_owner.update(cx, |workspace, cx| {
                         workspace.inspect_ai_floating_approval(conversation_id, agent_run_id, cx);
-                    });
-                }),
-                Rc::new(move |_id, window, cx| {
-                    let _ = floating_mcp_inspect_owner.update(cx, |workspace, cx| {
-                        workspace.open_public_mcp_settings(window, cx);
                     });
                 }),
                 Rc::new(move |id, approved, cx| {
@@ -963,14 +959,21 @@ impl WorkspaceApp {
         };
         let compact_sender_placeholder = i18n.t("terminal.command_bar.command_placeholder");
         let expanded_sender_placeholder = i18n.t("terminal.sender.placeholder");
+        let show_command_sender = settings_store
+            .settings()
+            .terminal
+            .command_bar
+            .show_command_sender;
         let terminal_command_sender = cx.new(|cx| {
-            terminal_command_sender::TerminalCommandSenderEntity::new(
+            let mut sender = terminal_command_sender::TerminalCommandSenderEntity::new(
                 tokens,
                 compact_sender_placeholder,
                 expanded_sender_placeholder,
                 sender_context_menu_labels,
                 cx,
-            )
+            );
+            sender.set_visible(show_command_sender, cx);
+            sender
         });
         let sender_views =
             terminal_command_sender::compact::SenderViews::new(&terminal_command_sender, cx);
@@ -1223,6 +1226,7 @@ impl WorkspaceApp {
             forwarding_service,
             forwarding_runtime,
             sftp_transfer_manager,
+            sftp_external_edits: oxideterm_gpui_sftp::native::SftpExternalEditManager::default(),
             background_transfers: Vec::new(),
             _background_transfer_observation: background_transfer_observation,
             sftp_progress_store,

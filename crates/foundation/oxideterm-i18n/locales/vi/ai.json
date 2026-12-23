@@ -353,7 +353,7 @@
         "get_resource_metrics": "Số liệu",
         "list_saved_connections": "Kết nối đã lưu",
         "search_saved_connections": "Tìm kết nối",
-        "connect_saved_session": "Kết nối phiên đã lưu",
+        "connect_saved_session": "Mở kết nối đã lưu",
         "connect_saved_connection_by_query": "Kết nối cấu hình đã lưu",
         "get_session_tree": "Cây phiên",
         "list_plugins": "Liệt kê tiện ích",
@@ -469,7 +469,7 @@
       },
       "surfaces": {
         "settings": "Cài đặt",
-        "connection_manager": "Quản lý phiên",
+        "connection_manager": "Trình quản lý kết nối",
         "connection_pool": "Nhóm kết nối",
         "connection_monitor": "Giám sát kết nối",
         "sftp": "SFTP",
@@ -655,7 +655,12 @@
       "inspect_and_confirm": "Xem và xác nhận",
       "deny": "Từ chối",
       "allow_once": "Cho phép một lần",
-      "truncated_hint": "Cần xem đầy đủ chi tiết trong bảng AI trước khi phê duyệt."
+      "collapse": "Thu gọn",
+      "text_input": "Văn bản · {{bytes}} byte",
+      "hex_input": "Thập lục phân · {{bytes}} byte",
+      "append_enter": "Thêm Enter ở cuối",
+      "no_enter": "Không thêm Enter",
+      "truncated_hint": "Bản xem trước đã bị rút gọn. Hãy xem toàn bộ nội dung trước khi phê duyệt."
     }
   }
 }

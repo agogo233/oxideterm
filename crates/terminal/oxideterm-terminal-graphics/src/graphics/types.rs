@@ -301,13 +301,13 @@ pub struct SixelPlacement {
     pub clip_right: usize,
     pub column_offset: i64,
     /// Opaque Sixel backgrounds are resolved against the terminal palette in snapshots.
-    pub background: Option<alacritty_terminal::vte::ansi::Color>,
+    pub background: Option<oxideterm_terminal_engine_core::attributes::Color>,
 }
 
 impl SixelPlacement {
     pub fn background_rgb(&self) -> Option<[u8; 3]> {
         match self.background {
-            Some(alacritty_terminal::vte::ansi::Color::Spec(rgb)) => Some([rgb.r, rgb.g, rgb.b]),
+            Some(oxideterm_terminal_engine_core::attributes::Color::Spec(rgb)) => Some([rgb.r, rgb.g, rgb.b]),
             _ => None,
         }
     }
@@ -421,9 +421,9 @@ pub enum GraphicsError {
 enum ParserState {
     Ground,
     Esc,
-    SyncStart(Vec<u8>),
-    Osc(Vec<u8>),
-    OscEsc(Vec<u8>),
+    SyncStart(usize),
+    Osc(Zeroizing<Vec<u8>>),
+    OscEsc(Zeroizing<Vec<u8>>),
     Dcs(Vec<u8>),
     DcsEsc(Vec<u8>),
     Apc(Vec<u8>),
@@ -436,7 +436,8 @@ pub struct GraphicsIngress {
     state: ParserState,
     utf8_remaining: u8,
     next_image_id: u64,
-    kitty_chunks: HashMap<u64, KittyChunkAssembly>,
+    // Continuations have no stream ID; only one transfer can be pending.
+    kitty_chunks: Option<Box<KittyChunkAssembly>>,
     kitty_images: HashMap<TerminalImageId, TerminalImageData>,
     kitty_numbers: HashMap<(bool, u32), Vec<TerminalImageId>>,
     kitty_wire_ids: HashMap<(bool, u32), TerminalImageId>,
@@ -444,7 +445,7 @@ pub struct GraphicsIngress {
     sixel_placements: Vec<TerminalImagePlacement>,
     sixel_state: Option<Box<SixelState>>,
     next_placement_serial: u64,
-    grid_events: Option<alacritty_terminal::term::graphics::GraphicsGridEvents>,
+    grid_events: Option<oxideterm_terminal_engine_core::screen::graphics::GraphicsGridEvents>,
     alternate_screen: bool,
     placeholder_rows: HashMap<(bool, i32), Vec<IndexedPlaceholder>>,
     placeholder_rendered: HashMap<u64, TerminalImagePlacement>,
@@ -458,5 +459,9 @@ pub struct GraphicsIngress {
 
 struct KittyChunkAssembly {
     params: HashMap<String, String>,
-    encoded: Vec<u8>,
+    encoded_len: usize,
+    tail: Zeroizing<[u8; 4]>,
+    // Defer invalid Base64 to the final command so validation and replies
+    // follow the original protocol order, even on cancelled transfers.
+    decoded: Option<Zeroizing<Vec<u8>>>,
 }

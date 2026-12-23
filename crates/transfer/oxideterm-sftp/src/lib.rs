@@ -21,12 +21,15 @@ mod conflict;
 #[cfg(not(target_family = "wasm"))]
 mod container_runtime;
 mod directory_progress;
+mod elevation;
 mod error;
+pub mod external_edit;
 #[cfg(not(target_family = "wasm"))]
 mod ftp_runtime;
 #[cfg(not(target_family = "wasm"))]
 mod owned_directory_transfer;
 mod path_utils;
+pub mod permissions;
 #[cfg(not(target_family = "wasm"))]
 mod progress;
 // Use the wire codec for labels without linking the native transport on the web.
@@ -67,7 +70,8 @@ pub use browser_entries::{
 };
 #[cfg(not(target_family = "wasm"))]
 pub use browser_io::{
-    audit_browser_listing, load_sftp_listing, load_sftp_preview, write_sftp_preview,
+    audit_browser_listing, list_remote_sftp_once, load_sftp_listing, load_sftp_preview,
+    write_sftp_preview,
 };
 pub use browser_queue::{
     BrowserTransferEvent, ResumedTransferPaths, SftpTransferItem, SftpTransferState,
@@ -84,7 +88,9 @@ pub use conflict::{
 #[cfg(not(target_family = "wasm"))]
 pub use container_runtime::{ContainerRuntime, ContainerTransferRequest, run_container_transfer};
 pub use directory_progress::DirectoryProgressAccumulator;
+pub use elevation::*;
 pub use error::SftpError;
+pub use external_edit::*;
 #[cfg(not(target_family = "wasm"))]
 pub use ftp_runtime::{FtpRuntime, FtpTransferRequest, MutationSession, run_ftp_transfer};
 pub use oxideterm_topology::NodeId;
@@ -93,6 +99,7 @@ pub use path_utils::{
     is_absolute_remote_path, join_remote_path, normalize_remote_path, remote_directory_prefixes,
     remote_parent_path, unique_conflict_name, validate_remote_entry_name,
 };
+pub use permissions::*;
 #[cfg(not(target_family = "wasm"))]
 pub use progress::{
     DummyProgressStore, LazyProgressStore, ProgressStore, RedbProgressStore,
@@ -116,8 +123,9 @@ pub use scp::{
 #[cfg(not(target_family = "wasm"))]
 pub use session::{
     BoundedDirEntry, BoundedDirListing, CLIPBOARD_IMAGE_DIR_SEGMENTS, CLIPBOARD_IMAGE_MAX_BYTES,
-    PureSftpTransfer, SftpChannelOpener, SftpSession, WriteContentResult, content_version,
-    format_clipboard_image_filename, format_posix_shell_path, sanitize_clipboard_image_extension,
+    PureSftpTransfer, SftpChannelOpener, SftpSession, SftpTransferWindows, WriteContentResult,
+    content_version, format_clipboard_image_filename, format_posix_shell_path,
+    sanitize_clipboard_image_extension,
 };
 #[cfg(not(target_family = "wasm"))]
 pub use ssh_transfer::{

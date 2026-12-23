@@ -667,6 +667,13 @@ impl TerminalSessionBackend for SshPtyCore {
         self.parser_state
             .modem_consumer
             .pending_plain_output_delay()
+            .into_iter()
+            .chain(
+                self.parser_state
+                    .sync_deadline()
+                    .map(|at| at.saturating_duration_since(Instant::now())),
+            )
+            .min()
     }
 
     fn activity_receiver(&self) -> TerminalActivityReceiver {
@@ -1018,16 +1025,12 @@ impl TerminalSessionBackend for SshPtyCore {
         }
         let term = self.parser_state.display_term();
         let mut term = term.lock();
-        let snapshot = snapshot_from_term(
-            &term,
+        oxideterm_terminal_emulator::convert::snapshot_consuming_damage(
+            &mut term,
             size,
             &self.parser_state.graphics,
             &self.parser_state.palette,
-        );
-        // Reset under the same lock so the stamped snapshot is an exact
-        // baseline and later output accumulates fresh damage.
-        term.reset_damage();
-        snapshot
+        )
     }
 
     fn snapshot_incremental(&self, previous: &TerminalSnapshot) -> TerminalSnapshot {

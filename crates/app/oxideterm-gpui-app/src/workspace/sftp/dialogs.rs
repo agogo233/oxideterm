@@ -38,6 +38,9 @@ impl WorkspaceApp {
             ime: self.sftp_input_ime(surface, SftpInput::DialogValue, cx),
             bookmark_local_ime: self.sftp_input_ime(surface, SftpInput::BookmarkLocalPath, cx),
             bookmark_remote_ime: self.sftp_input_ime(surface, SftpInput::BookmarkRemotePath, cx),
+            elevate_user_ime: self.sftp_input_ime(surface, SftpInput::ElevateUser, cx),
+            elevate_password_ime: self.sftp_input_ime(surface, SftpInput::ElevatePassword, cx),
+            elevate_server_path_ime: self.sftp_input_ime(surface, SftpInput::ElevateServerPath, cx),
             has_background,
             selectable: Rc::new(move |id, value, color| {
                 text.render_display_text_with_id_in_group(
@@ -81,6 +84,23 @@ impl WorkspaceApp {
             } => self.spawn_remote_sftp_preview_hex(path, offset, generation, cx),
             SftpDialogRequest::Resolve(action) => self.resolve_sftp_transfer_conflict(action, cx),
             SftpDialogRequest::CancelConflicts => self.cancel_sftp_transfer_conflicts(cx),
+            SftpDialogRequest::ResolveExternalEditConflict {
+                session_id,
+                resolution,
+            } => {
+                match resolution {
+                    oxideterm_gpui_sftp::SftpExternalEditConflictResolution::Overwrite => {
+                        self.sftp_external_edits.sync_now(&session_id, true);
+                    }
+                    oxideterm_gpui_sftp::SftpExternalEditConflictResolution::ReloadRemote => {
+                        self.sftp_external_edits.reload_remote(&session_id);
+                    }
+                    oxideterm_gpui_sftp::SftpExternalEditConflictResolution::KeepLocal => {
+                        self.sftp_external_edits.set_auto_upload(&session_id, false);
+                    }
+                }
+                self.close_sftp_dialog(cx);
+            }
             SftpDialogRequest::InputPressed(input, event) => {
                 self.ime_marked_text = None;
                 window.focus(&self.focus_handle, cx);

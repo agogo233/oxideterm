@@ -1,16 +1,16 @@
 use std::{borrow::Cow, collections::HashMap, env, path::PathBuf, sync::Arc, thread::JoinHandle};
 
-use alacritty_terminal::{
-    event::{Event as AlacEvent, EventListener, Notify, OnResize},
-    grid::{Dimensions, Scroll},
-    sync::FairMutex,
-    term::{Config, Osc52, Term},
-    tty::{self, Shell},
-};
 use anyhow::{Context, Result};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use oxideterm_modem_transfer::{ModemTransfer, ModemTransferRequest};
+use oxideterm_pty::tty::{self, Shell};
 use oxideterm_terminal_encoding::{EncodingHint, TerminalInputEncoder};
+use oxideterm_terminal_engine::{
+    event::{Event as AlacEvent, EventListener, Notify, OnResize},
+    grid::{Dimensions, Scroll},
+    screen::{Config, Osc52, Term},
+    sync::FairMutex,
+};
 use oxideterm_terminal_graphics::TerminalGraphicsEvent;
 
 mod activity;
@@ -50,7 +50,6 @@ pub use tmux::{
 };
 
 pub use activity::TerminalActivityReceiver;
-pub use alacritty_terminal::term::{TermMode, UnicodeWidthPolicy};
 pub use editor_integration::{
     EMACS_FREE_TYPE_INTEGRATION_SOURCE, TerminalEditorApplication, TerminalEditorCapabilities,
     TerminalEditorClipboardEvent, TerminalEditorClipboardOperation, TerminalEditorIntegrationEvent,
@@ -95,6 +94,7 @@ pub use oxideterm_terminal_encoding::{
     EncodingMismatchDetector, TERMINAL_ENCODINGS, TerminalEncoding,
     TerminalInputEncoder as RawTerminalInputEncoder, TerminalOutputDecoder,
 };
+pub use oxideterm_terminal_engine::screen::{TermMode, UnicodeWidthPolicy};
 pub use oxideterm_trzsz::{TrzszTransferDirection, TrzszTransferPolicy, TrzszTransferSelection};
 pub use privilege_prompt::{
     TerminalPrivilegePrompt, TerminalPrivilegePromptEvent, detect_terminal_privilege_prompt,
@@ -153,7 +153,6 @@ use oxideterm_terminal_emulator::{
         blank_snapshot_row, default_terminal_cell, incremental_snapshot_from_term,
         scroll_snapshot_from_term, snapshot_from_term, snapshot_from_term_with_display_offset,
     },
-    graphics::{apply_graphics_terminal_event, graphics_cursor_from_term},
     palette::color_for_alacritty_request,
     size::window_size,
 };
@@ -167,6 +166,8 @@ use oxideterm_terminal_emulator::search::append_grid_line_text;
 #[cfg(test)]
 use oxideterm_terminal_emulator::search::search_logical_line_matches;
 pub(crate) use oxideterm_terminal_emulator::search::search_matches_from_term;
+#[cfg(test)]
+use oxideterm_terminal_engine::graphics::graphics_cursor_from_term;
 use process::{ProcessState, TerminalSignal, signal_process_group};
 use process_lifecycle::LocalPtyProcessTree;
 

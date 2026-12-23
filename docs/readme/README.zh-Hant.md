@@ -85,11 +85,11 @@ OxideTerm 是一款免費開源的原生 SSH 用戶端，支援 macOS、Windows 
 
 ![組合 SSH、本機終端機、筆記和 SFTP 的四窗格工作區](../../docs/screenshots/mixed-workspace.png)
 
-### 工作階段管理員
+### 連線管理器
 
 依群組整理已儲存的連線，也可以從 SSH 設定或其他用戶端匯入。
 
-![依群組顯示示範連線的工作階段管理員](../../docs/screenshots/session-manager.png)
+![連線管理器中的示範主機群組](../../docs/screenshots/session-manager.png)
 
 ### 終端機
 
@@ -148,7 +148,7 @@ OxideTerm 會列出伺服器上正在監聽的連接埠。點一下就能轉發�
 
 ### 工作區
 
-- 工作階段管理器：搜尋、排序、分組、匯入和匯出已儲存的連線，支援巢狀群組、標籤、顏色、圖示和備註
+- 連線管理器：搜尋、排序、分組、匯入和匯出已儲存的連線，支援巢狀群組、標籤、顏色、圖示和備註
 - 從 `~/.ssh/config` 匯入，支援 `Match` 區塊、`ProxyJump` 鏈和 `RemoteCommand`，匯入的主機會隨設定檔保持更新
 - 從 SecureCRT、Xshell、Termius、MobaXterm、WindTerm、Electerm、FinalShell 和 XTerminal（SSH）匯入，儲存前可預覽
 - 分頁範圍：只顯示全部分頁、全域頁面、本機終端機或某一台伺服器，隱藏的工作階段照常執行
@@ -378,7 +378,7 @@ yay -S oxideterm-bin
 
 ### 快速入門
 
-1. 開啟 **工作階段管理器** 新增伺服器，或從 `~/.ssh/config` 匯入主機。
+1. 開啟 **連線管理器** 新增伺服器，或從 `~/.ssh/config` 匯入主機。
 2. 連線到伺服器，開啟終端機。
 3. 在同一台伺服器上開啟 SFTP、連接埠轉發或 IDE。
 4. 如需使用 OxideSens，請在 **設定** 中新增 AI 服務供應商。
@@ -479,7 +479,7 @@ OxideTerm 以下列開放原始碼專案為基礎：
 
 - [russh](https://github.com/warp-tech/russh) 和 [aws-lc-rs](https://github.com/aws/aws-lc-rs)：SSH 協定與加密
 - [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui)：來自 Zed 編輯器的 GPU 加速介面框架
-- [alacritty_terminal](https://github.com/alacritty/alacritty)：終端機模擬（VT100–VT500）
+- [Alacritty](https://github.com/alacritty/alacritty)：[OxideTerm 終端機引擎](../../crates/terminal/oxideterm-terminal-engine/UPSTREAM.md)的螢幕、原生 PTY 與參考測試源自此專案
 - [portable-pty](https://github.com/wez/wezterm/tree/main/pty)：本機 Shell，在 Windows 上使用 ConPTY
 - [Tokio](https://tokio.rs)：非同步執行環境
 - [Wasmtime](https://wasmtime.dev/)：執行 WASM 外掛

@@ -85,11 +85,11 @@ OxideTerm 是一款免费开源的原生 SSH 客户端，支持 macOS、Windows 
 
 ![组合 SSH、本地终端、笔记和 SFTP 的四窗格工作区](../../docs/screenshots/mixed-workspace.png)
 
-### 会话管理器
+### 连接管理器
 
 按分组整理已保存的连接，也可以从 SSH 配置或其他客户端导入。
 
-![按分组展示演示连接的会话管理器](../../docs/screenshots/session-manager.png)
+![连接管理器中的演示主机分组](../../docs/screenshots/session-manager.png)
 
 ### 终端
 
@@ -148,7 +148,7 @@ OxideTerm 会列出服务器上正在监听的端口。点一下就能转发其�
 
 ### 工作区
 
-- 会话管理器：搜索、排序、分组、导入和导出已保存的连接，支持嵌套分组、标签、颜色、图标和备注
+- 连接管理器：搜索、排序、分组、导入和导出已保存的连接，支持嵌套分组、标签、颜色、图标和备注
 - 从 `~/.ssh/config` 导入，支持 `Match` 块、`ProxyJump` 链和 `RemoteCommand`，导入的主机会随配置文件保持更新
 - 从 SecureCRT、Xshell、Termius、MobaXterm、WindTerm、Electerm、FinalShell 和 XTerminal（SSH）导入，保存前可预览
 - 标签页范围：只显示全部标签页、全局页面、本地终端或某一台服务器，隐藏的会话照常运行
@@ -378,7 +378,7 @@ yay -S oxideterm-bin
 
 ### 快速上手
 
-1. 打开 **会话管理器** 添加服务器，或从 `~/.ssh/config` 导入主机。
+1. 打开 **连接管理器** 添加服务器，或从 `~/.ssh/config` 导入主机。
 2. 连接服务器，打开终端。
 3. 在同一台服务器上打开 SFTP、端口转发或 IDE。
 4. 如需使用 OxideSens，请在 **设置** 中添加 AI 服务商。
@@ -479,7 +479,7 @@ OxideTerm 基于以下开源项目构建：
 
 - [russh](https://github.com/warp-tech/russh) 和 [aws-lc-rs](https://github.com/aws/aws-lc-rs)：SSH 协议与加密
 - [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui)：来自 Zed 编辑器的 GPU 加速界面框架
-- [alacritty_terminal](https://github.com/alacritty/alacritty)：终端模拟（VT100–VT500）
+- [Alacritty](https://github.com/alacritty/alacritty)：[OxideTerm 终端引擎](../../crates/terminal/oxideterm-terminal-engine/UPSTREAM.md)的屏幕、原生 PTY 和参考测试源自该项目
 - [portable-pty](https://github.com/wez/wezterm/tree/main/pty)：本地 Shell，在 Windows 上使用 ConPTY
 - [Tokio](https://tokio.rs)：异步运行时
 - [Wasmtime](https://wasmtime.dev/)：运行 WASM 插件

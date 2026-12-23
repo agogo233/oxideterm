@@ -652,6 +652,15 @@ impl Browser {
                 self.reload(SftpPane::Remote, cx);
             }
             Preview(p, f) => self.open(p, &f, cx),
+            EditFile(p, f) | EditFileBuiltIn(p, f) => {
+                self.open(p, &f, cx);
+                self.state.update(cx, |s, cx| {
+                    if s.preview_path.is_some() {
+                        s.preview_open_in_editor = true;
+                        cx.notify();
+                    }
+                });
+            }
             Transfer(p, d) => {
                 let s = self.state.read(cx);
                 let names = if p == SftpPane::Local {
@@ -816,6 +825,10 @@ impl Browser {
                         SftpFileOperation::Delete(v) => v.iter().try_fold(0, |count, p| {
                             fs.remove_counted(p, true).map(|removed| count + removed)
                         }),
+                        SftpFileOperation::Chmod { .. } => Err(
+                            "Changing permissions is only supported on SFTP connections."
+                                .to_string(),
+                        ),
                     };
                     if result.is_ok() {
                         if m.clear_selection {
@@ -870,6 +883,7 @@ impl Browser {
                 self.state
                     .update(cx, |s, cx| s.cancel_transfer_conflicts(cx));
             }
+            SftpDialogRequest::ResolveExternalEditConflict { .. } => {}
             SftpDialogRequest::LoadHex {
                 path,
                 offset,
@@ -1042,6 +1056,9 @@ impl Browser {
             ime: self.input_frame(SftpInput::DialogValue),
             bookmark_local_ime: self.input_frame(SftpInput::BookmarkLocalPath),
             bookmark_remote_ime: self.input_frame(SftpInput::BookmarkRemotePath),
+            elevate_user_ime: self.input_frame(SftpInput::ElevateUser),
+            elevate_password_ime: self.input_frame(SftpInput::ElevatePassword),
+            elevate_server_path_ime: self.input_frame(SftpInput::ElevateServerPath),
             has_background: false,
             selectable: Rc::new(|_, s, c| div().child(s).text_color(rgb(c)).into_any_element()),
             dispatch: Rc::new(move |r, _, cx| {
@@ -1106,6 +1123,7 @@ impl Render for Browser {
             reveal_terminal_key: terminal.as_ref().and_then(|t| t.2.clone()),
             can_sync_terminal: terminal.is_some(),
             sftp_console_enabled: false,
+            external_editors: Vec::new(),
             tree_enabled: self.sidebar.is_some_and(|s| s.tree),
             bookmarks: self.bookmarks.clone(),
             bookmark_remote_key: Some(self.bookmark_key()),

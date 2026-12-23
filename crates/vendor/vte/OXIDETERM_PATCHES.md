@@ -1,6 +1,6 @@
 # OxideTerm VTE Vendor Patches
 
-This directory is a minimally modified copy of the crates.io `vte` 0.15.0
+This directory is a parser-only fork of the crates.io `vte` 0.15.0
 package. Keep upstream formatting intact so future upgrades can distinguish
 OxideTerm's behavioral changes from the imported source.
 
@@ -13,10 +13,22 @@ OxideTerm's behavioral changes from the imported source.
 - License: `Apache-2.0 OR MIT`
 - Imported: `2026-08-23`
 
-The original `LICENSE-APACHE`, `LICENSE-MIT`, `.cargo_vcs_info.json`, normalized
-manifest, and source files are retained from the published package.
+The original licenses, Cargo.toml.orig and upstream metadata remain here.
 
 ## Local Patch Inventory
+
+- E6–E10 moved the interpreter, Handler contract, modes, REP state, sync
+  buffering and all 25 ANSI tests from `src/ansi.rs` to the engine core's
+  [ANSI modules](../../terminal/oxideterm-terminal-engine/core/src/ansi/).
+  Each derived file retains the original Apache-2.0 header; see the core
+  [NOTICE](../../terminal/oxideterm-terminal-engine/core/NOTICE). The core
+  uses [terminal attributes](../../terminal/oxideterm-terminal-engine/attributes/)
+  directly. Do not restore a second interpreter when refreshing this fork.
+- The active manifest no longer offers the ANSI and serde features or pulls in
+  display types, mode flags, logging, cursor icons or clocks. Only arrayvec and
+  memchr remain as normal dependencies.
+- `Parser::at_boundary` checks Ground and the partial UTF-8 length without
+  advancing the input. The engine uses it for Mosh screen diff boundaries.
 
 - `rustfmt.toml` prevents workspace formatting from rewriting the imported
   source.
@@ -24,13 +36,52 @@ manifest, and source files are retained from the published package.
   printable ground-state spans through it while preserving control ordering and
   the existing partial UTF-8 state machine. A single ASCII byte keeps a direct
   scalar path so control-heavy streams do not pay the batch classification cost.
-- `src/lib.rs` also forwards complete printable ASCII lines terminated by CRLF
-  through `Perform::print_text_lines`, with a default implementation that
-  retains the original print and execute ordering.
-- `src/ansi.rs` adds `Handler::input_text` with a scalar default. The ANSI
-  performer forwards text spans and complete ASCII line batches, retaining the
-  final printable character as `preceding_char` for REP sequences.
+- `src/lib.rs` reuses printable ASCII prefixes and validates the remaining
+  UTF-8 before dispatch. `print_indexed_lines` borrows up to 256 CRLF end
+  offsets, with the original line callbacks as defaults. Interrupted groups
+  resume after the exceptional record. Invalid input reuses the known escape
+  boundary.
+- `Parser::advance_utf8_until_terminated` accepts a single validated slice.
+  The parser finds ESC during printable classification and returns the exact
+  consumed byte count. It resumes byte parsing if a control ends off a scalar
+  boundary. A consumer that can stop in Ground retains scalar stop points.
+  The engine's ANSI performer only stops at CSI boundaries, so it keeps the
+  batched path. Replayed sync buffers never inherit another slice's validation.
+- The engine forwards indexed lines to the screen without rescanning for CRLF.
+  REP uses the same offsets to skip empty records. Only unindexed callers
+  need to discover boundaries. Unhandled controls do not log payloads.
+- E13: `Parser::try_dispatch_osc` borrows the fields of an already framed
+  OSC in Ground (std only). The 16-field cap, empty fields and BEL/ST flag
+  match streaming dispatch. C0, pending UTF-8, non-Ground state or an active
+  ANSI sync frame require normal byte processing. The engine owns routing,
+  recording, clipboard policy and private metadata, not this parser.
+- E14: the Ground CSI scanner now accepts short decimal fields separated
+  by semicolons and colons. Ordinary SGR uses `action_csi_dispatch`.
+  Long fields, splits, full tables,
+  intermediates and other final bytes resume at the first unconsumed byte.
+  Preserve saturating arithmetic, empty subparameters and stop boundaries.
+- E41–E42: `Perform::print_sgr_lines` offers an optional borrowed cursor
+  over printable ASCII, short SGRs and CRLF. Both routes use `short_fields`.
+  Only the consumer commits complete records; the first rejected record
+  stays with normal parsing. The default consumes nothing. Style, wrap,
+  display state and REP remain owned by Engine Core.
+- E16: the std streaming OSC buffer keeps at most 64 KiB of capacity after
+  dispatch. This is not an input limit. The fixed-size no_std path is unchanged.
+- E11, E12 and E15 belong to [graphics ingress](../../terminal/oxideterm-terminal-graphics/src/graphics/ingress.rs),
+  not the VTE fork. See the [engine contract](../../terminal/oxideterm-terminal-engine/README.md)
+  for sync, borrowed dispatch and packet-boundary behavior.
+- E20/E23: Ground discovers ESC while classifying printable ASCII and CRLF
+  records. Search only the unknown suffix; keep the same ESC boundary across
+  invalid UTF-8. The portable word scanner handles tails and other targets.
+  [scan.rs](src/scan.rs) adds little-endian AArch64 NEON and x86-64 SSE2,
+  with runtime AVX2 selection for std. No vector load crosses the input slice.
+- E22: borrowed and streaming OSC share a C0/semicolon scan. Opaque high bytes
+  and DEL are payload. Only performers that explicitly opt out of per-byte
+  OSC termination checks can skip them; terminators still dispatch in order.
+- E24: simdutf8's compatible validator retains error offsets and incomplete
+  UTF-8 tails. The no_std path uses the same API without runtime detection.
+  Cargo.toml.orig is the untouched upstream manifest.
 - Focused tests cover batch dispatch boundaries and scalar compatibility.
 
-Do not add parsing behavior or terminal semantics to this fork. Its only local
-responsibility is carrying printable spans across the existing parser boundary.
+Keep terminal semantics outside this fork. Optimized dispatch must preserve
+the parser's event order, parameter shapes and input consumption boundaries.

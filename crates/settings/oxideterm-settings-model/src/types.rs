@@ -155,6 +155,7 @@ pub enum SettingsSelect {
     NetworkProxyProtocol,
     NetworkProxyAuth,
     AiProviderTemplate,
+    AiProviderProxy(usize),
     AiEmbeddingProvider,
     AiWebSearchProvider,
     AiSubagentModel,
@@ -164,6 +165,8 @@ pub enum SettingsSelect {
     AiMcpAuthMode,
     SftpPresentation,
     SftpProtocol,
+    SftpDefaultEditor,
+    SftpExternalEditConflict,
     SftpConcurrent,
     SftpDirectoryParallelism,
     SftpConflict,
@@ -279,6 +282,10 @@ pub enum SettingsInput {
     NetworkProxyTestPort,
     PublicMcpPort,
     SftpSpeedLimitKbps,
+    SftpEditorName,
+    SftpEditorExecutable,
+    SftpEditorArgs,
+    SftpEditorExtensions,
     InBandTransferMaxChunkBytes,
     InBandTransferMaxFileCount,
     InBandTransferMaxTotalBytes,
@@ -320,6 +327,11 @@ pub enum SettingsInput {
     AiProviderName(usize),
     AiProviderBaseUrl(usize),
     AiProviderNewModel(usize),
+    AiProxyHost(usize),
+    AiProxyPort(usize),
+    AiProxyUsername(usize),
+    AiProxyNoProxy(usize),
+    AiProxyPassword(usize),
     AiProviderApiKey(usize),
     AiAcpAgentDisplayName(usize),
     AiAcpAgentCommand(usize),
@@ -770,6 +782,10 @@ impl SettingsInput {
             Self::NetworkProxyTestPort => 32_006,
             Self::PublicMcpPort => 32_007,
             Self::SftpSpeedLimitKbps => 12,
+            Self::SftpEditorName => 33_300,
+            Self::SftpEditorExecutable => 33_301,
+            Self::SftpEditorArgs => 33_302,
+            Self::SftpEditorExtensions => 33_303,
             Self::InBandTransferMaxChunkBytes => 13,
             Self::InBandTransferMaxFileCount => 14,
             Self::InBandTransferMaxTotalBytes => 15,
@@ -811,6 +827,11 @@ impl SettingsInput {
             Self::AiProviderName(index) => 20_000 + index as u64 * 4,
             Self::AiProviderBaseUrl(index) => 20_001 + index as u64 * 4,
             Self::AiProviderNewModel(index) => 20_002 + index as u64 * 4,
+            Self::AiProxyHost(index) => 1_100_000 + index as u64 * 5,
+            Self::AiProxyPort(index) => 1_100_001 + index as u64 * 5,
+            Self::AiProxyUsername(index) => 1_100_002 + index as u64 * 5,
+            Self::AiProxyNoProxy(index) => 1_100_003 + index as u64 * 5,
+            Self::AiProxyPassword(index) => 1_100_004 + index as u64 * 5,
             Self::AiProviderApiKey(index) => 20_003 + index as u64 * 4,
             Self::AiAcpAgentDisplayName(index) => 21_500 + index as u64 * 6,
             Self::AiAcpAgentCommand(index) => 21_501 + index as u64 * 6,
@@ -899,7 +920,8 @@ impl SettingsInput {
     pub fn is_secret(self) -> bool {
         matches!(
             self,
-            Self::AiProviderApiKey(_)
+            Self::AiProxyPassword(_)
+                | Self::AiProviderApiKey(_)
                 | Self::DiscoverySecret(_)
                 | Self::AiMcpAuthToken
                 | Self::CloudSyncToken

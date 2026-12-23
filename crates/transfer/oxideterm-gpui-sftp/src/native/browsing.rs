@@ -326,22 +326,39 @@ impl SftpWorkers<'_> {
         }) else {
             return;
         };
-        let Some(backend) = self.routes.backend(&remote_id) else {
-            return;
-        };
-        view.update(cx, |sftp, cx| {
+        let backend = self.pane_backend(SftpPane::Local, &remote_id);
+        let ticket = view.update(cx, |sftp, cx| {
             sftp.pair_primary_loading = true;
+            let ticket = sftp.begin_browse(SftpPane::Local);
             cx.notify();
+            ticket
         });
         self.runtime.spawn(async move {
-            let result = load_remote_sftp_listing(backend, &path).await;
-            let _ = delivery.send(SftpWorkerResult::PairPrimaryList {
-                surface_id,
-                remote_id,
-                view_generation,
-                path,
-                result,
-            });
+            let result = if let Some(backend) = backend {
+                ticket
+                    .run(
+                        &delivery,
+                        files::load_remote_sftp_listing_inner(
+                            backend,
+                            &path,
+                            true,
+                            Some((&ticket, &delivery)),
+                        ),
+                    )
+                    .await
+            } else {
+                Err("SFTP endpoint is no longer available".to_string())
+            };
+            ticket.finish(
+                &delivery,
+                SftpWorkerResult::PairPrimaryList {
+                    surface_id,
+                    remote_id,
+                    view_generation,
+                    path,
+                    result,
+                },
+            );
         });
     }
 
@@ -360,7 +377,7 @@ impl SftpWorkers<'_> {
         else {
             return;
         };
-        let Some(backend) = self.routes.backend(&remote_id) else {
+        let Some(backend) = self.pane_backend(pane, &remote_id) else {
             return;
         };
         let tx = view.read(cx).worker_sender();
@@ -387,6 +404,44 @@ impl SftpWorkers<'_> {
                     parent_path,
                     result,
                 },
+            });
+        });
+    }
+
+    pub fn spawn_sftp_elevation(
+        &self,
+        surface_id: SftpSurfaceId,
+        pane: SftpPane,
+        remote_id: SftpRemoteId,
+        view_generation: u64,
+        config: oxideterm_sftp::SftpElevationConfig,
+        password: Option<zeroize::Zeroizing<String>>,
+        tx: delivery::ActiveDeliverySender<SftpWorkerResult>,
+    ) {
+        let Some(backend) = self.routes.backend(&remote_id) else {
+            let _ = tx.send(SftpWorkerResult::ElevationComplete {
+                surface_id,
+                pane,
+                remote_id,
+                view_generation,
+                result: Err(oxideterm_sftp::SftpElevationError::Transport(
+                    "SFTP endpoint is no longer available".into(),
+                )),
+            });
+            return;
+        };
+        let route_lease = self.routes.lease_elevation_consumer(&remote_id);
+        let runtime = self.runtime.clone();
+        runtime.spawn(async move {
+            let result = backend
+                .open_elevated(remote_id.clone(), config, password, route_lease)
+                .await;
+            let _ = tx.send(SftpWorkerResult::ElevationComplete {
+                surface_id,
+                pane,
+                remote_id,
+                view_generation,
+                result,
             });
         });
     }
@@ -474,6 +529,62 @@ impl SftpWorkers<'_> {
                 description,
                 variant,
             } => return Some(BrowserEffect::Toast(title, description, variant)),
+            SftpWorkspaceEffect::ElevationEnabled {
+                target_user,
+                server_path,
+            } => {
+                return Some(BrowserEffect::Toast(
+                    self.i18n
+                        .t("sftp.elevation.toast_enabled")
+                        .replace("{{user}}", &target_user),
+                    Some(server_path),
+                    TerminalNoticeVariant::Success,
+                ));
+            }
+            SftpWorkspaceEffect::ElevationLost { target_user } => {
+                return Some(BrowserEffect::Toast(
+                    self.i18n
+                        .t("sftp.elevation.toast_disconnected")
+                        .replace("{{user}}", &target_user),
+                    None,
+                    TerminalNoticeVariant::Warning,
+                ));
+            }
+            SftpWorkspaceEffect::ExternalEditNotice { file_name, outcome } => {
+                let (title, description, variant) = match outcome {
+                    SftpExternalEditNoticeKind::Synced => (
+                        self.i18n.t("sftp.external_edit.toast_synced"),
+                        Some(file_name),
+                        TerminalNoticeVariant::Success,
+                    ),
+                    SftpExternalEditNoticeKind::Reloaded => (
+                        self.i18n.t("sftp.external_edit.toast_reloaded"),
+                        Some(file_name),
+                        TerminalNoticeVariant::Default,
+                    ),
+                    SftpExternalEditNoticeKind::Conflict => (
+                        self.i18n.t("sftp.external_edit.toast_conflict"),
+                        Some(file_name),
+                        TerminalNoticeVariant::Warning,
+                    ),
+                    SftpExternalEditNoticeKind::ElevationLost => (
+                        self.i18n.t("sftp.external_edit.toast_elevation_lost"),
+                        Some(file_name),
+                        TerminalNoticeVariant::Warning,
+                    ),
+                    SftpExternalEditNoticeKind::SyncFailed(err) => (
+                        self.i18n.t("sftp.external_edit.toast_sync_failed"),
+                        Some(format!("{file_name}: {err}")),
+                        TerminalNoticeVariant::Error,
+                    ),
+                    SftpExternalEditNoticeKind::LaunchFailed(err) => (
+                        self.i18n.t("sftp.external_edit.toast_launch_failed"),
+                        Some(format!("{file_name}: {err}")),
+                        TerminalNoticeVariant::Error,
+                    ),
+                };
+                return Some(BrowserEffect::Toast(title, description, variant));
+            }
             SftpWorkspaceEffect::ReloadPairPrimaryDirectory => {
                 return Some(BrowserEffect::ReloadPair);
             }

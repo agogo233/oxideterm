@@ -9,6 +9,7 @@ pub struct AiModelRuntimeState {
 enum AiAgentLoopStatus {
     Completed,
     Failed,
+    FailedWithCode(&'static str),
     Stalled,
 }
 struct AiAgentLoopOutcome {
@@ -37,6 +38,13 @@ pub async fn run_ai_chat_tool_loop(
     let cancellation = execution
         .as_ref()
         .and_then(|agent| agent.runtime.cancellation(&agent.run).ok());
+    let replay_scope = config.input_scope();
+    let cancel_task_user_id = history
+        .iter()
+        .rev()
+        .find(|message| message.role == AiChatRole::User)
+        .map(|message| message.id.clone())
+        .unwrap_or_default();
     let mut work = Box::pin(execute_ai_chat_tool_loop(
         config,
         &mut history,
@@ -74,6 +82,20 @@ pub async fn run_ai_chat_tool_loop(
             .runtime
             .cancellation(&agent.run)
             .is_ok_and(|cancelled| *cancelled.borrow());
+        if cancelled {
+            // Preserve completed paired tool rounds when the user stops a run
+            // mid-turn; any in-flight incomplete round is trimmed defensively.
+            emit_turn_wire_replay_for_scope(
+                Some(agent),
+                &ui_tx,
+                generation,
+                &conversation_id,
+                &assistant_id,
+                replay_scope,
+                &history,
+                &cancel_task_user_id,
+            );
+        }
         let evidence = history
             .iter()
             .filter_map(|message| message.tool_call_id.as_ref())
@@ -128,10 +150,12 @@ pub async fn run_ai_chat_tool_loop(
         if !agent.is_child() {
             let _ = agent.runtime.finish_group(&agent.run);
         }
-        let event = if outcome.status == AiAgentLoopStatus::Failed && !cancelled {
-            AiStreamEvent::Error(outcome.content)
-        } else {
-            AiStreamEvent::Done
+        let event = match outcome.status {
+            AiAgentLoopStatus::Failed if !cancelled => AiStreamEvent::Error(outcome.content),
+            AiAgentLoopStatus::FailedWithCode(code) if !cancelled => {
+                AiStreamEvent::Error(code.to_string())
+            }
+            _ => AiStreamEvent::Done,
         };
         let _ = send_ai_stream_delivery(
             &ui_tx,
@@ -161,6 +185,123 @@ fn send_ai_loop_delivery(
     }
     send_ai_stream_delivery(sender, generation, conversation_id, assistant_id, event)
         .map_err(|_| ())
+}
+
+fn should_skip_turn_wire_replay_for_error(error: &str) -> bool {
+    let code = error.split(':').next().unwrap_or(error);
+    matches!(
+        code,
+        "responses_tool_context"
+            | "chat_thinking_context"
+            | "responses_context_limit"
+            | "chat_context_limit"
+            | "agent_context_full"
+            | "agent_compaction_failed"
+    )
+}
+
+/// Drops any trailing assistant tool-call round whose tool results are incomplete
+/// so follow-up turns never replay dangling `tool_calls` that providers reject.
+fn paired_turn_wire_slice(slice: &[AiChatMessage]) -> &[AiChatMessage] {
+    let mut end = slice.len();
+    loop {
+        let Some(assistant_pos) = slice[..end].iter().rposition(|message| {
+            message.role == AiChatRole::Assistant && !message.tool_calls.is_empty()
+        }) else {
+            return &slice[..end];
+        };
+        let expected_ids = slice[assistant_pos]
+            .tool_calls
+            .iter()
+            .filter_map(crate::AiToolCall::from_value)
+            .map(|call| call.id)
+            .collect::<Vec<_>>();
+        let present_ids = slice[assistant_pos + 1..end]
+            .iter()
+            .filter(|message| message.role == AiChatRole::Tool)
+            .filter_map(|message| message.tool_call_id.as_deref())
+            .collect::<std::collections::HashSet<_>>();
+        if expected_ids
+            .iter()
+            .all(|id| present_ids.contains(id.as_str()))
+        {
+            return &slice[..end];
+        }
+        end = assistant_pos;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_turn_wire_replay(
+    execution: Option<&AgentExecution>,
+    ui_tx: &AiStreamDeliverySender,
+    generation: u64,
+    conversation_id: &str,
+    assistant_id: &str,
+    config: &AiChatStreamConfig,
+    history: &[AiChatMessage],
+    task_user_id: &str,
+) {
+    emit_turn_wire_replay_for_scope(
+        execution,
+        ui_tx,
+        generation,
+        conversation_id,
+        assistant_id,
+        config.input_scope(),
+        history,
+        task_user_id,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_turn_wire_replay_for_scope(
+    execution: Option<&AgentExecution>,
+    ui_tx: &AiStreamDeliverySender,
+    generation: u64,
+    conversation_id: &str,
+    assistant_id: &str,
+    scope: u64,
+    history: &[AiChatMessage],
+    task_user_id: &str,
+) {
+    if execution.is_some_and(|agent| agent.is_child()) {
+        return;
+    }
+    let Some(user_index) = history
+        .iter()
+        .rposition(|message| message.id == task_user_id)
+    else {
+        return;
+    };
+    let paired = paired_turn_wire_slice(&history[user_index..]);
+    if paired.len() <= 1 {
+        return;
+    }
+    let mut sanitized = crate::sanitize_api_messages_for_provider(paired.to_vec());
+    let user_override = if !sanitized.is_empty() {
+        let wire_user = sanitized.remove(0);
+        (!wire_user.content.is_empty()).then_some((task_user_id.to_owned(), wire_user.content))
+    } else {
+        None
+    };
+    let has_turn_progress = sanitized
+        .iter()
+        .any(|message| matches!(message.role, AiChatRole::Assistant | AiChatRole::Tool));
+    if has_turn_progress {
+        let _ = send_ai_loop_delivery(
+            execution.is_some(),
+            ui_tx,
+            generation,
+            conversation_id,
+            assistant_id,
+            AiStreamDeliveryEvent::TurnWireReplay {
+                scope,
+                user_override,
+                messages: sanitized,
+            },
+        );
+    }
 }
 
 const AI_TOOL_CALLS_PER_ROUND_SAFETY_LIMIT: usize = 16;
@@ -202,14 +343,17 @@ async fn execute_ai_chat_tool_loop(
             &config.model,
         ));
     }
-    let max_rounds = config
-        .tool_policy
-        .max_rounds
-        .unwrap_or(oxideterm_settings::DEFAULT_AI_TOOL_MAX_ROUNDS)
-        .clamp(
-            oxideterm_settings::MIN_AI_TOOL_MAX_ROUNDS,
-            oxideterm_settings::MAX_AI_TOOL_MAX_ROUNDS,
-        ) as usize;
+    let max_rounds = usize::try_from(
+        config
+            .tool_policy
+            .max_rounds
+            .unwrap_or(oxideterm_settings::DEFAULT_AI_TOOL_MAX_ROUNDS)
+            .clamp(
+                oxideterm_settings::MIN_AI_TOOL_MAX_ROUNDS,
+                oxideterm_settings::MAX_AI_TOOL_MAX_ROUNDS,
+            ),
+    )
+    .unwrap_or(usize::MAX);
     // Keep burst protection internal so users only configure the easier to
     // understand tool-round budget. Sixteen still permits substantial parallel
     // work without accepting an unbounded tool array from a model response.
@@ -289,9 +433,28 @@ async fn execute_ai_chat_tool_loop(
                 Ok(()) => {}
                 Err(crate::agent::AgentError::BudgetExhausted) if !agent.is_child() => {
                     if agent.runtime.take_final_summary(&agent.run).is_err() {
+                        emit_turn_wire_replay(
+                            Some(agent),
+                            &ui_tx,
+                            generation,
+                            &conversation_id,
+                            &assistant_id,
+                            &config,
+                            history,
+                            &task_user_id,
+                        );
+                        checkpoint.needs_continuation = true;
+                        let _ = send_ai_loop_delivery(
+                            true,
+                            &ui_tx,
+                            generation,
+                            &conversation_id,
+                            &assistant_id,
+                            AiStreamDeliveryEvent::Checkpoint(checkpoint.clone()),
+                        );
                         return AiAgentLoopOutcome {
                             content: assistant_content,
-                            status: AiAgentLoopStatus::Failed,
+                            status: AiAgentLoopStatus::FailedWithCode("ai_tool_round_limit"),
                         };
                     }
                     stop_and_wait_for_children(agent).await;
@@ -422,6 +585,10 @@ async fn execute_ai_chat_tool_loop(
             )
             .await
             {
+                // Context is already too large to replay verbatim; emit only the
+                // continuation checkpoint so the next turn knows what completed.
+                checkpoint.needs_continuation = true;
+                emit_checkpoint(&checkpoint);
                 let _ = send_ai_loop_delivery(
                     execution.is_some(),
                     &ui_tx,
@@ -437,7 +604,9 @@ async fn execute_ai_chat_tool_loop(
             }
             emit_checkpoint(&checkpoint);
         }
-        let dispatch = if let Some(agent) = execution.as_mut() {
+        // A summary-only round never dispatches tools, and `prepare_completion`
+        // has already marked the run closing when entering budget-exhausted summary.
+        let dispatch = if let Some(agent) = execution.as_mut().filter(|_| !summary_only) {
             loop {
                 let mut changes = agent.runtime.subscribe();
                 append_agent_mailbox(history, agent);
@@ -800,6 +969,25 @@ async fn execute_ai_chat_tool_loop(
                     continue;
                 }
             }
+            // Preserve completed paired tool rounds on transient/provider errors
+            // (network, timeout, rate limit, upstream disconnect, balance, etc.) so
+            // continuing never forgets already-executed actions or busts prompt cache.
+            // Skip raw replay on context-overflow / protocol-corruption errors to
+            // avoid locking follow-up turns into a permanent 400/overflow loop.
+            if !should_skip_turn_wire_replay_for_error(&error) {
+                emit_turn_wire_replay(
+                    execution.as_ref(),
+                    &ui_tx,
+                    generation,
+                    &conversation_id,
+                    &assistant_id,
+                    &config,
+                    history,
+                    &task_user_id,
+                );
+            }
+            checkpoint.needs_continuation = true;
+            emit_checkpoint(&checkpoint);
             assistant_content = error.clone();
             let _ = send_ai_loop_delivery(
                 execution.is_some(),
@@ -839,9 +1027,18 @@ async fn execute_ai_chat_tool_loop(
             false,
         );
 
-        if summary_only {
-            // Never dispatch tool calls on a summary-only round even if a gateway
-            // ignores `tool_choice: "none"`.
+        if summary_only && !completed_calls.is_empty() && !round_content.trim().is_empty() {
+            // Keep the model's summary text if it wrote one, while explicitly rejecting
+            // any stray tool calls emitted by gateways that ignore `tool_choice: "none"`.
+            reject_ai_tool_calls_for_protocol_guard(
+                &ui_tx,
+                generation,
+                &conversation_id,
+                &assistant_id,
+                &completed_calls,
+                "tool_budget_limit",
+                "Tool use stopped because the conversation reached the configured tool-round limit.",
+            );
             completed_calls.clear();
         }
         if completed_calls.is_empty() {
@@ -981,36 +1178,16 @@ async fn execute_ai_chat_tool_loop(
                 set_ai_provider_parts(&mut final_message, "gemini", round_provider_parts.clone());
             }
             history.push(final_message);
-            if execution.as_ref().is_none_or(|agent| !agent.is_child())
-                && let Some(user_index) = history
-                    .iter()
-                    .rposition(|message| message.id == task_user_id)
-                && user_index + 1 < history.len()
-            {
-                let mut sanitized =
-                    crate::sanitize_api_messages_for_provider(history[user_index..].to_vec());
-                let user_override = if !sanitized.is_empty() {
-                    let wire_user = sanitized.remove(0);
-                    (!wire_user.content.is_empty())
-                        .then_some((task_user_id.clone(), wire_user.content))
-                } else {
-                    None
-                };
-                if !sanitized.is_empty() {
-                    let _ = send_ai_loop_delivery(
-                        execution.is_some(),
-                        &ui_tx,
-                        generation,
-                        &conversation_id,
-                        &assistant_id,
-                        AiStreamDeliveryEvent::TurnWireReplay {
-                            scope: config.input_scope(),
-                            user_override,
-                            messages: sanitized,
-                        },
-                    );
-                }
-            }
+            emit_turn_wire_replay(
+                execution.as_ref(),
+                &ui_tx,
+                generation,
+                &conversation_id,
+                &assistant_id,
+                &config,
+                history,
+                &task_user_id,
+            );
             if let Some(agent) = execution.as_mut() {
                 if !summary_only {
                     let _ = agent.runtime.refund_empty_round(&agent.run);
@@ -1045,7 +1222,7 @@ async fn execute_ai_chat_tool_loop(
                     }
                 }
             }
-            checkpoint.needs_continuation = progress_guard.stalled();
+            checkpoint.needs_continuation = progress_guard.stalled() || summary_only;
             let _ = send_ai_loop_delivery(
                 execution.is_some(),
                 &ui_tx,
@@ -1085,20 +1262,40 @@ async fn execute_ai_chat_tool_loop(
                     max_calls_per_round
                 ),
             );
+            // Preserve already-completed paired tool rounds (excluding the rejected calls)
+            // so a follow-up turn keeps the exact wire prefix for prompt caching.
+            emit_turn_wire_replay(
+                execution.as_ref(),
+                &ui_tx,
+                generation,
+                &conversation_id,
+                &assistant_id,
+                &config,
+                history,
+                &task_user_id,
+            );
+            checkpoint.needs_continuation = true;
             let _ = send_ai_loop_delivery(
                 execution.is_some(),
                 &ui_tx,
                 generation,
                 &conversation_id,
                 &assistant_id,
-                AiStreamDeliveryEvent::Stream(AiStreamEvent::Error(format!(
-                    "Too many tool calls in one round (max {}).",
-                    max_calls_per_round
-                ))),
+                AiStreamDeliveryEvent::Checkpoint(checkpoint.clone()),
+            );
+            let _ = send_ai_loop_delivery(
+                execution.is_some(),
+                &ui_tx,
+                generation,
+                &conversation_id,
+                &assistant_id,
+                AiStreamDeliveryEvent::Stream(AiStreamEvent::Error(
+                    "ai_tool_calls_per_round_limit".to_string(),
+                )),
             );
             return AiAgentLoopOutcome {
                 content: assistant_content,
-                status: AiAgentLoopStatus::Failed,
+                status: AiAgentLoopStatus::FailedWithCode("ai_tool_calls_per_round_limit"),
             };
         }
 
@@ -1121,6 +1318,27 @@ async fn execute_ai_chat_tool_loop(
                 "tool_budget_limit",
                 "Tool use stopped because the conversation reached the configured tool-round limit.",
             );
+            // Preserve already-completed paired tool rounds (excluding the rejected calls)
+            // so continuing in the next turn reuses completed tool outputs and KV cache.
+            emit_turn_wire_replay(
+                execution.as_ref(),
+                &ui_tx,
+                generation,
+                &conversation_id,
+                &assistant_id,
+                &config,
+                history,
+                &task_user_id,
+            );
+            checkpoint.needs_continuation = true;
+            let _ = send_ai_loop_delivery(
+                execution.is_some(),
+                &ui_tx,
+                generation,
+                &conversation_id,
+                &assistant_id,
+                AiStreamDeliveryEvent::Checkpoint(checkpoint.clone()),
+            );
             let _ = send_ai_loop_delivery(
                 execution.is_some(),
                 &ui_tx,
@@ -1128,12 +1346,12 @@ async fn execute_ai_chat_tool_loop(
                 &conversation_id,
                 &assistant_id,
                 AiStreamDeliveryEvent::Stream(AiStreamEvent::Error(
-                    "Tool execution stopped after reaching the maximum tool rounds.".to_string(),
+                    "ai_tool_round_limit".to_string(),
                 )),
             );
             return AiAgentLoopOutcome {
                 content: assistant_content,
-                status: AiAgentLoopStatus::Failed,
+                status: AiAgentLoopStatus::FailedWithCode("ai_tool_round_limit"),
             };
         }
 
@@ -1307,6 +1525,18 @@ async fn execute_ai_chat_tool_loop(
             };
             for (call, result) in batch.iter().zip(results) {
                 let Ok(mut executed) = result else {
+                    emit_turn_wire_replay(
+                        execution.as_ref(),
+                        &ui_tx,
+                        generation,
+                        &conversation_id,
+                        &assistant_id,
+                        &config,
+                        history,
+                        &task_user_id,
+                    );
+                    checkpoint.needs_continuation = true;
+                    emit_checkpoint(&checkpoint);
                     return AiAgentLoopOutcome {
                         content: assistant_content,
                         status: AiAgentLoopStatus::Failed,
@@ -1524,6 +1754,25 @@ async fn execute_ai_chat_tool_loop(
         awaiting_summary_round_id = Some(round_id);
     }
 
+    emit_turn_wire_replay(
+        execution.as_ref(),
+        &ui_tx,
+        generation,
+        &conversation_id,
+        &assistant_id,
+        &config,
+        history,
+        &task_user_id,
+    );
+    checkpoint.needs_continuation = true;
+    let _ = send_ai_loop_delivery(
+        execution.is_some(),
+        &ui_tx,
+        generation,
+        &conversation_id,
+        &assistant_id,
+        AiStreamDeliveryEvent::Checkpoint(checkpoint.clone()),
+    );
     let _ = send_ai_loop_delivery(
         execution.is_some(),
         &ui_tx,

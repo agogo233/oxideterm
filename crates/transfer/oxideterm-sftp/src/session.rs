@@ -38,6 +38,7 @@ use super::{
         is_likely_text_content, is_office_extension, is_text_extension,
     },
 };
+use crate::transfer_manager::TransferIo;
 use crate::{
     ProgressStore, RemoteRelayProgressContext, SftpTransferGuard, SftpTransferManager,
     StoredRemoteRelayProgress, StoredTransferProgress, TarDirectoryProfile, TransferProtocol,
@@ -49,15 +50,26 @@ const SFTP_UPLOAD_MAX_REQUESTS: usize = 64;
 // Keep enough single-file SFTP data in flight for high-RTT links while still
 // bounding per-transfer memory. Many servers cap SFTP packets near 256 KiB, so
 // 64 requests need roughly 16 MiB to avoid an artificial byte-window bottleneck.
-const SFTP_SINGLE_FILE_MAX_INFLIGHT_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const SFTP_SINGLE_FILE_MAX_INFLIGHT_BYTES: usize = 16 * 1024 * 1024;
 const SFTP_PROGRESS_PERSIST_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 // Explicit RPC timeout for SFTP channel open, subsystem setup, and metadata queries
 // so half-open SSH links fail promptly instead of waiting for transport keepalive.
 const SFTP_REQUEST_TIMEOUT_SECS: u64 = 15;
-const SFTP_REQUEST_TIMEOUT: std::time::Duration =
+pub(crate) const SFTP_REQUEST_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(SFTP_REQUEST_TIMEOUT_SECS);
 
+/// Owned by the physical connection, never keyed by host or logical session ID.
+#[derive(Clone, Default)]
+pub struct SftpTransferWindows {
+    download: Arc<russh_sftp::client::fs::SftpWindowHistory>,
+    upload: Arc<russh_sftp::client::fs::SftpWindowHistory>,
+}
+
 pub trait SftpChannelOpener: Clone + Send + Sync + 'static {
+    fn transfer_windows(&self) -> SftpTransferWindows {
+        SftpTransferWindows::default()
+    }
+
     fn audit_context(&self) -> Option<oxideterm_audit::AuditContext> {
         None
     }
@@ -85,6 +97,7 @@ pub struct SftpSession {
     audit: Option<oxideterm_audit::AuditContext>,
     sftp: Arc<RusshSftpSession>,
     channel_factory: SftpChannelFactory,
+    transfer_windows: SftpTransferWindows,
     _connection_owner: Option<Arc<dyn Send + Sync>>,
     single_channel_transport: bool,
     session_id: String,

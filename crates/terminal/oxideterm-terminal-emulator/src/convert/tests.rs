@@ -1,9 +1,9 @@
-use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
-use alacritty_terminal::{event::VoidListener, index::Column};
+use oxideterm_terminal_engine::TerminalParser;
+use oxideterm_terminal_engine::{event::VoidListener, index::Column};
 
 use super::*;
 use crate::TerminalColor;
-use alacritty_terminal::term::Config;
+use oxideterm_terminal_engine::screen::Config;
 
 #[test]
 fn snapshot_keeps_wrap_on_a_wide_spacer_before_the_default_tail() {
@@ -14,7 +14,7 @@ fn snapshot_keeps_wrap_on_a_wide_spacer_before_the_default_tail() {
         cell_height: 16,
     };
     let mut term = Term::new(Config::default(), &size, VoidListener);
-    let mut parser = Processor::<StdSyncHandler>::new();
+    let mut parser = TerminalParser::new();
     parser.advance(&mut term, "界".as_bytes());
     term.grid_mut()[Line(0)]
         .cell_mut(Column(1))
@@ -86,7 +86,7 @@ fn predecessor_wrap_changes_invalidate_an_unchanged_logical_line() {
         cell_height: 16,
     };
     let mut term = Term::new(Config::default(), &size, VoidListener);
-    let mut parser = Processor::<StdSyncHandler>::new();
+    let mut parser = TerminalParser::new();
     parser.advance(&mut term, b"prefix\r\n'abcdefghijklmno'\r\nend");
     let graphics = TerminalGraphicsState::default();
     let palette = TerminalPalette::default();
@@ -151,7 +151,7 @@ fn snapshot_preserves_powerline_default_background_through_reverse_video() {
         cell_height: 0,
     };
     let mut term = Term::new(Config::default(), &size, VoidListener);
-    let mut parser = Processor::<StdSyncHandler>::new();
+    let mut parser = TerminalParser::new();
     // Oh My Posh's transparent foreground uses SGR 49 followed by SGR 7.
     // The second cell explicitly requests the same RGB and must remain opaque.
     parser.advance(
@@ -200,7 +200,7 @@ fn stamped_snapshot_consumes_scroll_damage_for_next_incremental_render() {
     // before the feed, so consume the initial damage to reach the same
     // incremental ScrollUp state the bug needs.
     term.reset_damage();
-    let mut parser = Processor::<StdSyncHandler>::new();
+    let mut parser = TerminalParser::new();
     // Fill the screen with the cursor walking down every row, then reset
     // damage like a production render cycle would. Text writes do not
     // damage their row; only cursor motion does, so this keeps the later
@@ -247,7 +247,7 @@ fn snapshot_style_runs_preserve_contrast_attributes_and_link_boundaries() {
     };
     let mut term = Term::new(Config::default(), &size, VoidListener);
     let graphics = TerminalGraphicsState::default();
-    let mut parser = Processor::<StdSyncHandler>::new();
+    let mut parser = TerminalParser::new();
     parser.advance(&mut term, "\x1b[37;107mab─cd\x1b[2mef\x1b[7mgh\x1b[0mij\x1b[38;2;1;2;3mkl\x1b[38;5;196mmn\x1b[0m\r\n\x1b]8;;https://one.example\x1b\\ABe\u{301}C\x1b]8;;\x1b\\D\x1b]8;;https://two.example\x1b\\EF\x1b]8;;\x1b\\".as_bytes());
     let snapshot = snapshot_from_term(&term, size, &graphics, &TerminalPalette::default());
     for (source, actual) in term.grid()[Line(0)]
@@ -324,9 +324,8 @@ fn snapshot_style_runs_preserve_contrast_attributes_and_link_boundaries() {
         Some("https://changed.example")
     );
     assert_eq!(linked[0].hyperlink(), Some("https://one.example"));
-    let mut expected = linked[1].clone();
-    expected.cursor = true;
-    assert_eq!(next.lines[1].cells[1], expected);
+    assert!(next.cursor_at(1, 1));
+    assert_eq!(next.lines[1].cells[1], linked[1]);
 
     parser.advance(
         &mut term,
@@ -388,7 +387,7 @@ fn incremental_snapshot_reuses_undamaged_rows() {
     assert_ne!(previous.lines[1].source_id, previous.lines[2].source_id);
     term.reset_damage();
 
-    let mut parser = Processor::<StdSyncHandler>::new();
+    let mut parser = TerminalParser::new();
     parser.advance(&mut term, b"changed");
     let next = incremental_snapshot_from_term(
         &mut term,
@@ -414,7 +413,7 @@ fn snapshot_source_identity_follows_output_rows_during_scroll() {
     };
     let mut term = Term::new(Config::default(), &size, VoidListener);
     let graphics = TerminalGraphicsState::default();
-    let mut parser = Processor::<StdSyncHandler>::new();
+    let mut parser = TerminalParser::new();
     parser.advance(&mut term, b"one\r\ntwo\r\nthree\r\nfour");
     let previous = snapshot_from_term(&term, size, &graphics, &TerminalPalette::default());
 
@@ -435,7 +434,7 @@ fn incremental_snapshot_reuses_unchanged_rows_after_output_scroll() {
     };
     let mut term = Term::new(Config::default(), &size, VoidListener);
     let graphics = TerminalGraphicsState::default();
-    let mut parser = Processor::<StdSyncHandler>::new();
+    let mut parser = TerminalParser::new();
     parser.advance(&mut term, b"one\r\ntwo\r\nprompt");
     let initial = snapshot_from_term(&term, size, &graphics, &TerminalPalette::default());
     // Consume startup full damage so this assertion covers the steady output path.
@@ -472,7 +471,7 @@ fn incremental_snapshot_preserves_rows_across_multiple_output_scrolls() {
     };
     let mut term = Term::new(Config::default(), &size, VoidListener);
     let graphics = TerminalGraphicsState::default();
-    let mut parser = Processor::<StdSyncHandler>::new();
+    let mut parser = TerminalParser::new();
     parser.advance(&mut term, b"zero\r\none\r\ntwo\r\nthree\r\nprompt");
     let initial = snapshot_from_term(&term, size, &graphics, &TerminalPalette::default());
     let previous = incremental_snapshot_from_term(
@@ -497,6 +496,33 @@ fn incremental_snapshot_preserves_rows_across_multiple_output_scrolls() {
     assert!(Arc::ptr_eq(&previous.lines[3].cells, &next.lines[1].cells));
     assert!(next.lines[2].text().starts_with("prompt-completed"));
     assert_snapshot_content_eq(&next, &full);
+
+    // A deferred reader can miss entire batches, a screen switch and a resize.
+    // Compare each resumed frame with the grid, including source identities.
+    let mut previous = next;
+    let mut viewport = size;
+    term.scroll_display(Scroll::Delta(2));
+    for (bytes, cols, rows) in [
+        ("\r\n回看\r\nmore\r\n日志\r\nagain", 16, 5),
+        ("\x1b[?1049h\x1b[2Jalternate", 16, 5),
+        ("\x1b[?1049l\r\nwide 界\r\nnext", 10, 4),
+        ("\r\na\r\nb\r\nc\r\nd\r\ne\r\nf", 18, 6),
+    ] {
+        parser.advance(&mut term, bytes.as_bytes());
+        if (cols, rows) != (viewport.cols, viewport.rows) {
+            viewport.cols = cols;
+            viewport.rows = rows;
+            term.resize(viewport);
+        }
+        let palette = TerminalPalette::default();
+        let frame =
+            incremental_snapshot_from_term(&mut term, viewport, &graphics, &palette, &previous);
+        assert_snapshot_content_eq(
+            &frame,
+            &snapshot_from_term(&term, viewport, &graphics, &palette),
+        );
+        previous = frame;
+    }
 }
 
 #[test]
@@ -509,7 +535,7 @@ fn scroll_snapshot_reuses_overlapping_viewport_rows() {
     };
     let mut term = Term::new(Config::default(), &size, VoidListener);
     let graphics = TerminalGraphicsState::default();
-    let mut parser = Processor::<StdSyncHandler>::new();
+    let mut parser = TerminalParser::new();
     parser.advance(&mut term, b"one\r\ntwo\r\nthree\r\nfour");
     let previous = snapshot_from_term(&term, size, &graphics, &TerminalPalette::default());
     // This fixture represents an already painted frame, with its damage consumed.
@@ -543,7 +569,7 @@ fn incremental_snapshot_clears_the_previous_cursor_cell() {
     let previous = snapshot_from_term(&term, size, &graphics, &TerminalPalette::default());
     term.reset_damage();
 
-    let mut parser = Processor::<StdSyncHandler>::new();
+    let mut parser = TerminalParser::new();
     parser.advance(&mut term, b"\r\n");
     let next = incremental_snapshot_from_term(
         &mut term,
@@ -553,12 +579,16 @@ fn incremental_snapshot_clears_the_previous_cursor_cell() {
         &previous,
     );
 
-    assert!(!next.lines[0].cells[0].cursor);
-    assert!(next.lines[1].cells[0].cursor);
-    assert!(!next.lines[2].cells[0].cursor);
+    assert!(!next.cursor_at(0, 0));
+    assert!(next.cursor_at(1, 0));
+    assert!(!next.cursor_at(2, 0));
     // Publishing the cursor move must neither alter the old frame nor leave a stale cache key.
-    assert!(previous.lines[0].cells[0].cursor);
-    assert!(!previous.lines[1].cells[0].cursor);
+    assert!(previous.cursor_at(0, 0));
+    assert!(!previous.cursor_at(1, 0));
+    // Moving the active input range changes semantics, not any painted cells.
+    for (old, new) in previous.lines.iter().zip(&next.lines) {
+        assert!(std::sync::Arc::ptr_eq(&old.cells, &new.cells));
+    }
     assert_ne!(next.lines[0].signature, previous.lines[0].signature);
     assert_ne!(next.lines[1].signature, previous.lines[1].signature);
     assert_snapshot_content_eq(

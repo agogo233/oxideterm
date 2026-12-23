@@ -558,6 +558,7 @@ impl WorkspaceInputHandler {
                 input.is_secret() && input != SettingsInput::CloudSyncBasicUsername
             }
             WorkspaceImeTarget::SessionManager(input) => input.is_secret(),
+            WorkspaceImeTarget::Sftp(_, input) => input.is_secret(),
             WorkspaceImeTarget::Host(HostToolsTextInput::RedisPassword)
             | WorkspaceImeTarget::PluginControl { secret: true, .. } => true,
             _ => false,
@@ -3549,6 +3550,7 @@ impl WorkspaceApp {
                 if self.sftp_view().read(cx).focused_input() == Some(input) {
                     self.sftp_view().update(cx, |sftp, cx| {
                         replace_utf16(sftp.input_value_mut(input), replacement_range, text);
+                        sftp.sync_dialog_input_changed(input);
                         cx.notify();
                     });
                     if matches!(input, SftpInput::LocalPath | SftpInput::RemotePath) {
@@ -3648,6 +3650,7 @@ fn ime_target_is_secret(target: WorkspaceImeTarget) -> bool {
         || matches!(target,WorkspaceImeTarget::NewConnection(field) if field.is_secret())
         || matches!(target, WorkspaceImeTarget::Settings(input) if input.is_secret())
         || matches!(target, WorkspaceImeTarget::SessionManager(input) if input.is_secret())
+        || matches!(target, WorkspaceImeTarget::Sftp(_, input) if input.is_secret())
         || matches!(
             target,
             WorkspaceImeTarget::PluginControl { secret: true, .. }

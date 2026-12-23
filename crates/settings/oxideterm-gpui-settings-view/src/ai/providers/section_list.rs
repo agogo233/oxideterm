@@ -14,19 +14,16 @@ impl AiProviderSettingsView {
             let workspace = cx.entity();
             let list_height = self.ai_provider_card_list_estimated_height(cx);
             Some(
-                div()
-                    .w_full()
-                    .min_w(px(0.0))
-                    .h(px(list_height))
-                    .child(tauri_virtual_list(
-                        state,
-                        spec,
-                        move |index, _window, cx| {
-                            workspace
-                                .update(cx, |this, cx| this.ai_provider_card_list_item(index, cx))
-                        },
-                    ))
-                    .into_any_element(),
+                nested_ai_list(
+                    "ai-provider-cards-scrollbar",
+                    list_height,
+                    state,
+                    spec,
+                    move |index, _window, cx| {
+                        workspace.update(cx, |this, cx| this.ai_provider_card_list_item(index, cx))
+                    },
+                )
+                .into_any_element(),
             )
         } else {
             None
@@ -53,13 +50,15 @@ impl AiProviderSettingsView {
     pub(super) fn ai_provider_card_list_estimated_height(&self, cx: &App) -> f32 {
         self.providers
             .iter()
-            .flatten()
-            .map(|provider| self.ai_provider_card_estimated_height(provider, cx))
+            .enumerate()
+            .filter_map(|(i, p)| p.as_ref().map(|p| (i, p)))
+            .map(|(index, provider)| self.ai_provider_card_estimated_height(index, provider, cx))
             .sum::<f32>()
     }
 
     pub(super) fn ai_provider_card_estimated_height(
         &self,
+        index: usize,
         provider: &AiProviderView,
         cx: &App,
     ) -> f32 {
@@ -102,6 +101,7 @@ impl AiProviderSettingsView {
             + 48.0
             + key_input_height
             + protocol_height
+            + self.proxy_height(index)
             + remove_height
             + 16.0
     }
@@ -110,8 +110,9 @@ impl AiProviderSettingsView {
         let signatures = self
             .providers
             .iter()
-            .flatten()
-            .map(|provider| {
+            .enumerate()
+            .filter_map(|(i, p)| p.as_ref().map(|p| (i, p)))
+            .map(|(index, provider)| {
                 let active_provider =
                     self.active_provider_id.as_deref() == Some(provider.id.as_str());
                 let expanded = self.settings_provider_expanded(&provider.id, active_provider);
@@ -123,6 +124,7 @@ impl AiProviderSettingsView {
                     self.ai_provider_has_key_cached(&provider.id, cx),
                 )
                 .hash(&mut hasher);
+                self.proxies[index].hash(&mut hasher);
                 self.is_web_provider(provider).hash(&mut hasher);
                 hasher.finish()
             })

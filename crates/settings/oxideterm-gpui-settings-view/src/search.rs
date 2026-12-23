@@ -269,6 +269,10 @@ fn settings_search_specs(host: SettingsHost) -> Vec<SettingsSearchEntrySpec> {
             &[
                 "settings_view.terminal.paste_protection",
                 "settings_view.terminal.paste_protection_hint",
+                #[cfg(target_os = "windows")]
+                "settings_view.terminal.windows_ctrl_v_paste",
+                #[cfg(target_os = "windows")]
+                "settings_view.terminal.windows_ctrl_v_paste_hint",
                 "settings_view.terminal.osc52_clipboard",
                 "settings_view.terminal.osc52_clipboard_hint",
                 "settings_view.terminal.osc52_clipboard_read",
@@ -311,8 +315,6 @@ fn settings_search_specs(host: SettingsHost) -> Vec<SettingsSearchEntrySpec> {
             &[
                 "settings_view.terminal.free_type_mode",
                 "settings_view.terminal.free_type_mode_hint",
-                "settings_view.terminal.autosuggest_enabled",
-                "settings_view.terminal.autosuggest_enabled_hint",
                 "settings_view.terminal.backspace_sequence",
                 "settings_view.terminal.backspace_sequence_hint",
                 "settings_view.terminal.delete_sequence",
@@ -344,19 +346,14 @@ fn settings_search_specs(host: SettingsHost) -> Vec<SettingsSearchEntrySpec> {
         ),
         terminal_search_entry(
             TerminalSettingsPage::Input,
-            SettingsSectionId::TerminalCommandBarControls,
-            "settings_view.terminal.command_bar",
+            SettingsSectionId::TerminalCommandHistory,
+            "settings_view.terminal.command_history",
             if host == SettingsHost::Browser {
-                &["settings_view.terminal.command_bar_current_directory_awareness"]
+                &["settings_view.terminal.autosuggest_enabled"]
             } else {
                 &[
-                    "settings_view.terminal.command_bar_git_status",
-                    "settings_view.terminal.command_bar_project_tasks",
-                    "settings_view.terminal.command_bar_ssh_latency",
-                    "settings_view.terminal.command_bar_ssh_latency_hint",
-                    "settings_view.terminal.ssh_latency_interval",
-                    "settings_view.terminal.ssh_latency_interval_hint",
-                    "settings_view.terminal.command_bar_current_directory_awareness",
+                    "settings_view.terminal.autosuggest_enabled",
+                    "settings_view.terminal.autosuggest_enabled_hint",
                     "settings_view.terminal.autosuggest_local_history",
                     "settings_view.terminal.autosuggest_local_history_hint",
                     "settings_view.terminal.autosuggest_ssh_fallback",
@@ -364,6 +361,32 @@ fn settings_search_specs(host: SettingsHost) -> Vec<SettingsSearchEntrySpec> {
                     "terminal.history.save",
                     "terminal.history.save_hint",
                     "terminal.history.retention",
+                    "terminal.history.retention_hint",
+                    "terminal.history.clear_all",
+                ]
+            },
+        ),
+        terminal_search_entry(
+            TerminalSettingsPage::Input,
+            SettingsSectionId::TerminalCommandBarControls,
+            "settings_view.terminal.command_bar",
+            if host == SettingsHost::Browser {
+                &[
+                    "settings_view.terminal.command_bar_show_command_sender",
+                    "settings_view.terminal.command_bar_show_command_sender_hint",
+                    "settings_view.terminal.command_bar_current_directory_awareness",
+                ]
+            } else {
+                &[
+                    "settings_view.terminal.command_bar_show_command_sender",
+                    "settings_view.terminal.command_bar_show_command_sender_hint",
+                    "settings_view.terminal.command_bar_git_status",
+                    "settings_view.terminal.command_bar_project_tasks",
+                    "settings_view.terminal.command_bar_ssh_latency",
+                    "settings_view.terminal.command_bar_ssh_latency_hint",
+                    "settings_view.terminal.ssh_latency_interval",
+                    "settings_view.terminal.ssh_latency_interval_hint",
+                    "settings_view.terminal.command_bar_current_directory_awareness",
                 ]
             },
         ),
@@ -802,6 +825,20 @@ fn settings_search_specs(host: SettingsHost) -> Vec<SettingsSearchEntrySpec> {
         ),
         settings_search_entry(
             SettingsTab::Sftp,
+            SettingsSectionId::SftpEditing,
+            "settings_view.sftp.editing",
+            &[
+                "settings_view.sftp.default_editor",
+                "settings_view.sftp.default_editor_hint",
+                "settings_view.sftp.external_editors",
+                "settings_view.sftp.external_edit_auto_upload",
+                "settings_view.sftp.external_edit_auto_upload_hint",
+                "settings_view.sftp.external_edit_conflict",
+                "settings_view.sftp.external_edit_conflict_hint",
+            ],
+        ),
+        settings_search_entry(
+            SettingsTab::Sftp,
             SettingsSectionId::SftpPerformance,
             "settings_view.sftp.performance",
             &[
@@ -997,6 +1034,9 @@ fn settings_search_specs(host: SettingsHost) -> Vec<SettingsSearchEntrySpec> {
             "settings_view.keybindings.title",
             &[
                 "settings_view.keybindings.description",
+                "settings_view.keybindings.priority",
+                "settings_view.keybindings.priority_terminal",
+                "settings_view.keybindings.priority_hint",
                 "settings_view.keybindings.search_placeholder",
             ],
         ),
@@ -1326,7 +1366,15 @@ mod settings_search_tests {
                 None,
                 Some(TerminalSettingsPage::Input),
                 None,
-                SettingsSectionId::TerminalCommandBarControls,
+                SettingsSectionId::TerminalCommandHistory,
+            ),
+            (
+                "Local Shell History",
+                SettingsTab::Terminal,
+                None,
+                Some(TerminalSettingsPage::Input),
+                None,
+                SettingsSectionId::TerminalCommandHistory,
             ),
             (
                 "OSC 52 Clipboard Read Access",

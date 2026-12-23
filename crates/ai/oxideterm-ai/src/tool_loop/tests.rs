@@ -1026,6 +1026,420 @@ mod agent_loop_tests {
                 .all(|msg| msg["role"] != "system")
         );
     }
+
+    #[tokio::test]
+    async fn tool_round_limit_emits_allowlisted_error_and_preserves_replay_prefix() {
+        assert_eq!(
+            crate::stream_error_label("ai_tool_round_limit"),
+            Some("settings_view.ai.tool_round_limit")
+        );
+        assert_eq!(
+            crate::stream_error_label("ai_tool_calls_per_round_limit"),
+            Some("settings_view.ai.tool_calls_per_round_limit")
+        );
+
+        let handle = "rt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        for with_agent_execution in [false, true] {
+            let round0 = completed(json!([call(
+                "c1",
+                "read_resource",
+                json!({"resource":"file","path":"/a","handle_id":handle})
+            )]));
+            // Model requests another tool even after hitting the configured round budget.
+            let round1 = completed(json!([call(
+                "c2",
+                "read_resource",
+                json!({"resource":"file","path":"/b","handle_id":handle})
+            )]));
+            let (url, server) = model_server(vec![(200, round0), (200, round1)]).await;
+
+            let mut config = loop_test_chat_config();
+            config.api_protocol = crate::AiApiProtocol::Responses;
+            config.base_url = url;
+            config.tool_policy.enabled = true;
+            config.tool_policy.max_rounds = Some(1);
+            config
+                .tool_policy
+                .auto_approve_tools
+                .insert("read_resource".into(), true);
+            config.tools = crate::orchestrator_tool_definitions()
+                .into_iter()
+                .filter(|tool| tool.name == "read_resource")
+                .collect();
+
+            let execution = if with_agent_execution {
+                let runtime = crate::agent::AgentRuntime::new(2);
+                let scope = crate::agent::AgentScope {
+                    targets: std::collections::HashSet::new(),
+                    tools: ["read_resource"]
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect::<std::collections::BTreeSet<_>>(),
+                };
+                let run = runtime.create_group(
+                    "conv-limit".into(),
+                    AgentModel {
+                        provider_id: "provider".into(),
+                        model: config.model.clone(),
+                    },
+                    scope,
+                    1,
+                );
+                let resources = crate::agent::AgentResourceCoordinator::default();
+                Some(AgentExecution::new(runtime, run, resources).unwrap())
+            } else {
+                None
+            };
+
+            let temp = tempfile::tempdir().unwrap();
+            let (sender, receiver) = AiStreamDeliverySender::channel();
+            let host = std::thread::spawn(move || {
+                let mut replay = None;
+                let mut checkpoint = None;
+                let mut executed_paths = Vec::new();
+                let terminal_error = loop {
+                    let event = receiver.recv_timeout(Duration::from_secs(5)).unwrap().event;
+                    match event {
+                        AiStreamDeliveryEvent::RuntimeContextRequested { sender, .. } => {
+                            sender.send(Some("Test runtime".into())).unwrap();
+                        }
+                        AiStreamDeliveryEvent::ToolPreflightRequested { sender, .. } => {
+                            sender.send(None).unwrap();
+                        }
+                        AiStreamDeliveryEvent::ToolResourcesRequested { sender, .. } => {
+                            sender.send(Ok(Vec::new())).unwrap();
+                        }
+                        AiStreamDeliveryEvent::ToolApprovalRequested { sender, .. } => {
+                            sender.send(true).unwrap();
+                        }
+                        AiStreamDeliveryEvent::ToolExecutionRequested {
+                            sender,
+                            tool_call_id,
+                            name,
+                            args,
+                            ..
+                        } => {
+                            let path = args["path"].as_str().unwrap().to_owned();
+                            executed_paths.push(path.clone());
+                            sender
+                                .send(executed(tool_call_id, name, &format!("Read {path}")))
+                                .unwrap();
+                        }
+                        AiStreamDeliveryEvent::HistoryBarrier(sender) => {
+                            let _ = sender.send(true);
+                        }
+                        AiStreamDeliveryEvent::TurnWireReplay {
+                            user_override,
+                            messages,
+                            ..
+                        } => {
+                            replay = Some(crate::AiLiveTurnReplay {
+                                user_override,
+                                messages,
+                            });
+                        }
+                        AiStreamDeliveryEvent::Checkpoint(value) => checkpoint = Some(value),
+                        AiStreamDeliveryEvent::Stream(AiStreamEvent::Error(error)) => {
+                            break error;
+                        }
+                        AiStreamDeliveryEvent::Stream(AiStreamEvent::Done) => {
+                            panic!("expected ai_tool_round_limit error, got Done");
+                        }
+                        _ => {}
+                    }
+                };
+                assert_eq!(executed_paths, vec!["/a"]);
+                (replay, checkpoint, terminal_error)
+            });
+
+            let mut base = agent_chat_message(AiChatRole::System, "Static base rules".into());
+            base.id = "base-system".into();
+            base.timestamp_ms = 0;
+            let mut user_msg = agent_chat_message(AiChatRole::User, "Inspect files".into());
+            user_msg.id = "user-1".into();
+            let history = vec![base.clone(), user_msg.clone()];
+
+            tokio::time::timeout(
+                Duration::from_secs(10),
+                run_ai_chat_tool_loop(
+                    config.clone(),
+                    history,
+                    AiModelRuntimeState {
+                        context_window: 128000,
+                    },
+                    services(temp.path()),
+                    1,
+                    1,
+                    ToolSessionId::new(),
+                    "conv-limit".into(),
+                    "assistant-1".into(),
+                    sender,
+                    execution,
+                ),
+            )
+            .await
+            .unwrap();
+            let (replay, checkpoint, terminal_error) = host.join().unwrap();
+            assert_eq!(
+                terminal_error, "ai_tool_round_limit",
+                "with_agent_execution={with_agent_execution}"
+            );
+            let _requests = tokio::time::timeout(Duration::from_secs(5), server)
+                .await
+                .unwrap_or_else(|_| {
+                    panic!(
+                        "mock model server timed out (with_agent_execution={with_agent_execution})"
+                    )
+                })
+                .unwrap();
+            let checkpoint = checkpoint.expect("checkpoint emitted on tool-round limit");
+            assert!(
+                checkpoint.needs_continuation,
+                "with_agent_execution={with_agent_execution}"
+            );
+
+            let replay = replay.expect("TurnWireReplay emitted on tool-round limit");
+            let has_completed_tool_call = replay.messages.iter().any(|message| {
+                message.role == AiChatRole::Assistant && !message.tool_calls.is_empty()
+            });
+            let has_completed_tool_result = replay.messages.iter().any(|message| {
+                message.role == AiChatRole::Tool && message.content.contains("Read /a")
+            });
+            let has_rejected_call = replay.messages.iter().any(|message| {
+                message
+                    .tool_calls
+                    .iter()
+                    .any(|call| call.to_string().contains("/b"))
+            });
+            assert!(
+                has_completed_tool_call && has_completed_tool_result,
+                "replay must preserve completed tool round (with_agent_execution={with_agent_execution})"
+            );
+            assert!(
+                !has_rejected_call,
+                "replay must exclude rejected calls from the stopped round (with_agent_execution={with_agent_execution})"
+            );
+
+            // Expanding the emitted replay into Turn 2 ("继续") must preserve Turn 1's
+            // exact OpenAI Chat wire prefix so KV/prompt caching stays intact.
+            let mut turn1_wire = vec![base.clone(), user_msg.clone()];
+            turn1_wire.extend(replay.messages.iter().cloned());
+            let mut turn2_assistant =
+                agent_chat_message(AiChatRole::Assistant, "Tool limit reached".into());
+            turn2_assistant.id = "assistant-1".into();
+            let mut turn2_user = agent_chat_message(AiChatRole::User, "继续".into());
+            turn2_user.id = "user-2".into();
+            let mut turn2_history = vec![base, user_msg, turn2_assistant, turn2_user];
+            let replays = std::collections::HashMap::from([("assistant-1".to_string(), replay)]);
+            crate::stream_state::expand_ai_live_turn_replays(&mut turn2_history, &replays);
+
+            let mut chat_cfg = config;
+            chat_cfg.api_protocol = crate::AiApiProtocol::ChatCompletions;
+            let t1_wire_msgs = crate::streaming::openai_chat_messages(&chat_cfg, &turn1_wire);
+            let t2_wire_msgs = crate::streaming::openai_chat_messages(&chat_cfg, &turn2_history);
+            assert_eq!(
+                &t2_wire_msgs[..t1_wire_msgs.len()],
+                t1_wire_msgs.as_slice(),
+                "Turn 2 lost exact OpenAI Chat wire prefix (with_agent_execution={with_agent_execution})"
+            );
+            assert_eq!(t2_wire_msgs.last().unwrap()["role"], "user");
+            assert_eq!(t2_wire_msgs.last().unwrap()["content"], "继续");
+        }
+    }
+
+    #[tokio::test]
+    async fn stream_errors_preserve_paired_tool_replay_except_protocol_or_context_failures() {
+        let handle = "rt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        for (error_status, error_body, expect_replay) in [
+            // Transient upstream failure after round 0 must preserve completed tool history.
+            (
+                503,
+                json!({"error": {"message": "upstream unavailable"}}),
+                true,
+            ),
+            // Protocol tool-context mismatch must not replay poisoned wire history into Turn 2.
+            (
+                400,
+                json!({"error": {"code": "invalid_request_error", "message": "No tool output found for function call fc_1"}}),
+                false,
+            ),
+        ] {
+            let round0 = completed(json!([call(
+                "c1",
+                "read_resource",
+                json!({"resource":"file","path":"/a","handle_id":handle})
+            )]));
+            // Retryable 503 retries once in Responses stream; supply enough responses so the
+            // round terminates cleanly with an error instead of exhausting the mock server.
+            let responses = if error_status == 503 {
+                vec![
+                    (200, round0),
+                    (error_status, error_body.clone()),
+                    (error_status, error_body.clone()),
+                    (error_status, error_body),
+                ]
+            } else {
+                vec![(200, round0), (error_status, error_body)]
+            };
+            let (url, server) = model_server(responses).await;
+
+            let mut config = loop_test_chat_config();
+            config.api_protocol = crate::AiApiProtocol::Responses;
+            config.base_url = url;
+            config.tool_policy.enabled = true;
+            config.tool_policy.max_rounds = Some(4);
+            config
+                .tool_policy
+                .auto_approve_tools
+                .insert("read_resource".into(), true);
+            config.tools = crate::orchestrator_tool_definitions()
+                .into_iter()
+                .filter(|tool| tool.name == "read_resource")
+                .collect();
+
+            let temp = tempfile::tempdir().unwrap();
+            let (sender, receiver) = AiStreamDeliverySender::channel();
+            let host = std::thread::spawn(move || {
+                let mut replay = None;
+                let mut checkpoint = None;
+                let terminal_error = loop {
+                    let event = receiver.recv_timeout(Duration::from_secs(5)).unwrap().event;
+                    match event {
+                        AiStreamDeliveryEvent::RuntimeContextRequested { sender, .. } => {
+                            sender.send(Some("Test runtime".into())).unwrap();
+                        }
+                        AiStreamDeliveryEvent::ToolPreflightRequested { sender, .. } => {
+                            sender.send(None).unwrap();
+                        }
+                        AiStreamDeliveryEvent::ToolApprovalRequested { sender, .. } => {
+                            sender.send(true).unwrap();
+                        }
+                        AiStreamDeliveryEvent::ToolExecutionRequested {
+                            sender,
+                            tool_call_id,
+                            name,
+                            args,
+                            ..
+                        } => {
+                            let path = args["path"].as_str().unwrap().to_owned();
+                            sender
+                                .send(executed(tool_call_id, name, &format!("Read {path}")))
+                                .unwrap();
+                        }
+                        AiStreamDeliveryEvent::HistoryBarrier(sender) => {
+                            let _ = sender.send(true);
+                        }
+                        AiStreamDeliveryEvent::TurnWireReplay {
+                            user_override,
+                            messages,
+                            ..
+                        } => {
+                            replay = Some(crate::AiLiveTurnReplay {
+                                user_override,
+                                messages,
+                            });
+                        }
+                        AiStreamDeliveryEvent::Checkpoint(value) => checkpoint = Some(value),
+                        AiStreamDeliveryEvent::Stream(AiStreamEvent::Error(error)) => {
+                            break error;
+                        }
+                        AiStreamDeliveryEvent::Stream(AiStreamEvent::Done) => {
+                            panic!("expected stream error, got Done");
+                        }
+                        _ => {}
+                    }
+                };
+                (replay, checkpoint, terminal_error)
+            });
+
+            let mut base = agent_chat_message(AiChatRole::System, "Static base rules".into());
+            base.id = "base-system".into();
+            base.timestamp_ms = 0;
+            let mut user_msg = agent_chat_message(AiChatRole::User, "Run diagnostics".into());
+            user_msg.id = "user-1".into();
+
+            tokio::time::timeout(
+                Duration::from_secs(10),
+                run_ai_chat_tool_loop(
+                    config.clone(),
+                    vec![base.clone(), user_msg.clone()],
+                    AiModelRuntimeState {
+                        context_window: 128000,
+                    },
+                    services(temp.path()),
+                    1,
+                    1,
+                    ToolSessionId::new(),
+                    "conv-err".into(),
+                    "assistant-1".into(),
+                    sender,
+                    None,
+                ),
+            )
+            .await
+            .unwrap();
+            let (replay, checkpoint, terminal_error) = host.join().unwrap();
+            server.abort();
+
+            let checkpoint = checkpoint.expect("checkpoint emitted on stream error");
+            assert!(checkpoint.needs_continuation);
+            if expect_replay {
+                assert!(
+                    terminal_error.starts_with("responses_unavailable"),
+                    "unexpected error {terminal_error}"
+                );
+                let replay = replay.expect("transient error must emit TurnWireReplay");
+                assert!(
+                    replay
+                        .messages
+                        .iter()
+                        .any(|m| m.role == AiChatRole::Tool && m.content.contains("Read /a")),
+                    "replay must keep completed round 0 tool result"
+                );
+            } else {
+                assert!(
+                    terminal_error.starts_with("responses_tool_context"),
+                    "unexpected error {terminal_error}"
+                );
+                assert!(
+                    replay.is_none(),
+                    "protocol-poisoning error must not emit TurnWireReplay"
+                );
+            }
+        }
+
+        // Defensively verify dangling trailing tool rounds are trimmed while keeping
+        // earlier completed rounds intact.
+        let mut user = agent_chat_message(AiChatRole::User, "Check".into());
+        user.id = "u1".into();
+        let mut r0_assistant = agent_chat_message(AiChatRole::Assistant, String::new());
+        r0_assistant.tool_calls = vec![ai_tool_call_message_value(&AiToolCall {
+            id: "call-1".into(),
+            name: "read_resource".into(),
+            arguments: "{}".into(),
+        })];
+        let mut r0_tool = agent_chat_message(AiChatRole::Tool, "ok-1".into());
+        r0_tool.tool_call_id = Some("call-1".into());
+        let mut r1_assistant = agent_chat_message(AiChatRole::Assistant, String::new());
+        r1_assistant.tool_calls = vec![
+            ai_tool_call_message_value(&AiToolCall {
+                id: "call-2".into(),
+                name: "read_resource".into(),
+                arguments: "{}".into(),
+            }),
+            ai_tool_call_message_value(&AiToolCall {
+                id: "call-3".into(),
+                name: "read_resource".into(),
+                arguments: "{}".into(),
+            }),
+        ];
+        let mut r1_partial_tool = agent_chat_message(AiChatRole::Tool, "ok-2".into());
+        r1_partial_tool.tool_call_id = Some("call-2".into());
+        let slice = vec![user, r0_assistant, r0_tool, r1_assistant, r1_partial_tool];
+        let trimmed = paired_turn_wire_slice(&slice);
+        assert_eq!(trimmed.len(), 3);
+        assert_eq!(trimmed[2].tool_call_id.as_deref(), Some("call-1"));
+    }
 }
 
 #[cfg(test)]

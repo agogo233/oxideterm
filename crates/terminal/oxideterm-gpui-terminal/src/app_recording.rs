@@ -161,6 +161,19 @@ impl TerminalPane {
         cx.notify();
     }
 
+    pub fn finish_recording_output(&mut self, cx: &mut Context<Self>) {
+        {
+            let mut terminal = self.terminal.lock();
+            if !terminal.finish_recording_output() {
+                return;
+            }
+            let _ = terminal.take_events();
+        }
+        self.snapshot_dirty = true;
+        self.mark_terminal_content_changed(cx);
+        cx.notify();
+    }
+
     pub fn feed_recording_output(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         {
             let mut terminal = self.terminal.lock();
@@ -250,6 +263,13 @@ impl TerminalPane {
     #[doc(hidden)]
     pub fn benchmark_link_stage_micros(&self) -> u64 {
         self.layout_cache.borrow().performance().links_micros
+    }
+
+    #[cfg(feature = "bench")]
+    #[doc(hidden)]
+    pub fn benchmark_layer_counts(&self) -> (u64,u64,u64,u64) {
+        let metrics = self.layout_cache.borrow().performance();
+        (metrics.text_frames_reused,metrics.text_frames_built,metrics.text_rows_replayed,metrics.text_rows_painted)
     }
 
     #[cfg(feature = "bench")]

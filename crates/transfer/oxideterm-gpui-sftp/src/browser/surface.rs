@@ -170,8 +170,31 @@ impl SftpBrowserView {
                 false,
                 cx,
             ))
+            .when_some(snapshot.remote.elevation.as_ref(), |root, elevation| {
+                root.child(self.render_sftp_elevation_banner(
+                    SftpPane::Remote,
+                    elevation,
+                    true,
+                    false,
+                    cx,
+                ))
+            })
+            .when_some(snapshot.init_error.as_ref(), |root, error| {
+                let message = match error {
+                    SftpViewError::Operation(msg) | SftpViewError::Directory(msg) => msg,
+                };
+                if !cfg!(target_family = "wasm")
+                    && snapshot.remote.elevation.is_none()
+                    && oxideterm_sftp::error_is_permission_denied(message)
+                {
+                    root.child(self.render_sftp_sidebar_permission_recovery(cx))
+                } else {
+                    root
+                }
+            })
             .child(self.render_sftp_file_list(SftpPane::Remote, false, cx))
             .child(self.render_sftp_pane_footer(
+                SftpPane::Remote,
                 snapshot.remote.total_count,
                 snapshot.remote.visible_count,
                 snapshot.remote.selected_count,
@@ -179,6 +202,10 @@ impl SftpBrowserView {
                 snapshot.remote.loading,
                 false,
             ))
+            .when_some(
+                self.render_sftp_external_edit_bar(true, false, cx),
+                |root, bar| root.child(bar),
+            )
             .child(self.render_sftp_sidebar_transfer_queue(&node_id, cx));
         if !dialog_open && let Some(menu) = context_menu {
             // The menu is window-anchored so it can extend beyond the narrow
@@ -471,6 +498,10 @@ impl SftpBrowserView {
                             ),
                     ),
             )
+            .when_some(
+                self.render_sftp_external_edit_bar(false, has_background, cx),
+                |root, bar| root.child(bar),
+            )
             .child(self.render_sftp_transfer_queue(queue_height, has_background, cx))
             .child(
                 div()
@@ -574,6 +605,7 @@ impl SftpBrowserView {
             loading,
             path_editing,
             path_input,
+            elevation,
         } = snapshot;
         let drag_bg = rgba((theme.accent << 8) | SFTP_DRAG_BG_ALPHA);
         let drag_border = rgba((theme.accent << 8) | SFTP_DRAG_RING_ALPHA);
@@ -641,8 +673,18 @@ impl SftpBrowserView {
                 cx,
             ))
             .child(self.render_sftp_filter(pane, &filter, focused_input, has_background, cx))
+            .when_some(elevation.as_ref(), |pane_el, info| {
+                pane_el.child(self.render_sftp_elevation_banner(
+                    pane,
+                    info,
+                    false,
+                    has_background,
+                    cx,
+                ))
+            })
             .child(self.render_sftp_file_list(pane, has_background, cx))
             .child(self.render_sftp_pane_footer(
+                pane,
                 total_count,
                 visible_count,
                 selected_count,
@@ -655,6 +697,7 @@ impl SftpBrowserView {
 
     fn render_sftp_pane_footer(
         &self,
+        pane: SftpPane,
         total_count: usize,
         visible_count: usize,
         selected_count: usize,
@@ -700,7 +743,23 @@ impl SftpBrowserView {
             .text_size(px(ui.text_xs))
             .text_color(rgb(theme.text_muted))
             .font_features(oxideterm_gpui_ui::tabular_nums_features())
-            .child(div().truncate().child(count_text))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .when(loading, |row| {
+                        row.child(oxideterm_gpui_ui::motion::animated_spinner(
+                            &self.tokens,
+                            ("sftp-file-list-loading", pane as usize),
+                            svg()
+                                .path(LucideIcon::LoaderCircle.path())
+                                .size(px(12.0))
+                                .text_color(rgb(theme.text_muted)),
+                        ))
+                    })
+                    .child(div().truncate().child(count_text)),
+            )
             .when_some(selected_text, |footer, text| {
                 footer.child(div().flex_none().child(text))
             })

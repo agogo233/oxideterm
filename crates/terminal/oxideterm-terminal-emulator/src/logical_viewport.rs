@@ -7,15 +7,15 @@ use std::{
     sync::Arc,
 };
 
-use alacritty_terminal::{
+use oxideterm_terminal_engine::{
     event::EventListener,
     grid::{Dimensions, Row},
     index::{Column, Line},
-    selection::SelectionType,
-    term::{
+    screen::{
         Term,
         cell::{Cell, Flags},
     },
+    selection::SelectionType,
 };
 
 use crate::{
@@ -421,9 +421,6 @@ pub fn capture_logical_viewport_from_term<T: EventListener>(
         }
         if first == cursor.line.0 {
             view.cursor_display_row = Some(view.rows.len());
-            if let Some(cell) = cells.get_mut(cursor.column.0) {
-                cell.cursor = true;
-            }
         }
         view.max_logical_cols = view.max_logical_cols.max(width);
         view.rows.push(LogicalDisplayRow {
@@ -554,32 +551,36 @@ impl LogicalViewport {
         &self,
         matches: &[TerminalSearchMatch],
     ) -> Vec<TerminalSearchMatch> {
-        let mut result = Vec::new();
-        for hit in matches {
-            let mut ranges = smallvec::SmallVec::<[TerminalSearchRange; 1]>::new();
-            for range in &hit.ranges {
-                let Some(span) = self.clip(range.line, range.start_col..range.end_col) else {
-                    continue;
-                };
-                if let Some(prev) = ranges.last_mut()
-                    && prev.line == span.line
-                    && prev.end_col >= span.start_col
-                {
-                    prev.end_col = prev.end_col.max(span.end_col);
-                } else {
-                    ranges.push(span);
-                }
-            }
-            if let Some(first) = ranges.first() {
-                result.push(TerminalSearchMatch {
-                    line: first.line,
-                    start_col: first.start_col,
-                    end_col: first.end_col,
-                    ranges,
-                });
+        matches
+            .iter()
+            .filter_map(|hit| self.clipped_search_match(hit))
+            .collect()
+    }
+
+    /// Keep the source index outside the clipped hit: distinct physical matches
+    /// can have identical visible spans after clipping.
+    pub fn clipped_search_match(&self, hit: &TerminalSearchMatch) -> Option<TerminalSearchMatch> {
+        let mut ranges = smallvec::SmallVec::<[TerminalSearchRange; 1]>::new();
+        for range in &hit.ranges {
+            let Some(span) = self.clip(range.line, range.start_col..range.end_col) else {
+                continue;
+            };
+            if let Some(prev) = ranges.last_mut()
+                && prev.line == span.line
+                && prev.end_col >= span.start_col
+            {
+                prev.end_col = prev.end_col.max(span.end_col);
+            } else {
+                ranges.push(span);
             }
         }
-        result
+        let first = ranges.first()?;
+        Some(TerminalSearchMatch {
+            line: first.line,
+            start_col: first.start_col,
+            end_col: first.end_col,
+            ranges,
+        })
     }
 
     /// Inclusive, slice-relative spans. A physical block can become several
@@ -650,11 +651,7 @@ impl LogicalViewport {
 mod tests {
     use super::*;
     use crate::{TerminalSize, search::search_matches_from_term, selection::set_term_selection};
-    use alacritty_terminal::{
-        event::VoidListener,
-        term::Config,
-        vte::ansi::{Processor, StdSyncHandler},
-    };
+    use oxideterm_terminal_engine::{TerminalParser, event::VoidListener, screen::Config};
 
     fn terminal(cols: usize, rows: usize, text: &str) -> Term<VoidListener> {
         let size = TerminalSize {
@@ -664,7 +661,7 @@ mod tests {
             cell_height: 16,
         };
         let mut term = Term::new(Config::default(), &size, VoidListener);
-        Processor::<StdSyncHandler>::new().advance(&mut term, text.as_bytes());
+        TerminalParser::new().advance(&mut term, text.as_bytes());
         term
     }
 
@@ -724,7 +721,7 @@ mod tests {
         }
         let snapshot = view.to_terminal_snapshot(42);
         assert_eq!((snapshot.cursor_row, snapshot.cursor_col), (2, 3));
-        assert!(snapshot.lines[2].cells[3].cursor);
+        assert!(snapshot.cursor_at(2, 3));
         assert!(snapshot.lines[1].wrapped);
         assert!(!snapshot.lines[0].wrapped);
     }
@@ -779,7 +776,7 @@ mod tests {
         assert_eq!(backfilled.anchor, LogicalViewportAnchor::FollowBottom);
         assert_eq!(backfilled.physical_top_line, 2);
 
-        Processor::<StdSyncHandler>::new().advance(&mut term, b"\r\nnext");
+        TerminalParser::new().advance(&mut term, b"\r\nnext");
         req.anchor = LogicalViewportAnchor::Physical {
             grid_line: 2,
             source_id: Some(bottom.rows[0].source_id),

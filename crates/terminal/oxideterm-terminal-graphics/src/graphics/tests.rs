@@ -171,6 +171,17 @@ mod tests {
             );
         }
 
+        let mixed = b"head\x1b]2;title\x07\x1b[1;32mgreen\x1b[0m\x1bP$qm\x1b\\tail";
+        let mut pos = 0;
+        ingress.advance_ordered(mixed, |segment| {
+            let TerminalGraphicsSegment::Terminal(std::borrow::Cow::Borrowed(slice)) = segment else {
+                panic!("pass-through text and controls should borrow the original slice");
+            };
+            assert!(std::ptr::eq(slice, &mixed[pos..pos + slice.len()]));
+            pos += slice.len();
+        }, cursor);
+        assert_eq!(pos, mixed.len());
+
         assert!(
             ingress
                 .advance_segments(b"\x1b_Ga=q,i=7,f=24,s=1,v=1;", cursor)
@@ -295,8 +306,9 @@ mod tests {
     #[test]
     fn osc_payload_batch_keeps_the_encoded_limit_and_recovers_after_discard() {
         let limit = encoded_storage_limit();
-        let mut data = Vec::with_capacity(limit);
-        data.resize(limit - 3, b'x');
+        let mut data = Zeroizing::new(Vec::with_capacity(limit + 2));
+        data.extend_from_slice(b"\x1b]");
+        data.resize(2 + limit - 3, b'x');
         let mut ingress = GraphicsIngress::new(GraphicsOptions::default());
         ingress.state = ParserState::Osc(data);
         let result = ingress.advance(b"XXY\x07after", cursor());
@@ -640,25 +652,37 @@ mod tests {
     #[test]
     fn kitty_chunked_png_waits_until_final_chunk() {
         let payload = BASE64.encode(one_pixel_png());
-        let split = payload.len() / 2;
+        // Include splits inside every quartet and immediately after padding.
+        for split in 0..=payload.len() {
+            let mut ingress = GraphicsIngress::new(GraphicsOptions::default());
+            let first = format!("\x1b_Ga=T,f=100,i=7,m=1;{}\x1b\\", &payload[..split]);
+            let second = format!("\x1b_Gm=0;{}\x1b\\", &payload[split..]);
+
+            let first = ingress.advance(first.as_bytes(), cursor());
+            assert!(first.events.is_empty());
+
+            let second = ingress.advance(second.as_bytes(), cursor());
+            assert!(second.events.iter().any(|event| {
+                matches!(
+                    event,
+                    TerminalGraphicsEvent::ImageReady(image)
+                        if image.id == TerminalImageId(7)
+                            && image.width == 1
+                            && image.height == 1
+                            && image.rgba.as_ref() == &[255, 0, 0, 255]
+                )
+            }));
+        }
+
+        // Two separately valid encodings cannot be concatenated after padding.
         let mut ingress = GraphicsIngress::new(GraphicsOptions::default());
-        let first = format!("\x1b_Ga=T,f=100,i=7,m=1;{}\x1b\\", &payload[..split]);
-        let second = format!("\x1b_Gm=0;{}\x1b\\", &payload[split..]);
-
-        let first = ingress.advance(first.as_bytes(), cursor());
+        let first = ingress.advance(b"\x1b_Ga=T,f=32,s=1,v=1,i=7,m=1;/w==\x1b\\", cursor());
         assert!(first.events.is_empty());
-
-        let second = ingress.advance(second.as_bytes(), cursor());
-        assert!(second.events.iter().any(|event| {
-            matches!(
-                event,
-                TerminalGraphicsEvent::ImageReady(image)
-                    if image.id == TerminalImageId(7)
-                        && image.width == 1
-                        && image.height == 1
-                        && image.rgba.as_ref() == &[255, 0, 0, 255]
-            )
-        }));
+        let last = ingress.advance(b"\x1b_Gm=0;AAD/\x1b\\", cursor());
+        assert!(last.events.iter().any(|e| matches!(
+            e, TerminalGraphicsEvent::Error(message) if message == &GraphicsError::InvalidBase64.to_string()
+        )));
+        assert!(!last.events.iter().any(|e| matches!(e, TerminalGraphicsEvent::ImageReady(_))));
     }
 
     #[test]
@@ -793,6 +817,21 @@ mod tests {
             b"new shell"
         );
         assert_eq!(ingress.sync_deadline(), None);
+
+        let frame = b"\x1b[?2026hA\x1b[?2026hB\x1b[?2026X\x1b[?2026ltail";
+        for split in 0..=frame.len() {
+            let mut seen = Vec::new();
+            for part in [&frame[..split], &frame[split..]] {
+                ingress.advance_ordered(part, |segment| match segment {
+                    TerminalGraphicsSegment::Terminal(std::borrow::Cow::Borrowed(bytes)) => {
+                        seen.extend_from_slice(bytes);
+                    }
+                    _ => panic!("expected borrowed text during replay"),
+                }, cursor);
+            }
+            assert_eq!(seen, b"AB\x1b[?2026Xtail", "split {split}");
+            assert_eq!(ingress.sync_deadline(), None);
+        }
     }
 
     #[test]

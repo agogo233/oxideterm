@@ -17,6 +17,9 @@ pub enum SftpInput {
     DialogValue,
     BookmarkLocalPath,
     BookmarkRemotePath,
+    ElevateUser,
+    ElevatePassword,
+    ElevateServerPath,
 }
 
 impl SftpInput {
@@ -29,15 +32,36 @@ impl SftpInput {
             Self::DialogValue => 5,
             Self::BookmarkLocalPath => 6,
             Self::BookmarkRemotePath => 7,
+            Self::ElevateUser => 8,
+            Self::ElevatePassword => 9,
+            Self::ElevateServerPath => 10,
         }
     }
 
     pub fn is_dialog(self) -> bool {
         matches!(
             self,
-            Self::DialogValue | Self::BookmarkLocalPath | Self::BookmarkRemotePath
+            Self::DialogValue
+                | Self::BookmarkLocalPath
+                | Self::BookmarkRemotePath
+                | Self::ElevateUser
+                | Self::ElevatePassword
+                | Self::ElevateServerPath
         )
     }
+
+    pub fn is_secret(self) -> bool {
+        matches!(self, Self::ElevatePassword)
+    }
+}
+
+/// Non-secret metadata for a saved privilege credential offered in the sudo elevation dialog.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SftpElevationCredentialChoice {
+    pub scope_id: String,
+    pub credential_id: String,
+    pub label: String,
+    pub username_hint: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -68,8 +92,24 @@ pub enum SftpSurfaceId {
 
 pub use oxideterm_sftp::SftpRemoteId;
 
+#[derive(Clone, Debug)]
+pub enum SftpExternalEditNoticeKind {
+    Synced,
+    Reloaded,
+    Conflict,
+    ElevationLost,
+    SyncFailed(String),
+    LaunchFailed(String),
+}
+
 #[derive(Debug)]
 pub enum SftpWorkerResult {
+    #[cfg(not(target_family = "wasm"))]
+    Browse {
+        pane: SftpPane,
+        ticket: std::sync::Weak<()>,
+        update: native::BrowseUpdate,
+    },
     StartRemoteLoad {
         surface_id: SftpSurfaceId,
         remote_id: SftpRemoteId,
@@ -118,6 +158,13 @@ pub enum SftpWorkerResult {
     TransferProtocolResolved {
         id: u64,
         protocol: RemoteTransferProtocol,
+    },
+    #[cfg(not(target_family = "wasm"))]
+    LocalDownloadCollision {
+        remote_id: SftpRemoteId,
+        transfer_id: String,
+        id: u64,
+        error: String,
     },
     TransferComplete {
         remote_id: SftpRemoteId,
@@ -169,6 +216,25 @@ pub enum SftpWorkerResult {
         network_error_message: String,
         result: Result<SftpPreviewSaveResult, String>,
     },
+    ElevationComplete {
+        surface_id: SftpSurfaceId,
+        pane: SftpPane,
+        remote_id: SftpRemoteId,
+        view_generation: u64,
+        #[cfg(not(target_family = "wasm"))]
+        result: Result<Arc<crate::native::SftpElevatedHandle>, oxideterm_sftp::SftpElevationError>,
+        #[cfg(target_family = "wasm")]
+        result: Result<oxideterm_sftp::SftpElevationInfo, oxideterm_sftp::SftpElevationError>,
+    },
+    ExternalEditUpdated {
+        sessions: Vec<oxideterm_sftp::SftpExternalEditSessionSnapshot>,
+        conflict_session: Option<oxideterm_sftp::SftpExternalEditSessionSnapshot>,
+        refresh_remote: bool,
+    },
+    ExternalEditNotice {
+        file_name: String,
+        outcome: SftpExternalEditNoticeKind,
+    },
 }
 
 impl SftpWorkerResult {
@@ -194,6 +260,8 @@ impl SftpWorkerResult {
 }
 
 pub struct SftpRemoteLoadRequest {
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) ticket: native::BrowseTicket,
     pub surface_id: SftpSurfaceId,
     pub remote_id: SftpRemoteId,
     pub view_generation: u64,
@@ -243,6 +311,17 @@ pub enum SftpWorkspaceEffect {
         title: String,
         description: Option<String>,
         variant: TerminalNoticeVariant,
+    },
+    ElevationEnabled {
+        target_user: String,
+        server_path: String,
+    },
+    ElevationLost {
+        target_user: String,
+    },
+    ExternalEditNotice {
+        file_name: String,
+        outcome: SftpExternalEditNoticeKind,
     },
     ReloadPairPrimaryDirectory,
 }
@@ -307,6 +386,13 @@ pub enum SftpWorkspaceEvent {
     },
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SftpContextMenuPage {
+    #[default]
+    Main,
+    OpenWith,
+}
+
 #[derive(Clone, Debug)]
 pub struct SftpContextMenu {
     pub pane: SftpPane,
@@ -316,6 +402,7 @@ pub struct SftpContextMenu {
     /// Tree rows are not part of `remote_files`; their menu actions resolve
     /// absolute paths from the row instead of the flat-pane selection.
     pub tree: bool,
+    pub page: SftpContextMenuPage,
 }
 
 /// Window-anchored bookmark popover. The bookmark store is shared across tabs.
@@ -369,6 +456,8 @@ pub struct SftpPendingTransfer {
 
 #[derive(Clone, Debug)]
 pub struct SftpConflictState {
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) download: Option<download::DownloadTarget>,
     pub conflicts: Vec<SftpConflictInfo>,
     pub current_index: usize,
     pub pending_transfers: Vec<SftpPendingTransfer>,
@@ -425,6 +514,26 @@ pub enum SftpDialog {
         /// Absolute tree paths; empty for flat panes that resolve by name.
         paths: Vec<String>,
     },
+    Permissions {
+        pane: SftpPane,
+        targets: Vec<oxideterm_sftp::ChmodTarget>,
+        /// Display path for single-target edits; empty when multiple items are selected.
+        display_path: String,
+        initial_draft: oxideterm_sftp::PermissionModeDraft,
+        draft: oxideterm_sftp::PermissionModeDraft,
+        special_expanded: bool,
+        octal_invalid: bool,
+    },
+    Elevate {
+        pane: SftpPane,
+        remote_id: SftpRemoteId,
+        host_title: String,
+        saved_credentials: Vec<SftpElevationCredentialChoice>,
+        selected_credential: Option<usize>,
+        advanced_expanded: bool,
+        submitting: bool,
+        error: Option<oxideterm_sftp::SftpElevationError>,
+    },
     Conflict,
     Diff {
         view: Entity<SftpDiffView>,
@@ -437,6 +546,12 @@ pub enum SftpDialog {
     },
     EditorCloseConfirm {
         name: String,
+    },
+    ExternalEditConflict {
+        session_id: String,
+        file_name: String,
+        remote_path: String,
+        local_path: String,
     },
 }
 
@@ -524,6 +639,8 @@ pub struct SftpWorkspaceEntity {
     pub(crate) local_listing_task: Option<Task<()>>,
     pub(crate) local_completion_task: Option<Task<()>>,
     pub remote_files: Vec<SftpFileEntry>,
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) browse: [native::BrowseSlot; 2],
     pub remote_loading: bool,
     pub remote_load_pending: bool,
     pub remote_load_inflight: bool,
@@ -549,12 +666,32 @@ pub struct SftpWorkspaceEntity {
     pub(crate) dialog_exit_generation: Option<u64>,
     pub(crate) dialog_exit_task: Option<Task<()>>,
     pub conflict_state: Option<SftpConflictState>,
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) downloads: download::DownloadQueue,
     pub dialog_value: String,
     pub dialog_bookmark_local_path: String,
     pub dialog_bookmark_remote_path: String,
     pub dialog_bookmark_sync_browsing: bool,
+    pub dialog_elevate_user: String,
+    pub dialog_elevate_password: zeroize::Zeroizing<String>,
+    pub dialog_elevate_server_path: String,
+    /// Active pane-scoped sudo SFTP elevation metadata for the remote (right/sidebar) pane.
+    pub remote_elevation: Option<oxideterm_sftp::SftpElevationInfo>,
+    /// Active pane-scoped sudo SFTP elevation metadata for the primary remote pane in remote-to-remote mode.
+    pub pair_primary_elevation: Option<oxideterm_sftp::SftpElevationInfo>,
+    /// Isolated elevated SFTP session handle bound strictly to the remote pane.
+    #[cfg(not(target_family = "wasm"))]
+    pub remote_elevated_handle: Option<Arc<crate::native::SftpElevatedHandle>>,
+    /// Isolated elevated SFTP session handle bound strictly to the primary remote pane.
+    #[cfg(not(target_family = "wasm"))]
+    pub pair_primary_elevated_handle: Option<Arc<crate::native::SftpElevatedHandle>>,
     pub preview_pane: Option<SftpPane>,
     pub preview_path: Option<String>,
+    /// When true, `PreviewLoaded` text content automatically promotes straight into the built-in editor.
+    pub preview_open_in_editor: bool,
+    /// Active external-editor file-watch sessions displayed in the compact edit status bar.
+    pub external_edit_sessions: Vec<oxideterm_sftp::SftpExternalEditSessionSnapshot>,
+    pub external_edit_expanded: bool,
     // Preview payloads can contain large text or media buffers. Renderers share
     // immutable snapshots instead of cloning the payload on every frame.
     pub preview_content: Option<Arc<PreviewContent>>,
@@ -678,6 +815,8 @@ impl SftpWorkspaceEntity {
             local_completion_task: None,
             local_host,
             remote_files: Vec::new(),
+            #[cfg(not(target_family = "wasm"))]
+            browse: Default::default(),
             remote_loading: false,
             remote_load_pending: false,
             remote_load_inflight: false,
@@ -703,12 +842,26 @@ impl SftpWorkspaceEntity {
             dialog_exit_generation: None,
             dialog_exit_task: None,
             conflict_state: None,
+            #[cfg(not(target_family = "wasm"))]
+            downloads: Default::default(),
             dialog_value: String::new(),
             dialog_bookmark_local_path: String::new(),
             dialog_bookmark_remote_path: String::new(),
             dialog_bookmark_sync_browsing: false,
+            dialog_elevate_user: String::new(),
+            dialog_elevate_password: zeroize::Zeroizing::new(String::new()),
+            dialog_elevate_server_path: String::new(),
+            remote_elevation: None,
+            pair_primary_elevation: None,
+            #[cfg(not(target_family = "wasm"))]
+            remote_elevated_handle: None,
+            #[cfg(not(target_family = "wasm"))]
+            pair_primary_elevated_handle: None,
             preview_pane: None,
             preview_path: None,
+            preview_open_in_editor: false,
+            external_edit_sessions: Vec::new(),
+            external_edit_expanded: true,
             preview_content: None,
             preview_image: None,
             preview_asset_owner: None,
@@ -873,6 +1026,9 @@ impl SftpWorkspaceEntity {
             SftpInput::DialogValue => &self.dialog_value,
             SftpInput::BookmarkLocalPath => &self.dialog_bookmark_local_path,
             SftpInput::BookmarkRemotePath => &self.dialog_bookmark_remote_path,
+            SftpInput::ElevateUser => &self.dialog_elevate_user,
+            SftpInput::ElevatePassword => &self.dialog_elevate_password,
+            SftpInput::ElevateServerPath => &self.dialog_elevate_server_path,
         }
     }
 
@@ -885,6 +1041,9 @@ impl SftpWorkspaceEntity {
             SftpInput::DialogValue => &mut self.dialog_value,
             SftpInput::BookmarkLocalPath => &mut self.dialog_bookmark_local_path,
             SftpInput::BookmarkRemotePath => &mut self.dialog_bookmark_remote_path,
+            SftpInput::ElevateUser => &mut self.dialog_elevate_user,
+            SftpInput::ElevatePassword => &mut self.dialog_elevate_password,
+            SftpInput::ElevateServerPath => &mut self.dialog_elevate_server_path,
         }
     }
 
@@ -1006,6 +1165,10 @@ impl SftpWorkspaceEntity {
         if self.dialog.is_none() {
             return false;
         }
+        if matches!(self.dialog, Some(SftpDialog::Elevate { .. })) {
+            // Scrub any typed sudo password immediately instead of waiting for dialog fade-out.
+            zeroize::Zeroize::zeroize(&mut *self.dialog_elevate_password);
+        }
         self.drives_task = None;
         self.stop_preview_media();
         self.preview_generation = self.preview_generation.wrapping_add(1);
@@ -1040,12 +1203,16 @@ impl SftpWorkspaceEntity {
         self.dialog_bookmark_local_path.clear();
         self.dialog_bookmark_remote_path.clear();
         self.dialog_bookmark_sync_browsing = false;
+        self.dialog_elevate_user.clear();
+        zeroize::Zeroize::zeroize(&mut *self.dialog_elevate_password);
+        self.dialog_elevate_server_path.clear();
         self.preview_asset_owner = None;
         self.preview_plugin = None;
         self.preview_content = None;
         self.preview_image = None;
         self.preview_path = None;
         self.preview_pane = None;
+        self.preview_open_in_editor = false;
         self.preview_error = None;
         self.preview_loading = false;
         self.preview_hex_loading_more = false;
@@ -1057,6 +1224,8 @@ impl SftpWorkspaceEntity {
         self.preview_font_size = SFTP_PREVIEW_FONT_DEFAULT_SIZE;
         self.reset_preview_editor();
         self.set_input_focus(None, cx);
+        #[cfg(not(target_family = "wasm"))]
+        self.start_next_download_check(cx);
         cx.notify();
         true
     }

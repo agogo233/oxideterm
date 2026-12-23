@@ -288,7 +288,31 @@ pub fn persisted_settings_input_value(
             .and_then(|provider| provider.get("baseUrl")?.as_str())
             .map(str::to_owned)
             .unwrap_or_default(),
-        SettingsInput::AiProviderNewModel(_) => String::new(),
+        SettingsInput::AiProxyHost(index) => settings
+            .ai
+            .providers
+            .get(index)
+            .map(|p| oxideterm_ai::provider_proxy::ProviderProxy::read(p).host)
+            .unwrap_or_default(),
+        SettingsInput::AiProxyPort(index) => settings
+            .ai
+            .providers
+            .get(index)
+            .map(|p| oxideterm_ai::provider_proxy::ProviderProxy::read(p).port)
+            .unwrap_or_default(),
+        SettingsInput::AiProxyUsername(index) => settings
+            .ai
+            .providers
+            .get(index)
+            .map(|p| oxideterm_ai::provider_proxy::ProviderProxy::read(p).username)
+            .unwrap_or_default(),
+        SettingsInput::AiProxyNoProxy(index) => settings
+            .ai
+            .providers
+            .get(index)
+            .map(|p| oxideterm_ai::provider_proxy::ProviderProxy::read(p).no_proxy)
+            .unwrap_or_default(),
+        SettingsInput::AiProxyPassword(_) | SettingsInput::AiProviderNewModel(_) => String::new(),
         SettingsInput::AiProviderApiKey(_) => String::new(),
         SettingsInput::AiAcpAgentDisplayName(index) => settings
             .ai
@@ -762,6 +786,33 @@ pub fn apply_persisted_settings_input_draft(
         SettingsInput::HighlightBackground(index) => edit_highlight_rule(settings, index, |rule| {
             rule.background = non_empty_trimmed(draft);
         }),
+        SettingsInput::AiProxyHost(index)
+        | SettingsInput::AiProxyPort(index)
+        | SettingsInput::AiProxyUsername(index)
+        | SettingsInput::AiProxyNoProxy(index) => {
+            use oxideterm_ai::provider_proxy::ProviderProxy;
+            let Some(provider) = settings.ai.providers.get_mut(index) else {
+                return SettingsInputDraftApply::Invalid;
+            };
+            let value = draft.trim();
+            if !value.is_empty()
+                && match input {
+                    SettingsInput::AiProxyHost(_) => !ProviderProxy::valid_host(value),
+                    SettingsInput::AiProxyPort(_) => !value.parse::<u16>().is_ok_and(|p| p > 0),
+                    SettingsInput::AiProxyNoProxy(_) => value.contains(['@', '/']),
+                    _ => value.chars().any(char::is_control),
+                }
+            {
+                return SettingsInputDraftApply::Invalid;
+            }
+            ProviderProxy::edit(provider, |proxy| match input {
+                SettingsInput::AiProxyHost(_) => proxy.host = value.into(),
+                SettingsInput::AiProxyPort(_) => proxy.port = value.into(),
+                SettingsInput::AiProxyUsername(_) => proxy.username = value.into(),
+                _ => proxy.no_proxy = value.into(),
+            });
+            SettingsInputDraftApply::Applied
+        }
         SettingsInput::AiProviderName(index) => {
             set_ai_provider_string(settings, index, "name", draft.trim())
         }
@@ -1603,5 +1654,45 @@ mod tests {
             Some("")
         );
         assert!(!settings.ai.user_context_windows.contains_key("openai"));
+    }
+
+    #[test]
+    fn ai_tool_use_max_rounds_draft_accepts_large_values_and_clamps_below_min() {
+        let mut settings = PersistedSettings::default();
+        assert_eq!(
+            apply_persisted_settings_input_draft(
+                &mut settings,
+                SettingsInput::AiToolUseMaxRounds,
+                "250",
+            ),
+            SettingsInputDraftApply::Applied
+        );
+        assert_eq!(settings.ai.tool_use.max_rounds, Some(250));
+
+        assert_eq!(
+            apply_persisted_settings_input_draft(
+                &mut settings,
+                SettingsInput::AiToolUseMaxRounds,
+                "0",
+            ),
+            SettingsInputDraftApply::Applied
+        );
+        assert_eq!(
+            settings.ai.tool_use.max_rounds,
+            Some(MIN_AI_TOOL_MAX_ROUNDS)
+        );
+
+        assert_eq!(
+            apply_persisted_settings_input_draft(
+                &mut settings,
+                SettingsInput::AiToolUseMaxRounds,
+                "not-a-number",
+            ),
+            SettingsInputDraftApply::Invalid
+        );
+        assert_eq!(
+            settings.ai.tool_use.max_rounds,
+            Some(MIN_AI_TOOL_MAX_ROUNDS)
+        );
     }
 }

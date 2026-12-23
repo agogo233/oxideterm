@@ -28,7 +28,7 @@ use oxideterm_gpui_ui::{
     text_input::TextInputContentAlign,
     virtual_list::{
         TauriVirtualListSpec, VirtualListSignatureCache,
-        sync_tauri_variable_list_state_by_signatures, tauri_virtual_list,
+        sync_tauri_variable_list_state_by_signatures,
     },
 };
 use oxideterm_i18n::I18n;
@@ -39,7 +39,10 @@ use oxideterm_settings_model::{
 };
 use oxideterm_theme::ThemeTokens;
 
-use super::{available, confirm::AiSettingsConfirmIntent, section, settings_ai_collapsible_header};
+use super::{
+    available, confirm::AiSettingsConfirmIntent, nested_ai_list, section,
+    settings_ai_collapsible_header,
+};
 use crate::{
     SettingsInput, SettingsSelect,
     components::{SettingsControlsSource, SettingsEdit},
@@ -50,6 +53,9 @@ mod card;
 mod controls;
 mod keys;
 mod models;
+mod proxy;
+use oxideterm_ai::provider_proxy::{Mode, Protocol, ProviderProxy};
+pub(crate) use proxy::PROXY_MODES;
 mod section_list;
 
 const AI_PROVIDER_SECTION_BORDER_ALPHA: u32 = 0xb3;
@@ -66,6 +72,7 @@ pub enum AiProviderRequest {
     Edit(SettingsEdit),
     RefreshModels(String),
     LoadKeyStatus(Vec<String>),
+    SaveProxyPassword { index: usize, provider_id: String },
     SaveKey { index: usize, provider_id: String },
     Confirm(AiSettingsConfirmIntent, Option<String>),
     ClearModelDraft(SettingsInput),
@@ -74,7 +81,9 @@ pub enum AiProviderRequest {
 pub fn is_provider_draft(input: SettingsInput) -> bool {
     matches!(
         input,
-        SettingsInput::AiProviderApiKey(_) | SettingsInput::AiProviderNewModel(_)
+        SettingsInput::AiProxyPassword(_)
+            | SettingsInput::AiProviderApiKey(_)
+            | SettingsInput::AiProviderNewModel(_)
     )
 }
 
@@ -91,6 +100,7 @@ pub struct AiProviderSettingsView {
     i18n: I18n,
     enabled: bool,
     providers: Vec<Option<AiProviderView>>,
+    proxies: Vec<ProviderProxy>,
     active_provider_id: Option<String>,
     web_provider_id: Option<String>,
     expanded: bool,
@@ -121,6 +131,7 @@ impl AiProviderSettingsView {
             i18n: I18n::default(),
             enabled: false,
             providers: Vec::new(),
+            proxies: Vec::new(),
             active_provider_id: None,
             web_provider_id: None,
             expanded: true,
@@ -180,6 +191,7 @@ impl AiProviderSettingsView {
     pub fn hash_layout(&self, hasher: &mut impl Hasher) {
         self.expanded.hash(hasher);
         self.expanded_providers.hash(hasher);
+        self.proxies.hash(hasher);
         self.expanded_models.hash(hasher);
     }
 
@@ -191,6 +203,7 @@ impl AiProviderSettingsView {
         self.i18n = controls.i18n.clone();
         let ai = &controls.settings.ai;
         self.enabled = ai.enabled;
+        self.proxies = ai.providers.iter().map(ProviderProxy::read).collect();
         self.providers = ai.providers.iter().map(provider_view).collect();
         self.active_provider_id.clone_from(&ai.active_provider_id);
         self.web_provider_id = ai

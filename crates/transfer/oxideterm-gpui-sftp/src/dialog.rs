@@ -38,8 +38,10 @@ mod confirm;
 mod conflict;
 mod content;
 mod editor;
+mod elevate;
 mod markdown_font;
 mod media;
+mod permissions;
 mod shell;
 
 const SFTP_ICON_SM: f32 = 12.0; // Tauri h-3 w-3
@@ -61,12 +63,21 @@ const SFTP_CONFLICT_NEWER_BG_ALPHA: u32 = 0x4d; // Tauri bg-green-950/30
 const SFTP_READONLY_BADGE_BG_ALPHA: u32 = 0x26; // Tauri warning badge translucent fill
 const SFTP_DIALOG_WIDTH_XS: f32 = 320.0; // Tauri max-w-xs
 const SFTP_DIALOG_WIDTH_SM: f32 = 384.0; // Tauri max-w-sm
+const SFTP_DIALOG_WIDTH_PERMISSIONS: f32 = 408.0;
+const SFTP_DIALOG_WIDTH_ELEVATE: f32 = 420.0;
 const SFTP_DIALOG_WIDTH_LG: f32 = 512.0; // Tauri max-w-lg
 const SFTP_DIALOG_WIDTH_4XL: f32 = 896.0; // Tauri max-w-4xl
 const SFTP_DIALOG_WIDTH_5XL: f32 = 1024.0; // Tauri max-w-5xl
 const SFTP_EDITOR_DIALOG_WIDTH_6XL: f32 = 1152.0; // Tauri max-w-6xl
 const SFTP_PREVIEW_DIALOG_HEIGHT_RATIO: f32 = 0.85; // Tauri SFTP preview/editor h-[85vh]
 const SFTP_DIFF_DIALOG_HEIGHT_RATIO: f32 = 0.80; // Tauri FileDiffDialog h-[80vh]
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SftpExternalEditConflictResolution {
+    Overwrite,
+    KeepLocal,
+    ReloadRemote,
+}
 
 pub enum SftpDialogRequest {
     Close,
@@ -82,6 +93,10 @@ pub enum SftpDialogRequest {
     },
     Resolve(SftpConflictResolution),
     CancelConflicts,
+    ResolveExternalEditConflict {
+        session_id: String,
+        resolution: SftpExternalEditConflictResolution,
+    },
     InputPressed(SftpInput, MouseDownEvent),
     InputDragged(MouseMoveEvent),
 }
@@ -164,6 +179,9 @@ pub struct SftpDialogFrame {
     pub ime: SftpDialogIme,
     pub bookmark_local_ime: SftpDialogIme,
     pub bookmark_remote_ime: SftpDialogIme,
+    pub elevate_user_ime: SftpDialogIme,
+    pub elevate_password_ime: SftpDialogIme,
+    pub elevate_server_path_ime: SftpDialogIme,
     pub has_background: bool,
     pub selectable: Selectable,
     pub dispatch: Dispatch,
@@ -305,6 +323,9 @@ impl SftpDialogView {
         match input {
             SftpInput::BookmarkLocalPath => &self.bookmark_local_ime,
             SftpInput::BookmarkRemotePath => &self.bookmark_remote_ime,
+            SftpInput::ElevateUser => &self.elevate_user_ime,
+            SftpInput::ElevatePassword => &self.elevate_password_ime,
+            SftpInput::ElevateServerPath => &self.elevate_server_path_ime,
             _ => &self.ime,
         }
     }
@@ -312,23 +333,51 @@ impl SftpDialogView {
     fn render_sftp_inline_text(
         &self,
         input: SftpInput,
-        _pane: Option<SftpPane>,
+        pane: Option<SftpPane>,
         value: &str,
         placeholder_key: &'static str,
         focused: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.render_sftp_inline_text_inner(input, pane, value, placeholder_key, focused, false, cx)
+    }
+
+    fn render_sftp_inline_text_secret(
+        &self,
+        input: SftpInput,
+        pane: Option<SftpPane>,
+        value: &str,
+        placeholder_key: &'static str,
+        focused: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.render_sftp_inline_text_inner(input, pane, value, placeholder_key, focused, true, cx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_sftp_inline_text_inner(
+        &self,
+        input: SftpInput,
+        _pane: Option<SftpPane>,
+        value: &str,
+        placeholder_key: &'static str,
+        focused: bool,
+        secret: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let source = self.sftp_view();
         let frame_ime = self.dialog_ime_for(input);
-        if let Some(field) = frame_ime.mount_field(
-            &source,
-            input,
-            None,
-            value,
-            self.i18n.t(placeholder_key),
-            self.tokens,
-            cx,
-        ) {
+        if !secret
+            && let Some(field) = frame_ime.mount_field(
+                &source,
+                input,
+                None,
+                value,
+                self.i18n.t(placeholder_key),
+                self.tokens,
+                cx,
+            )
+        {
             return field;
         }
         let (control, anchor_id, update) = {
@@ -341,7 +390,7 @@ impl SftpDialogView {
                     placeholder: self.i18n.t(placeholder_key),
                     focused,
                     caret_visible: ime.caret_visible,
-                    secret: false,
+                    secret,
                     selected_all: false,
                     selected_range: ime.selected_range.clone(),
                     marked_text: ime.marked_text.as_deref(),
@@ -438,12 +487,28 @@ impl SftpDialogView {
         primary: bool,
         listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     ) -> AnyElement {
+        self.render_sftp_text_button_disabled(label, primary, false, listener)
+    }
+
+    fn render_sftp_text_button_disabled(
+        &self,
+        label: String,
+        primary: bool,
+        disabled: bool,
+        listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
         let variant = if primary {
             SftpButtonVariant::Default
         } else {
             SftpButtonVariant::Secondary
         };
-        self.render_sftp_button_variant(label, variant, listener)
+        crate::style::render_sftp_button_variant_with_disabled(
+            &self.tokens,
+            label,
+            variant,
+            disabled,
+            listener,
+        )
     }
 
     fn render_sftp_button_variant(
@@ -457,12 +522,44 @@ impl SftpDialogView {
 }
 
 impl Render for SftpDialogView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(dialog) = self
-            .source
-            .upgrade()
-            .and_then(|source| source.read(cx).dialog())
-        else {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(source) = self.source.upgrade() else {
+            return div().size(px(0.0)).into_any_element();
+        };
+        // Direct-edit requests load through the same text preview pipeline, then promote
+        // straight into the built-in editor before the preview body paints.
+        let promote_name = {
+            let state = source.read(cx);
+            if state.preview_open_in_editor
+                && !state.preview_loading
+                && matches!(
+                    state.preview_content.as_deref(),
+                    Some(PreviewContent::Text { .. })
+                )
+            {
+                match state.dialog.as_ref() {
+                    Some(SftpDialog::Preview { name }) => Some(name.clone()),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        };
+        if let Some(name) = promote_name {
+            source.update(cx, |sftp, cx| {
+                sftp.preview_open_in_editor = false;
+                sftp.open_preview_editor(
+                    &name,
+                    self.tokens,
+                    &self.editor_preferences,
+                    &self.i18n,
+                    self.search_labels.clone(),
+                    window,
+                    cx,
+                );
+            });
+        }
+        let Some(dialog) = source.read(cx).dialog() else {
             return div().size(px(0.0)).into_any_element();
         };
         self.render_sftp_dialog(dialog, self.has_background, cx)

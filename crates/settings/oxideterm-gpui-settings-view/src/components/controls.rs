@@ -81,6 +81,10 @@ pub fn is_surface_input(input: SettingsInput) -> bool {
             | SettingsInput::TotpSecret
             | SettingsInput::TotpPattern
             | SettingsInput::TotpPeriod
+            | SettingsInput::SftpEditorName
+            | SettingsInput::SftpEditorExecutable
+            | SettingsInput::SftpEditorArgs
+            | SettingsInput::SftpEditorExtensions
     )
 }
 
@@ -313,6 +317,7 @@ pub enum SettingsWindowRequest {
     OpenAiTextEditor(crate::ai::text_editor::AiTextEditorDialog),
     ProbeAcpAgent(String),
     SetAiAgentConcurrency(usize),
+    SetWindowsCtrlVPaste(bool),
     Edit(SettingsEdit),
     OpenSelect(SettingsSelect),
     SelectAnchor(OverlayAnchor),

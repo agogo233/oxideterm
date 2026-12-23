@@ -1,4 +1,4 @@
-use gpui::{App, Context, Window};
+use gpui::{App, Context};
 use oxideterm_gpui_ai::floating_approval::ExternalFloatingApproval;
 use oxideterm_public_mcp::{
     ApprovalRef, ApprovalStatus, ClientRef, DomainRequest, PublicToolCall, ToolEnvelope,
@@ -9,7 +9,7 @@ use oxideterm_public_mcp_host::{
     PublicMcpWindowRequest, finish_serialized,
 };
 
-use super::WorkspaceApp;
+use super::{NodeId, WorkspaceApp};
 
 mod addons;
 mod cloud_sync;
@@ -136,13 +136,24 @@ impl WorkspaceApp {
                     .get(&approval.client_ref)
                     .cloned()
                     .unwrap_or_else(|| approval.client_ref.to_string());
-                let target_label =
-                    self.public_mcp_target_label(&approval.client_ref, &approval.target, cx);
-                let preview_text = approval
-                    .review
-                    .command()
-                    .map(|command| zeroize::Zeroizing::new(command.to_owned()));
+                let target_label = self.public_mcp_target_label(
+                    &approval.client_ref,
+                    approval.review_target(),
+                    cx,
+                );
                 let mut detail_lines = Vec::new();
+                let preview_text = if let Some(input) = approval.review.terminal_input() {
+                    detail_lines.push(zeroize::Zeroizing::new(
+                        oxideterm_gpui_settings_view::mcp_page::terminal_input_description(
+                            input, &self.i18n,
+                        ),
+                    ));
+                    Some(input.preview.clone())
+                } else {
+                    approval.review.command().map(|command| {
+                        std::sync::Arc::new(zeroize::Zeroizing::new(command.to_owned()))
+                    })
+                };
                 if let Some(working_directory) = approval.review.working_directory() {
                     detail_lines.push(zeroize::Zeroizing::new(
                         self.i18n
@@ -184,18 +195,6 @@ impl WorkspaceApp {
         }
         self.settings_workspace.update(cx, |_, cx| cx.notify());
         cx.notify();
-    }
-
-    pub(in crate::workspace) fn open_public_mcp_settings(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_settings_destination(
-            oxideterm_gpui_settings_view::desktop_edits::Destination::PublicMcp,
-            window,
-            cx,
-        );
     }
 
     pub(in crate::workspace) fn change_public_mcp_client(
@@ -388,6 +387,19 @@ impl WorkspaceApp {
         );
     }
 
+    fn workspace_needs_node_connection(&self, node: &NodeId) -> bool {
+        self.ssh_tunnels.has_pending_start(node)
+            || self.sftp_tab_nodes.values().any(|bound| bound == node)
+            || self.embedded_sftp_node_id.as_ref() == Some(node)
+            || self
+                .sftp_transfer_manager
+                .has_unfinished_transfer_for_node(&node.0)
+            || self
+                .forwarding_service
+                .manager_for_node(node)
+                .is_some_and(|m| m.active_forward_count() > 0)
+    }
+
     fn handle_public_mcp_connect_node(&mut self, request: DomainRequest, cx: &mut Context<Self>) {
         let (connection_id, title, config) = match self.public_mcp.prepare_node_connection(
             &request,
@@ -428,6 +440,19 @@ impl WorkspaceApp {
                         )));
                         return;
                     }
+                    if step.status == oxideterm_ssh::ConnectionTraceStatus::Running {
+                        self.workspace_runtime.update(cx, |runtime, cx| {
+                            if runtime.connection_chain_next_step().is_some_and(|step| {
+                                !step
+                                    .trace_plan
+                                    .node_ids
+                                    .iter()
+                                    .any(|id| self.workspace_needs_node_connection(id))
+                            }) {
+                                runtime.cancel_chain_when_unobserved(cx);
+                            }
+                        });
+                    }
                     chain = Some(rx);
                     expansion.target_node_id
                 }
@@ -441,11 +466,19 @@ impl WorkspaceApp {
         } else {
             self.materialize_ssh_root_node(config, title, Some(connection_id.clone()))
         };
-        if chain.is_none() && !self.ensure_node_connection_started(&node_id, cx) {
-            request.finish(ToolEnvelope::failed(
-                "The SSH node could not start connecting",
-            ));
-            return;
+        if chain.is_none() {
+            let started_here = !self.node_connection_is_active_or_connecting(&node_id);
+            // MCP observes its own request rather than claiming a workspace start.
+            if !self.ensure_node_connection_started_for_open(&node_id, None, cx) {
+                request.finish(ToolEnvelope::failed(
+                    "The SSH node could not start connecting",
+                ));
+                return;
+            }
+            let exclusive = started_here && !self.workspace_needs_node_connection(&node_id);
+            chain = self.workspace_runtime.update(cx, |runtime, cx| {
+                runtime.observe_node_attempt(&node_id, exclusive, cx)
+            });
         }
 
         self.public_mcp

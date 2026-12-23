@@ -85,11 +85,11 @@ SSH 터미널, 로컬 터미널, Markdown 노트와 SFTP를 하나의 탭에 배
 
 ![SSH, 로컬 터미널, 노트와 SFTP를 조합한 4분할 작업 공간](../../docs/screenshots/mixed-workspace.png)
 
-### 세션 관리자
+### 연결 관리자
 
 저장된 연결을 그룹으로 정리하고 SSH 설정이나 다른 클라이언트에서 가져올 수 있습니다.
 
-![데모 연결을 그룹별로 표시하는 세션 관리자](../../docs/screenshots/session-manager.png)
+![데모 연결을 그룹별로 표시하는 연결 관리자](../../docs/screenshots/session-manager.png)
 
 ### 터미널
 
@@ -148,7 +148,7 @@ SSH 세션 화면입니다. 사이드바에서 이 서버의 추가 터미널, S
 
 ### 작업 공간
 
-- 저장된 연결 검색, 정렬, 그룹화, 가져오기/내보내기와 중첩 그룹, 태그, 색상, 아이콘, 메모를 제공하는 세션 관리자
+- 저장된 연결 검색, 정렬, 그룹화, 가져오기/내보내기와 중첩 그룹, 태그, 색상, 아이콘, 메모를 제공하는 연결 관리자
 - `Match` 블록, `ProxyJump` 체인, `RemoteCommand`를 포함한 `~/.ssh/config` 가져오기 및 가져온 호스트 정보 갱신
 - SecureCRT, Xshell, Termius, MobaXterm, WindTerm, Electerm, FinalShell, XTerminal (SSH)에서 저장 전 미리보기를 거쳐 가져오기
 - 전체 탭, 전역 페이지, 로컬 터미널 또는 서버별 필터; 숨겨진 세션도 계속 실행
@@ -378,7 +378,7 @@ yay -S oxideterm-bin
 
 ### 시작하기
 
-1. **세션 관리자**에서 서버를 추가하거나 `~/.ssh/config`에서 가져옵니다.
+1. **연결 관리자**에서 서버를 추가하거나 `~/.ssh/config`에서 가져옵니다.
 2. 연결하여 터미널을 엽니다.
 3. 같은 서버에서 SFTP, 포트 포워딩 또는 IDE를 엽니다.
 4. OxideSens는 **설정**에서 AI 제공업체를 추가하면 사용할 수 있습니다.
@@ -479,7 +479,7 @@ OxideTerm은 다음 오픈 소스 프로젝트를 기반으로 합니다:
 
 - [russh](https://github.com/warp-tech/russh)와 [aws-lc-rs](https://github.com/aws/aws-lc-rs): SSH 및 암호화
 - [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui): Zed의 GPU UI 프레임워크
-- [alacritty_terminal](https://github.com/alacritty/alacritty): 터미널 에뮬레이션(VT100–VT500)
+- [Alacritty](https://github.com/alacritty/alacritty): [OxideTerm 터미널 엔진](../../crates/terminal/oxideterm-terminal-engine/UPSTREAM.md)의 화면 관리, 네이티브 PTY 및 참조 테스트의 기반
 - [portable-pty](https://github.com/wez/wezterm/tree/main/pty): 로컬 셸, Windows에서는 ConPTY
 - [Tokio](https://tokio.rs): 비동기 런타임
 - [Wasmtime](https://wasmtime.dev/): WASM 플러그인 실행

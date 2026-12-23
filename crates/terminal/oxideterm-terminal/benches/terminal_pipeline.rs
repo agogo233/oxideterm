@@ -4,19 +4,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-use alacritty_terminal::{
-    event::VoidListener,
-    grid::Dimensions,
-    term::{Config, Term},
-    vte::{
-        Params, Parser, Perform,
-        ansi::{Processor, StdSyncHandler},
-    },
-};
 use criterion::{
     BatchSize, BenchmarkId, Criterion, Throughput, black_box, criterion_group, criterion_main,
 };
 use oxideterm_terminal::{GraphicsOptions, TerminalSession};
+use oxideterm_terminal_engine::{
+    TerminalParser,
+    event::VoidListener,
+    grid::Dimensions,
+    screen::{Config, Term},
+    stream::ParserCounter,
+};
 
 const BENCHMARK_ROWS: usize = 40;
 const BENCHMARK_COLS: usize = 120;
@@ -38,66 +36,6 @@ impl Dimensions for BenchmarkSize {
 
     fn columns(&self) -> usize {
         BENCHMARK_COLS
-    }
-}
-
-#[derive(Default)]
-struct ParserActionCount {
-    actions: usize,
-}
-
-impl ParserActionCount {
-    fn record(&mut self) {
-        self.actions += 1;
-    }
-}
-
-impl Perform for ParserActionCount {
-    fn print(&mut self, _character: char) {
-        self.record();
-    }
-
-    fn print_text(&mut self, text: &str) {
-        // Byte progress keeps batch callbacks observable without reintroducing scalar decoding.
-        self.actions += text.len();
-    }
-
-    fn print_text_lines(&mut self, text: &str, _line_count: usize, _max_line_length: usize) {
-        self.actions += text.len();
-    }
-
-    fn execute(&mut self, _byte: u8) {
-        self.record();
-    }
-
-    fn hook(&mut self, _params: &Params, _intermediates: &[u8], _ignore: bool, _action: char) {
-        self.record();
-    }
-
-    fn put(&mut self, _byte: u8) {
-        self.record();
-    }
-
-    fn unhook(&mut self) {
-        self.record();
-    }
-
-    fn osc_dispatch(&mut self, _params: &[&[u8]], _bell_terminated: bool) {
-        self.record();
-    }
-
-    fn csi_dispatch(
-        &mut self,
-        _params: &Params,
-        _intermediates: &[u8],
-        _ignore: bool,
-        _action: char,
-    ) {
-        self.record();
-    }
-
-    fn esc_dispatch(&mut self, _intermediates: &[u8], _ignore: bool, _byte: u8) {
-        self.record();
     }
 }
 
@@ -361,12 +299,8 @@ fn benchmark_terminal_input_breakdown(criterion: &mut Criterion) {
             &corpus,
             |bencher, corpus| {
                 bencher.iter_batched(
-                    Parser::new,
-                    |mut parser| {
-                        let mut performer = ParserActionCount::default();
-                        parser.advance(&mut performer, black_box(corpus));
-                        black_box(performer.actions)
-                    },
+                    ParserCounter::default,
+                    |mut parser| black_box(parser.count(black_box(corpus))),
                     BatchSize::SmallInput,
                 );
             },
@@ -376,7 +310,7 @@ fn benchmark_terminal_input_breakdown(criterion: &mut Criterion) {
             &corpus,
             |bencher, corpus| {
                 bencher.iter_batched(
-                    || (Processor::<StdSyncHandler>::new(), benchmark_term()),
+                    || (TerminalParser::new(), benchmark_term()),
                     |(mut parser, mut term)| {
                         parser.advance(&mut term, black_box(corpus));
                         black_box(term)
@@ -393,7 +327,7 @@ fn benchmark_terminal_input_breakdown(criterion: &mut Criterion) {
                 &partial_tail_corpus,
                 |bencher, corpus| {
                     bencher.iter_batched(
-                        || (Processor::<StdSyncHandler>::new(), benchmark_term()),
+                        || (TerminalParser::new(), benchmark_term()),
                         |(mut parser, mut term)| {
                             parser.advance(&mut term, black_box(corpus));
                             black_box(term)

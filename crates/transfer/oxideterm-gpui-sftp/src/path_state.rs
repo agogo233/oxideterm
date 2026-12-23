@@ -85,6 +85,8 @@ mod tests {
         while_active!(
             conflict_state,
             Some(SftpConflictState {
+                #[cfg(not(target_family = "wasm"))]
+                download: None,
                 conflicts: Vec::new(),
                 current_index: 0,
                 pending_transfers: Vec::new(),
@@ -96,6 +98,7 @@ mod tests {
             context_menu,
             Some(SftpContextMenu {
                 pane: SftpPane::Remote,
+                page: SftpContextMenuPage::Main,
                 file: None,
                 x: 0.,
                 y: 0.,

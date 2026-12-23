@@ -163,7 +163,6 @@ pub struct SerialSession {
     connected: bool,
     config: SerialSessionConfig,
     term: Arc<FairMutex<Term<LocalEventListener>>>,
-    parser: Processor,
     event_rx: LocalEventReceiver,
     worker_rx: crate::backpressure::ByteBoundedReceiver<SerialWorkerEvent>,
     pending_events: Vec<TerminalEvent>,
@@ -174,7 +173,7 @@ pub struct SerialSession {
     connecting: tokio_util::sync::CancellationToken,
     port_reservation: Option<SerialPortReservation>,
     title: Option<String>,
-    graphics_ingress: GraphicsIngress,
+    engine: TerminalEngine,
     graphics: TerminalGraphicsState,
     palette: TerminalPalette,
     output_queue: VecDeque<crate::backpressure::ByteBoundedItem<SerialWorkerEvent>>,
@@ -371,7 +370,6 @@ impl SerialSession {
             connected: false,
             config,
             term,
-            parser: Processor::new(),
             event_rx,
             worker_rx,
             pending_events: Vec::new(),
@@ -382,7 +380,7 @@ impl SerialSession {
             connecting,
             port_reservation: Some(port_reservation),
             title: None,
-            graphics_ingress: GraphicsIngress::new(serial_graphics_options),
+            engine: TerminalEngine::new(serial_graphics_options),
             graphics: crate::desktop_graphics_state(),
             palette: TerminalPalette::default(),
             output_queue: VecDeque::new(),
@@ -472,6 +470,7 @@ impl SerialSession {
                 Err(crossbeam_channel::TryRecvError::Disconnected) => {
                     self.release_port_reservation();
                     if self.lifecycle.is_running() {
+                        self.finish_display();
                         if let Some(sink) = &self.recording_sink {
                             sink.interrupt();
                         }
@@ -492,12 +491,14 @@ impl SerialSession {
                 break;
             }
 
-            if matches!(event.value(), SerialWorkerEvent::Closed) {
-                let tail = self.modem_consumer.flush_pending_plain_output();
-                if !tail.is_empty() {
-                    self.handle_modem_consumer_events(tail);
-                    report.mark_changed();
-                }
+            if self.lifecycle.is_running()
+                && matches!(
+                    event.value(),
+                    SerialWorkerEvent::Failed(_) | SerialWorkerEvent::Closed
+                )
+            {
+                self.finish_display();
+                report.mark_changed();
                 if self
                     .recording_pending
                     .as_mut()
@@ -587,78 +588,11 @@ impl SerialSession {
         for kind in self.magic_scan.scan(&terminal_bytes) {
             self.pending_events.push(TerminalEvent::MagicDetected(kind));
         }
-        let mut term = self.term.lock();
-        let size = TerminalSize {
-            cols: self.resize.cols,
-            rows: self.resize.rows,
-            cell_width: self.resize.cell_width,
-            cell_height: self.resize.cell_height,
-        };
-        self.graphics_ingress.attach_grid(term.graphics_events());
-        let cursor = Cell::new(graphics_cursor_from_term(&term, size));
-        let mut protocol_responses = Vec::new();
-        self.graphics_ingress.advance_ordered(
-            &terminal_bytes,
-            |segment| match segment {
-                TerminalGraphicsSegment::Terminal(terminal_bytes) => {
-                    if let Some(hint) = self.encoding_detector.observe(&terminal_bytes) {
-                        self.pending_events.push(TerminalEvent::EncodingHint(hint));
-                    }
-                    let decoded = self.output_decoder.decode_to_utf8_bytes(&terminal_bytes);
-                    if let Some(stream) = self.trigger_stream.as_mut() {
-                        stream.observe_bytes(decoded.as_ref(), |matched| {
-                            self.pending_events
-                                .push(TerminalEvent::TriggerMatched(matched));
-                        });
-                    }
-                    let record_output = remote_output
-                        && (self.output_events_enabled
-                            || self
-                                .recording_sink
-                                .as_ref()
-                                .is_some_and(oxideterm_audit::RecordingSink::is_enabled));
-                    if record_output {
-                        // Apply the same private-OSC recording boundary as PTY sessions.
-                        let (_, recordable) = self.shell_integration.advance_with_recording(
-                            &mut self.parser,
-                            &mut *term,
-                            decoded.as_ref(),
-                            |event| self.pending_events.push(event),
-                        );
-                        if !recordable.is_empty() {
-                            if let Some(pending) = &mut self.recording_pending {
-                                pending.output(&recordable);
-                            } else if let Some(sink) = &self.recording_sink {
-                                sink.record_output(&recordable);
-                            }
-                            if self.output_events_enabled {
-                                self.pending_events.push(TerminalEvent::Output(recordable));
-                            }
-                        }
-                    } else {
-                        self.shell_integration.advance(
-                            &mut self.parser,
-                            &mut *term,
-                            decoded.as_ref(),
-                            |event| self.pending_events.push(event),
-                        );
-                    }
-                    cursor.set(graphics_cursor_from_term(&term, size));
-                }
-                TerminalGraphicsSegment::Event(event) => {
-                    apply_graphics_terminal_event(&mut term, &event);
-                    cursor.set(graphics_cursor_from_term(&term, size));
-                    if let Some(response) = self.graphics.handle_event(event) {
-                        protocol_responses.push(response);
-                    }
-                }
-            },
-            || cursor.get(),
-        );
-        drop(term);
-        for response in protocol_responses {
-            let _ = self.write_protocol_bytes(&response);
-        }
+        self.advance_display(if remote_output {
+            Input::Bytes(&terminal_bytes)
+        } else {
+            Input::Local(&terminal_bytes)
+        });
     }
 }
 
@@ -736,14 +670,15 @@ impl TerminalSessionBackend for SerialSession {
             cell_width: resize.cell_width,
             cell_height: resize.cell_height,
         };
-        {
+        let replies = {
             let mut term = self.term.lock();
             term.resize(size);
             self.shell_integration
                 .reflow_command_marks(&term, |event| self.pending_events.push(event));
-            for event in self.graphics_ingress.synchronize_grid() {
-                self.graphics.handle_event(event);
-            }
+            self.engine.sync_graphics(&mut self.graphics)
+        };
+        for reply in replies {
+            self.write_protocol_bytes(&reply)?;
         }
         if grid_changed {
             if let Some(pending) = &mut self.recording_pending {
@@ -768,6 +703,9 @@ impl TerminalSessionBackend for SerialSession {
             );
         }
         let was_connected = std::mem::replace(&mut self.connected, false);
+        if self.lifecycle.is_running() {
+            self.finish_display();
+        }
         // Closing the output receiver releases a worker blocked by backpressure
         // before this method joins the dedicated serial thread.
         let unrecorded = self.worker_rx.pending_bytes() > 0
@@ -1434,7 +1372,6 @@ mod serial_tests {
             connected: false,
             config: valid_config(),
             term: Arc::new(FairMutex::new(Term::new(term_config, &size, listener))),
-            parser: Processor::new(),
             event_rx,
             worker_rx,
             pending_events: Vec::new(),
@@ -1447,7 +1384,7 @@ mod serial_tests {
                 normalized_port_path: "test-serial-session".to_string(),
             }),
             title: None,
-            graphics_ingress: GraphicsIngress::new(GraphicsOptions::default()),
+            engine: TerminalEngine::new(GraphicsOptions::default()),
             graphics: crate::desktop_graphics_state(),
             palette: TerminalPalette::default(),
             output_queue: VecDeque::new(),
@@ -1514,6 +1451,9 @@ mod serial_tests {
         session.runtime_options.local_echo = true;
         let (command_tx, command_rx) = crossbeam_channel::unbounded();
         session.command_tx = command_tx;
+        // A delayed device frame must not absorb locally echoed input.
+        session.feed_plain_transport_output(b"\x1b[?2026h");
+        assert!(session.pending_output_flush_delay().is_some());
         session.write_input(b"private-input\r").unwrap();
         assert!(
             matches!(command_rx.try_recv(), Ok(SerialCommand::Data(bytes))
@@ -1530,8 +1470,10 @@ mod serial_tests {
                 Duration::from_secs(5),
             )
             .unwrap();
+        assert!(worker_tx.send_control(SerialWorkerEvent::Closed).is_ok());
         session.read_pending();
-        sink.close();
+        assert!(session.buffer_text().contains("device-output"));
+        assert_eq!(session.lifecycle(), TerminalLifecycle::Exited(None));
         session.lifecycle = TerminalLifecycle::Closed;
         drop(session);
 
@@ -2082,9 +2024,9 @@ mod serial_tests {
 
     #[test]
     fn serial_preserves_split_csi_sequences() {
-        use alacritty_terminal::{
+        use oxideterm_terminal_engine::{
             index::{Column, Line},
-            vte::ansi::{Color, NamedColor},
+            attributes::{Color, NamedColor},
         };
 
         let mut session = test_serial_session();

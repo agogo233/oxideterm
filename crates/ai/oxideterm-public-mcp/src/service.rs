@@ -1922,7 +1922,7 @@ fn tool_definitions() -> Vec<ToolDefinition> {
         ),
         define_tool::<ConnectNodeArgs>(
             "nodes_connect",
-            "Connect or acquire a physical SSH node through OxideTerm's NodeRouter.",
+            "Connect or acquire an SSH node. Use background=true for batches or MFA. Returns node_ref when ready, otherwise poll the returned operation_ref with mcp_operation. Omit background to wait up to 30 seconds.",
             ToolGroup::NodeSession,
             false,
             true,
@@ -3334,6 +3334,15 @@ mod tests {
             );
         }
 
+        let connect = schema_object::<ConnectNodeArgs>();
+        assert_eq!(connect["properties"]["background"]["type"], "boolean");
+        assert_eq!(connect["required"], json!(["connection_ref"]));
+        let legacy: ConnectNodeArgs = serde_json::from_value(json!({
+            "connection_ref": crate::ConnectionRef::new()
+        }))
+        .unwrap();
+        assert!(!legacy.background);
+
         for schema in [
             schema_object::<RecordingsControlArgs>(),
             schema_object::<StartTransferArgs>(),
@@ -3574,6 +3583,15 @@ mod tests {
                 assert!(approval.target.contains(terminal.as_str()));
                 assert!(!approval.target.contains(INPUT));
                 assert!(approval.review.command().is_none());
+                let input = approval
+                    .review
+                    .terminal_input()
+                    .expect("local terminal review");
+                assert_eq!(approval.review_target(), terminal.as_str());
+                assert_eq!(input.preview.as_str(), r#""fixture-sensitive-input""#);
+                assert!(input.is_text && !input.append_enter);
+                assert!(!format!("{approval:?}").contains(INPUT));
+                assert!(!serde_json::to_string(&approval).unwrap().contains(INPUT));
                 if replace_backend {
                     backend.cancel();
                     assert_eq!(execution.await.unwrap().is_error, Some(true));

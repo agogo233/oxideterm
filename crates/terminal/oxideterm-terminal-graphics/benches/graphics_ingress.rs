@@ -3,14 +3,14 @@
 
 use std::hint::black_box;
 
-use alacritty_terminal::{
+use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
+use oxideterm_terminal_engine_core::{
+    TerminalParser,
     event::VoidListener,
     grid::Dimensions,
     index::Line,
-    term::{Config, Term},
-    vte::ansi::{Processor, StdSyncHandler},
+    screen::{Config, Term},
 };
-use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use oxideterm_terminal_graphics::{
     GraphicsCursor, GraphicsIngress, GraphicsOptions, TerminalGraphicsSegment,
 };
@@ -143,7 +143,7 @@ fn benchmark_graphics_ingress(criterion: &mut Criterion) {
                             ingress.attach_grid(term.graphics_events());
                             (
                                 std::cell::RefCell::new(term),
-                                Processor::<StdSyncHandler>::new(),
+                                TerminalParser::new(),
                                 ingress,
                             )
                         },
@@ -166,7 +166,7 @@ fn benchmark_graphics_ingress(criterion: &mut Criterion) {
                             }
                             black_box(
                                 term.borrow().grid()[Line(0)]
-                                    .cell(alacritty_terminal::index::Column(0))
+                                    .cell(oxideterm_terminal_engine_core::index::Column(0))
                                     .c,
                             );
                         },
@@ -175,6 +175,36 @@ fn benchmark_graphics_ingress(criterion: &mut Criterion) {
                 },
             );
         }
+    }
+    group.finish();
+
+    // The same protocol frame can straddle hundreds of transport reads. Keep
+    // scanner-only cases separate from decoding a real RGBA transmission.
+    let mut group = criterion.benchmark_group("fragmented");
+    for (name, header, end) in [
+        ("apc", "\x1b_X", "\x1b\\"),
+        ("dcs", "\x1bP$q", "\x1b\\"),
+        ("osc", "\x1b]2;", "\x07"),
+        ("kitty", "\x1b_Ga=t,f=32,s=1024,v=192,i=1;", "\x1b\\"),
+    ] {
+        let mut wire = header.as_bytes().to_vec();
+        wire.resize(wire.len() + PAYLOAD_BYTES, b'A');
+        wire.extend_from_slice(end.as_bytes());
+        group.throughput(Throughput::Bytes(wire.len() as u64));
+        group.bench_function(name, |b| {
+            b.iter(|| {
+                let mut ingress = GraphicsIngress::new(GraphicsOptions::default());
+                for fragment in black_box(&wire).chunks(4096) {
+                    ingress.advance_ordered(
+                        fragment,
+                        |segment| {
+                            black_box(segment);
+                        },
+                        benchmark_cursor,
+                    );
+                }
+            })
+        });
     }
     group.finish();
 

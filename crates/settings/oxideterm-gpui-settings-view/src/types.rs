@@ -136,6 +136,7 @@ impl SettingsSelectAnchorExt for SettingsSelect {
             }
             Self::NetworkProxyProtocol => SelectAnchorId::SettingsNetworkProxyProtocol,
             Self::NetworkProxyAuth => SelectAnchorId::SettingsNetworkProxyAuth,
+            Self::AiProviderProxy(index) => SelectAnchorId::SettingsAiProviderProxy(index),
             Self::AiProviderTemplate => SelectAnchorId::SettingsAiProviderTemplate,
             Self::AiEmbeddingProvider => SelectAnchorId::SettingsAiEmbeddingProvider,
             Self::AiWebSearchProvider => SelectAnchorId::SettingsAiWebSearchProvider,
@@ -146,6 +147,8 @@ impl SettingsSelectAnchorExt for SettingsSelect {
             Self::AiMcpAuthMode => SelectAnchorId::SettingsAiMcpAuthMode,
             Self::SftpPresentation => SelectAnchorId::SettingsSftpPresentation,
             Self::SftpProtocol => SelectAnchorId::SettingsSftpProtocol,
+            Self::SftpDefaultEditor => SelectAnchorId::SettingsSftpDefaultEditor,
+            Self::SftpExternalEditConflict => SelectAnchorId::SettingsSftpExternalEditConflict,
             Self::SftpConcurrent => SelectAnchorId::SettingsSftpConcurrent,
             Self::SftpDirectoryParallelism => SelectAnchorId::SettingsSftpDirectoryParallelism,
             Self::SftpConflict => SelectAnchorId::SettingsSftpConflict,

@@ -1,20 +1,11 @@
 use super::*;
 use crate::{GraphicsOptions, TerminalImageAnimationState, convert::snapshot_from_term};
-use alacritty_terminal::{
-    event::VoidListener,
-    index::Line,
-    term::Config,
-    vte::ansi::{Processor, StdSyncHandler},
-};
+use crate::{TerminalImageData, TerminalImageId, TerminalImageProtocol, TerminalSize};
+use oxideterm_terminal_engine::screen::Term;
+use oxideterm_terminal_engine::{TerminalParser, event::VoidListener, index::Line, screen::Config};
+use oxideterm_terminal_graphics::{GraphicsCursor, TerminalGraphicsEvent, TerminalImagePlacement};
 use oxideterm_terminal_graphics::{GraphicsIngress, TerminalGraphicsSegment};
-
-#[test]
-fn scrolled_grid_lines_map_into_viewport_rows() {
-    assert_eq!(viewport_row_for_grid_line(-10, 10), Some(0));
-    assert_eq!(viewport_row_for_grid_line(-1, 10), Some(9));
-    assert_eq!(viewport_row_for_grid_line(0, 10), Some(10));
-    assert_eq!(viewport_row_for_grid_line(-11, 10), None);
-}
+use std::sync::Arc;
 
 #[test]
 fn graphics_budget_eviction_releases_snapshot_pixels_and_placements() {
@@ -40,19 +31,22 @@ fn graphics_budget_eviction_releases_snapshot_pixels_and_placements() {
             graphics.handle_event(event);
         }
         if id == 1 {
-            previous = Some(Arc::downgrade(&graphics.images[&TerminalImageId(1)].rgba));
+            previous = Some(Arc::downgrade(
+                &graphics.view().images[&TerminalImageId(1)].rgba,
+            ));
         }
     }
     assert!(previous.unwrap().upgrade().is_none());
     assert_eq!(
         graphics
+            .view()
             .visible_images(0, 24)
             .iter()
             .map(|i| i.id.0)
             .collect::<Vec<_>>(),
         [2]
     );
-    assert_eq!(graphics.images[&TerminalImageId(2)].rgba[0], 0);
+    assert_eq!(graphics.view().images[&TerminalImageId(2)].rgba[0], 0);
 }
 
 #[test]
@@ -102,10 +96,10 @@ fn graphics_state_retransmission_removes_placements_but_updates_preserve_them() 
         graphics.handle_event(event);
 
         assert_eq!(
-            graphics.images[&TerminalImageId(7)].rgba.as_ref(),
+            graphics.view().images[&TerminalImageId(7)].rgba.as_ref(),
             &[255; 4]
         );
-        assert_eq!(graphics.placements, expected_placements);
+        assert_eq!(graphics.view().placements, expected_placements);
     }
 }
 
@@ -126,15 +120,15 @@ fn graphics_state_uses_monotonic_versions_across_deleted_image_ids() {
     };
 
     graphics.handle_event(TerminalGraphicsEvent::ImageReady(image(100)));
-    let first_version = graphics.images[&TerminalImageId(100)].version;
+    let first_version = graphics.view().images[&TerminalImageId(100)].version;
     graphics.handle_event(TerminalGraphicsEvent::Delete {
         id: Some(TerminalImageId(100)),
     });
     graphics.handle_event(TerminalGraphicsEvent::ImageReady(image(200)));
-    let second_version = graphics.images[&TerminalImageId(200)].version;
+    let second_version = graphics.view().images[&TerminalImageId(200)].version;
 
     assert!(second_version > first_version);
-    assert_eq!(graphics.images.len(), 1);
+    assert_eq!(graphics.view().images.len(), 1);
 }
 
 #[test]
@@ -199,7 +193,7 @@ fn yazi_kgp_old_sequence_anchors_image_at_moved_cursor_in_snapshot() {
         cell_height: 20,
     };
     let term = std::cell::RefCell::new(Term::new(Config::default(), &size, VoidListener));
-    let mut parser = Processor::<StdSyncHandler>::new();
+    let mut parser = TerminalParser::new();
     let mut ingress = GraphicsIngress::new(GraphicsOptions::default());
     let mut graphics = TerminalGraphicsState::default();
     let payload = "AAAA/////wAAAP8A";
@@ -237,11 +231,8 @@ fn kitty_synchronized_redraw_commits_pixels_at_the_frame_cursor() {
         cell_height: 20,
     };
     for chunk_size in [1, 7, 4096] {
-        let term = std::cell::RefCell::new(Term::new(Config::default(), &size, VoidListener));
-        let mut parser = Processor::<StdSyncHandler>::new();
-        let mut ingress = GraphicsIngress::new(GraphicsOptions::default());
-        let mut graphics = TerminalGraphicsState::default();
-        parser.advance(&mut *term.borrow_mut(), b"\x1b[9;12H");
+        let mut emulator = crate::TerminalEmulator::new(size, GraphicsOptions::default());
+        let _ = emulator.feed_bytes(b"\x1b[9;12H");
         for (frame, expected) in [
             (
                 "\x1b[?2026h\x1b[3;4H\x1b[2K\x1b_Ga=T,f=32,s=1,v=1,c=3,r=2,i=42,C=1;AP8A/w==\x1b\\\x1b[4;1H\x1b[2K",
@@ -252,30 +243,19 @@ fn kitty_synchronized_redraw_commits_pixels_at_the_frame_cursor() {
                 (4, 1),
             ),
         ] {
-            let before = graphics.visible_images(0, size.rows);
+            let before = emulator.snapshot().images;
             let frame = format!("{frame}\x1b[?2026l");
             for (index, chunk) in frame.as_bytes().chunks(chunk_size).enumerate() {
-                ingress.advance_ordered(
-                    chunk,
-                    |segment| match segment {
-                        TerminalGraphicsSegment::Terminal(bytes) => {
-                            parser.advance(&mut *term.borrow_mut(), &bytes)
-                        }
-                        TerminalGraphicsSegment::Event(event) => {
-                            graphics.handle_event(event);
-                        }
-                    },
-                    || graphics_cursor_from_term(&term.borrow(), size),
-                );
+                let _ = emulator.feed_bytes(chunk);
                 if (index + 1) * chunk_size < frame.len() {
                     assert_eq!(
-                        graphics.visible_images(0, size.rows),
+                        emulator.snapshot().images,
                         before,
                         "unfinished frame, chunk size {chunk_size}"
                     );
                 }
             }
-            let visible = graphics.visible_images(0, size.rows);
+            let visible = emulator.snapshot().images;
             assert_eq!(
                 visible
                     .iter()
@@ -288,6 +268,15 @@ fn kitty_synchronized_redraw_commits_pixels_at_the_frame_cursor() {
                 &[0, 255, 0, 255]
             );
         }
+
+        let _ = emulator.feed_bytes(b"\x1b[?2026h\x1b[2;3H");
+        emulator.feed_local(b"\x1b[7;8H");
+        let local = emulator.snapshot();
+        assert_eq!((local.cursor_row, local.cursor_col), (6, 7));
+        emulator.finish_stream();
+        let final_frame = emulator.snapshot();
+        assert_eq!((final_frame.cursor_row, final_frame.cursor_col), (1, 2));
+        assert!(emulator.sync_deadline().is_none());
     }
 }
 
@@ -300,7 +289,7 @@ fn kitty_multiple_placements_share_pixels_and_delete_independently() {
         cell_height: 20,
     };
     let term = std::cell::RefCell::new(Term::new(Config::default(), &size, VoidListener));
-    let mut parser = Processor::<StdSyncHandler>::new();
+    let mut parser = TerminalParser::new();
     let mut ingress = GraphicsIngress::new(GraphicsOptions::default());
     let mut graphics = TerminalGraphicsState::default();
     let bytes = b"\x1b_Ga=t,i=42,f=32,s=1,v=1,q=2;/wAA/w==\x1b\\\x1b[2;3H\x1b_Ga=p,i=42,p=1,C=1,q=2\x1b\\\x1b[5;6H\x1b_Ga=p,i=42,p=2,C=1,q=2\x1b\\";
@@ -359,7 +348,7 @@ fn kitty_multiple_placements_share_pixels_and_delete_independently() {
 fn feed_kitty_grid(
     ingress: &mut GraphicsIngress,
     term: &std::cell::RefCell<Term<VoidListener>>,
-    parser: &mut Processor<StdSyncHandler>,
+    parser: &mut TerminalParser,
     graphics: &mut TerminalGraphicsState,
     bytes: &[u8],
     size: TerminalSize,
@@ -389,7 +378,7 @@ fn sixel_preserves_text_and_tracks_grid_lifecycle() {
         cell_height: 6,
     };
     let term = std::cell::RefCell::new(Term::new(Config::default(), &size, VoidListener));
-    let mut parser = Processor::<StdSyncHandler>::new();
+    let mut parser = TerminalParser::new();
     let mut ingress = GraphicsIngress::new(GraphicsOptions::default());
     let mut graphics = TerminalGraphicsState::default();
     feed_kitty_grid(
@@ -427,7 +416,11 @@ fn sixel_preserves_text_and_tracks_grid_lifecycle() {
         size,
     );
     assert_eq!(
-        graphics.visible_images(0, 6)[0].data.as_ref().unwrap().rgba[..4],
+        graphics.view().visible_images(0, 6)[0]
+            .data
+            .as_ref()
+            .unwrap()
+            .rgba[..4],
         [255, 0, 0, 255]
     );
     feed_kitty_grid(
@@ -438,7 +431,7 @@ fn sixel_preserves_text_and_tracks_grid_lifecycle() {
         b"\x1b[?1049h",
         size,
     );
-    assert!(graphics.visible_images(0, 6).is_empty());
+    assert!(graphics.view().visible_images(0, 6).is_empty());
     feed_kitty_grid(
         &mut ingress,
         &term,
@@ -447,7 +440,7 @@ fn sixel_preserves_text_and_tracks_grid_lifecycle() {
         b"\x1b[?1049l\x1b[6;1H\n",
         size,
     );
-    assert_eq!(graphics.placements[0].line, -1);
+    assert_eq!(graphics.view().placements[0].line, -1);
     feed_kitty_grid(
         &mut ingress,
         &term,
@@ -456,8 +449,8 @@ fn sixel_preserves_text_and_tracks_grid_lifecycle() {
         b"\x1b[3J",
         size,
     );
-    assert_eq!(graphics.placements[0].line, -1);
-    assert_eq!(graphics.visible_images(0, 6)[0].clipped_rows, 1);
+    assert_eq!(graphics.view().placements[0].line, -1);
+    assert_eq!(graphics.view().visible_images(0, 6)[0].clipped_rows, 1);
     feed_kitty_grid(
         &mut ingress,
         &term,
@@ -466,7 +459,7 @@ fn sixel_preserves_text_and_tracks_grid_lifecycle() {
         b"\x1b[2J",
         size,
     );
-    assert!(graphics.images.is_empty());
+    assert!(graphics.view().images.is_empty());
     feed_kitty_grid(
         &mut ingress,
         &term,
@@ -478,7 +471,7 @@ fn sixel_preserves_text_and_tracks_grid_lifecycle() {
     size.cols = 3;
     term.borrow_mut().resize(size);
     feed_kitty_grid(&mut ingress, &term, &mut parser, &mut graphics, b"", size);
-    assert_eq!(graphics.placements[0].col, 1);
+    assert_eq!(graphics.view().placements[0].col, 1);
     feed_kitty_grid(
         &mut ingress,
         &term,
@@ -487,7 +480,7 @@ fn sixel_preserves_text_and_tracks_grid_lifecycle() {
         b"\x1bc",
         size,
     );
-    assert!(graphics.images.is_empty());
+    assert!(graphics.view().images.is_empty());
 }
 
 #[test]
@@ -499,7 +492,7 @@ fn kitty_cursor_advance_scrolls_the_image_above_following_text() {
         cell_height: 20,
     };
     let term = std::cell::RefCell::new(Term::new(Config::default(), &size, VoidListener));
-    let mut parser = Processor::<StdSyncHandler>::new();
+    let mut parser = TerminalParser::new();
     let mut ingress = GraphicsIngress::new(GraphicsOptions::default());
     let mut graphics = TerminalGraphicsState::default();
     feed_kitty_grid(
@@ -542,7 +535,7 @@ fn sixel_modes_shared_colors_and_local_scroll() {
         cell_height: 6,
     };
     let term = std::cell::RefCell::new(Term::new(Config::default(), &size, VoidListener));
-    let mut parser = Processor::<StdSyncHandler>::new();
+    let mut parser = TerminalParser::new();
     let mut ingress = GraphicsIngress::new(GraphicsOptions::default());
     let mut graphics = TerminalGraphicsState::default();
     feed_kitty_grid(
@@ -554,7 +547,7 @@ fn sixel_modes_shared_colors_and_local_scroll() {
         size,
     );
     assert_eq!(
-        graphics.visible_images(0, 6)[1]
+        graphics.view().visible_images(0, 6)[1]
             .data
             .as_ref()
             .unwrap()
@@ -570,7 +563,7 @@ fn sixel_modes_shared_colors_and_local_scroll() {
         b"\x1b[?1070h\x1bP9;1q#3~\x1b\\\x1b[?1070l\x1bP9;1q#3~\x1b\\",
         size,
     );
-    let images = graphics.visible_images(0, 6);
+    let images = graphics.view().visible_images(0, 6);
     assert_eq!(
         images[2].data.as_ref().unwrap().rgba[..4],
         [51, 204, 51, 255]
@@ -592,6 +585,7 @@ fn sixel_modes_shared_colors_and_local_scroll() {
         (4, 6)
     );
     let fixed = graphics
+        .view()
         .visible_images(0, 6)
         .into_iter()
         .find(|p| p.sixel.as_ref().unwrap().fixed)
@@ -614,6 +608,7 @@ fn sixel_modes_shared_colors_and_local_scroll() {
     );
     assert_eq!(
         graphics
+            .view()
             .visible_images(0, 6)
             .last()
             .unwrap()
@@ -632,6 +627,7 @@ fn sixel_modes_shared_colors_and_local_scroll() {
         size,
     );
     let fragments = graphics
+        .view()
         .placements
         .iter()
         .map(|p| {
@@ -659,7 +655,7 @@ fn sixel_aspect_and_background_preserve_source_pixels() {
         cell_height: 6,
     };
     let term = std::cell::RefCell::new(Term::new(Config::default(), &size, VoidListener));
-    let mut parser = Processor::<StdSyncHandler>::new();
+    let mut parser = TerminalParser::new();
     let mut ingress = GraphicsIngress::new(GraphicsOptions::default());
     let mut graphics = TerminalGraphicsState::default();
     feed_kitty_grid(
@@ -710,7 +706,12 @@ fn sixel_aspect_and_background_preserve_source_pixels() {
         size,
     );
     assert_eq!(
-        graphics.visible_images(0, 10).last().unwrap().pixel_height,
+        graphics
+            .view()
+            .visible_images(0, 10)
+            .last()
+            .unwrap()
+            .pixel_height,
         12
     );
 }
@@ -724,7 +725,7 @@ fn sixel_text_erasure_preserves_surrounding_pixels_and_releases_the_last_fragmen
         cell_height: 2,
     };
     let term = std::cell::RefCell::new(Term::new(Config::default(), &size, VoidListener));
-    let mut parser = Processor::<StdSyncHandler>::new();
+    let mut parser = TerminalParser::new();
     let mut ingress = GraphicsIngress::new(GraphicsOptions::default());
     let mut graphics = TerminalGraphicsState::default();
     feed_kitty_grid(
@@ -762,14 +763,15 @@ fn sixel_text_erasure_preserves_surrounding_pixels_and_releases_the_last_fragmen
         b"\x1b[1;1H\x1b[8X\x1b[2;1H\x1b[8X\x1b[3;1H\x1b[8X",
         size,
     );
-    assert!(graphics.images.is_empty());
-    assert!(graphics.placements.is_empty());
+    assert!(graphics.view().images.is_empty());
+    assert!(graphics.view().placements.is_empty());
     drop(snapshot);
     assert!(pixels.upgrade().is_none());
 }
 
 fn sixel_fragment_cells(graphics: &TerminalGraphicsState) -> Vec<(i32, i32, i64, i64)> {
     let mut rectangles = graphics
+        .view()
         .placements
         .iter()
         .filter_map(|p| {
@@ -859,7 +861,7 @@ fn sixel_text_commands_update_only_the_affected_cells() {
             cell_height: 2,
         };
         let term = std::cell::RefCell::new(Term::new(Config::default(), &size, VoidListener));
-        let mut parser = Processor::<StdSyncHandler>::new();
+        let mut parser = TerminalParser::new();
         let mut ingress = GraphicsIngress::new(GraphicsOptions::default());
         let mut graphics = TerminalGraphicsState::default();
         feed_kitty_grid(
@@ -907,6 +909,7 @@ fn sixel_text_commands_update_only_the_affected_cells() {
             _ => None,
         } {
             let shifted = graphics
+                .view()
                 .placements
                 .iter()
                 .find(|p| p.sixel.as_ref().unwrap().column_offset == shift)
@@ -926,7 +929,7 @@ fn fixed_sixel_text_batches_and_reflow_keep_erased_pixels_hidden() {
         cell_height: 2,
     };
     let term = std::cell::RefCell::new(Term::new(Config::default(), &size, VoidListener));
-    let mut parser = Processor::<StdSyncHandler>::new();
+    let mut parser = TerminalParser::new();
     let mut ingress = GraphicsIngress::new(GraphicsOptions::default());
     let mut graphics = TerminalGraphicsState::default();
     feed_kitty_grid(
@@ -979,6 +982,7 @@ fn fixed_sixel_text_batches_and_reflow_keep_erased_pixels_hidden() {
     let rects = sixel_fragment_cells(&graphics);
     assert!(rects.iter().all(|r| r.2 >= 0));
     let right = graphics
+        .view()
         .placements
         .iter()
         .find(|p| p.sixel.as_ref().unwrap().clip_left == 4)
@@ -998,7 +1002,7 @@ fn kitty_grid_changes_preserve_text_screens_scroll_and_reflow() {
         cell_height: 20,
     };
     let term = std::cell::RefCell::new(Term::new(Config::default(), &size, VoidListener));
-    let mut parser = Processor::<StdSyncHandler>::new();
+    let mut parser = TerminalParser::new();
     let mut ingress = GraphicsIngress::new(GraphicsOptions::default());
     let mut graphics = TerminalGraphicsState::default();
     feed_kitty_grid(
@@ -1029,7 +1033,7 @@ fn kitty_grid_changes_preserve_text_screens_scroll_and_reflow() {
         size,
     );
     assert_eq!(
-        graphics.visible_images(0, 6)[0]
+        graphics.view().visible_images(0, 6)[0]
             .data
             .as_ref()
             .unwrap()
@@ -1046,7 +1050,7 @@ fn kitty_grid_changes_preserve_text_screens_scroll_and_reflow() {
         size,
     );
     assert_eq!(
-        graphics.visible_images(0, 6)[0]
+        graphics.view().visible_images(0, 6)[0]
             .data
             .as_ref()
             .unwrap()
@@ -1062,12 +1066,13 @@ fn kitty_grid_changes_preserve_text_screens_scroll_and_reflow() {
         b"\x1b[?1049h",
         size,
     );
-    assert!(graphics.visible_images(0, 6).is_empty());
+    assert!(graphics.view().visible_images(0, 6).is_empty());
     feed_kitty_grid(&mut ingress, &term, &mut parser, &mut graphics, b"\x1b[?1049l\x1b[2J\x1b[1;1Habcdefghij\x1b[1;5H\x1b_Ga=T,i=43,f=32,s=1,v=1,C=1,q=2;AAD//w==\x1b\\", size);
     size.cols = 3;
     term.borrow_mut().resize(size);
     feed_kitty_grid(&mut ingress, &term, &mut parser, &mut graphics, b"", size);
     let anchor = graphics
+        .view()
         .placements
         .iter()
         .find(|p| p.id == TerminalImageId(43))
@@ -1076,9 +1081,9 @@ fn kitty_grid_changes_preserve_text_screens_scroll_and_reflow() {
     assert_eq!(
         term.borrow()
             .grid()
-            .cell(alacritty_terminal::index::Point::new(
+            .cell(oxideterm_terminal_engine::index::Point::new(
                 Line(anchor.line),
-                alacritty_terminal::index::Column(anchor.col)
+                oxideterm_terminal_engine::index::Column(anchor.col)
             ))
             .c,
         'e'
@@ -1087,6 +1092,7 @@ fn kitty_grid_changes_preserve_text_screens_scroll_and_reflow() {
     term.borrow_mut().resize(size);
     feed_kitty_grid(&mut ingress, &term, &mut parser, &mut graphics, b"", size);
     let anchor = graphics
+        .view()
         .placements
         .iter()
         .find(|p| p.id == TerminalImageId(43))
@@ -1095,9 +1101,9 @@ fn kitty_grid_changes_preserve_text_screens_scroll_and_reflow() {
     assert_eq!(
         term.borrow()
             .grid()
-            .cell(alacritty_terminal::index::Point::new(
+            .cell(oxideterm_terminal_engine::index::Point::new(
                 Line(anchor.line),
-                alacritty_terminal::index::Column(anchor.col)
+                oxideterm_terminal_engine::index::Column(anchor.col)
             ))
             .c,
         'e'
@@ -1112,6 +1118,7 @@ fn kitty_grid_changes_preserve_text_screens_scroll_and_reflow() {
         size,
     );
     let anchor = graphics
+        .view()
         .placements
         .iter()
         .find(|p| p.id == TerminalImageId(43))
@@ -1120,6 +1127,7 @@ fn kitty_grid_changes_preserve_text_screens_scroll_and_reflow() {
     feed_kitty_grid(&mut ingress, &term, &mut parser, &mut graphics,
         b"\x1b[2J\x1b[4;1Hz\x1b[2;1H\x1b_Ga=T,i=44,f=32,s=1,v=1,c=1,r=4,C=1,q=2;/wAA/w==\x1b\\\x1b[2;5r\x1b[5;1H\n\n", size);
     let clipped = graphics
+        .view()
         .placements
         .iter()
         .find(|p| p.id == TerminalImageId(44))
@@ -1132,6 +1140,7 @@ fn kitty_grid_changes_preserve_text_screens_scroll_and_reflow() {
     term.borrow_mut().resize(size);
     feed_kitty_grid(&mut ingress, &term, &mut parser, &mut graphics, b"", size);
     let clipped = graphics
+        .view()
         .placements
         .iter()
         .find(|p| p.id == TerminalImageId(44))
@@ -1140,9 +1149,9 @@ fn kitty_grid_changes_preserve_text_screens_scroll_and_reflow() {
     assert_eq!(
         term.borrow()
             .grid()
-            .cell(alacritty_terminal::index::Point::new(
+            .cell(oxideterm_terminal_engine::index::Point::new(
                 Line(visible),
-                alacritty_terminal::index::Column(clipped.col)
+                oxideterm_terminal_engine::index::Column(clipped.col)
             ))
             .c,
         'z'
@@ -1154,6 +1163,7 @@ fn kitty_grid_changes_preserve_text_screens_scroll_and_reflow() {
     feed_kitty_grid(&mut ingress, &term, &mut parser, &mut graphics, b"", size);
     assert!(
         !graphics
+            .view()
             .placements
             .iter()
             .any(|p| p.id == TerminalImageId(43))
@@ -1168,6 +1178,7 @@ fn kitty_grid_changes_preserve_text_screens_scroll_and_reflow() {
     );
     assert!(
         graphics
+            .view()
             .visible_images(0, 6)
             .iter()
             .any(|p| p.id == TerminalImageId(44))
@@ -1183,7 +1194,7 @@ fn kitty_unicode_rows_drive_virtual_parents_without_changing_text() {
         cell_height: 20,
     };
     let term = std::cell::RefCell::new(Term::new(Config::default(), &size, VoidListener));
-    let mut parser = Processor::<StdSyncHandler>::new();
+    let mut parser = TerminalParser::new();
     let mut ingress = GraphicsIngress::new(GraphicsOptions::default());
     let mut graphics = TerminalGraphicsState::default();
     let text = "\x1b[38;2;0;0;42;58;2;0;0;7m\u{10eeee}\u{305}\u{305}\u{10eeee}\x1b[0m";
@@ -1195,10 +1206,10 @@ fn kitty_unicode_rows_drive_virtual_parents_without_changing_text() {
         text.as_bytes(),
         size,
     );
-    assert!(graphics.visible_images(0, 6).is_empty());
+    assert!(graphics.view().visible_images(0, 6).is_empty());
     feed_kitty_grid(&mut ingress, &term, &mut parser, &mut graphics,
         b"\x1b_Ga=T,i=42,p=7,U=1,c=4,r=2,f=32,s=1,v=1,q=2;/wAA/w==\x1b\\\x1b_Ga=T,i=43,p=8,P=42,Q=7,H=-1,V=1,c=2,r=1,f=32,s=1,v=1,q=2;AP8A/w==\x1b\\", size);
-    let images = graphics.visible_images(0, 6);
+    let images = graphics.view().visible_images(0, 6);
     let marker = images
         .iter()
         .find(|p| p.kitty.as_ref().unwrap().unicode.is_some())
@@ -1227,8 +1238,10 @@ fn kitty_unicode_rows_drive_virtual_parents_without_changing_text() {
         ),
         (1, 0, -1)
     );
-    let point =
-        alacritty_terminal::index::Point::new(Line(0), alacritty_terminal::index::Column(0));
+    let point = oxideterm_terminal_engine::index::Point::new(
+        Line(0),
+        oxideterm_terminal_engine::index::Column(0),
+    );
     assert_eq!(term.borrow().grid().cell(point).c, '\u{10eeee}');
     assert_eq!(
         term.borrow().grid().cell(point).zerowidth(),
@@ -1242,7 +1255,7 @@ fn kitty_unicode_rows_drive_virtual_parents_without_changing_text() {
         b"\x1b[1;1H\x1b[2K",
         size,
     );
-    assert!(graphics.visible_images(0, 6).is_empty());
+    assert!(graphics.view().visible_images(0, 6).is_empty());
     feed_kitty_grid(
         &mut ingress,
         &term,
@@ -1251,7 +1264,7 @@ fn kitty_unicode_rows_drive_virtual_parents_without_changing_text() {
         "\x1b[2;4H\x1b[38;2;0;0;42;58;2;0;0;7m\u{10eeee}\u{305}\u{305}\x1b[0m".as_bytes(),
         size,
     );
-    let images = graphics.visible_images(0, 6);
+    let images = graphics.view().visible_images(0, 6);
     let child = images.iter().find(|p| p.id == TerminalImageId(43)).unwrap();
     assert_eq!((child.row, child.col), (2, 2));
     feed_kitty_grid(
@@ -1262,7 +1275,7 @@ fn kitty_unicode_rows_drive_virtual_parents_without_changing_text() {
         b"\x1b[6;1H\n",
         size,
     );
-    let images = graphics.visible_images(0, 6);
+    let images = graphics.view().visible_images(0, 6);
     let child = images.iter().find(|p| p.id == TerminalImageId(43)).unwrap();
     assert_eq!((child.row, child.col), (1, 2));
     feed_kitty_grid(
@@ -1273,6 +1286,6 @@ fn kitty_unicode_rows_drive_virtual_parents_without_changing_text() {
         b"\x1b_Ga=d,d=i,i=42,p=7,q=2\x1b\\",
         size,
     );
-    assert!(graphics.visible_images(0, 6).is_empty());
-    assert!(!graphics.images.contains_key(&TerminalImageId(43)));
+    assert!(graphics.view().visible_images(0, 6).is_empty());
+    assert!(!graphics.view().images.contains_key(&TerminalImageId(43)));
 }

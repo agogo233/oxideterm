@@ -5,6 +5,8 @@ use super::*;
 
 pub enum SftpConflictDecision {
     Cancel,
+    #[cfg(not(target_family = "wasm"))]
+    Queued,
     Continue,
     Execute {
         pending_transfers: Vec<SftpPendingTransfer>,
@@ -55,6 +57,7 @@ impl SftpWorkspaceEntity {
             x,
             y,
             tree: false,
+            page: SftpContextMenuPage::Main,
         });
         cx.notify();
     }
@@ -80,6 +83,7 @@ impl SftpWorkspaceEntity {
             x,
             y,
             tree: true,
+            page: SftpContextMenuPage::Main,
         });
         cx.notify();
     }
@@ -111,6 +115,337 @@ impl SftpWorkspaceEntity {
         self.set_dialog(SftpDialog::NewFolder { pane, remote_path });
         self.set_input_focus(Some(SftpInput::DialogValue), cx);
         cx.notify();
+    }
+
+    pub fn open_permissions_dialog(
+        &mut self,
+        pane: SftpPane,
+        targets: Vec<oxideterm_sftp::ChmodTarget>,
+        cx: &mut Context<Self>,
+    ) {
+        if targets.is_empty() {
+            return;
+        }
+        let modes = targets
+            .iter()
+            .map(|target| target.current_mode)
+            .collect::<Vec<_>>();
+        let initial_draft = oxideterm_sftp::PermissionModeDraft::from_modes(&modes);
+        let special_expanded = initial_draft.has_special_bits_active_or_mixed(&modes);
+        let display_path = if targets.len() == 1 {
+            oxideterm_sftp::display_remote_path(&targets[0].path).into_owned()
+        } else {
+            String::new()
+        };
+        self.dialog_value = initial_draft.format_exact_octal().unwrap_or_default();
+        self.set_dialog(SftpDialog::Permissions {
+            pane,
+            targets,
+            display_path,
+            initial_draft,
+            draft: initial_draft,
+            special_expanded,
+            octal_invalid: false,
+        });
+        self.set_input_focus(None, cx);
+        cx.notify();
+    }
+
+    pub fn toggle_permissions_bit(&mut self, bit: u32, cx: &mut Context<Self>) {
+        let Some(SftpDialog::Permissions {
+            draft,
+            octal_invalid,
+            ..
+        }) = self.dialog.as_mut()
+        else {
+            return;
+        };
+        draft.toggle_bit(bit);
+        let next_octal = draft.format_exact_octal().unwrap_or_default();
+        *octal_invalid = false;
+        self.dialog_value = next_octal;
+        if self.focused_input == Some(SftpInput::DialogValue) {
+            self.set_input_focus(None, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_permissions_special_expanded(&mut self, cx: &mut Context<Self>) {
+        let Some(SftpDialog::Permissions {
+            special_expanded, ..
+        }) = self.dialog.as_mut()
+        else {
+            return;
+        };
+        *special_expanded = !*special_expanded;
+        cx.notify();
+    }
+
+    /// Keep permissions checkboxes or sudo elevation dialog state synchronized with text edits.
+    pub fn sync_dialog_input_changed(&mut self, input: SftpInput) {
+        if let Some(SftpDialog::Elevate {
+            selected_credential,
+            error,
+            ..
+        }) = self.dialog.as_mut()
+        {
+            if matches!(
+                input,
+                SftpInput::ElevatePassword | SftpInput::ElevateUser | SftpInput::ElevateServerPath
+            ) {
+                *error = None;
+            }
+            if input == SftpInput::ElevatePassword && !self.dialog_elevate_password.is_empty() {
+                // Typing a one-shot password switches away from any saved credential chip.
+                *selected_credential = None;
+            }
+            return;
+        }
+        if input != SftpInput::DialogValue {
+            return;
+        }
+        let raw = self.dialog_value.trim().to_owned();
+        let Some(SftpDialog::Permissions {
+            initial_draft,
+            draft,
+            special_expanded,
+            octal_invalid,
+            ..
+        }) = self.dialog.as_mut()
+        else {
+            return;
+        };
+        if raw.is_empty() {
+            // Clearing a mixed-mode field restores the original per-file tri-state draft.
+            if initial_draft.exact_mode().is_none() {
+                *draft = *initial_draft;
+            }
+            *octal_invalid = false;
+            return;
+        }
+        if let Some(mode) = oxideterm_sftp::parse_octal_permissions(&raw) {
+            draft.apply_octal(mode);
+            *octal_invalid = false;
+            if mode & oxideterm_sftp::SPECIAL_MASK != 0 {
+                *special_expanded = true;
+            }
+        } else {
+            *octal_invalid = true;
+        }
+    }
+
+    pub fn can_submit_permissions(&self) -> bool {
+        let Some(SftpDialog::Permissions {
+            targets,
+            draft,
+            octal_invalid,
+            ..
+        }) = self.dialog.as_ref()
+        else {
+            return false;
+        };
+        if targets.is_empty() || *octal_invalid {
+            return false;
+        }
+        // Do not submit a stale exact mode if the user cleared the octal field.
+        if self.dialog_value.trim().is_empty() && draft.exact_mode().is_some() {
+            return false;
+        }
+        let has_unknown = targets.iter().any(|target| target.current_mode.is_none());
+        draft.can_apply(has_unknown)
+    }
+
+    pub fn open_elevate_dialog(
+        &mut self,
+        pane: SftpPane,
+        remote_id: SftpRemoteId,
+        host_title: String,
+        saved_credentials: Vec<SftpElevationCredentialChoice>,
+        cx: &mut Context<Self>,
+    ) {
+        zeroize::Zeroize::zeroize(&mut *self.dialog_elevate_password);
+        self.dialog_elevate_user = oxideterm_sftp::DEFAULT_SUDO_USER.to_owned();
+        self.dialog_elevate_server_path.clear();
+        let selected_credential = (!saved_credentials.is_empty()).then_some(0);
+        if let Some(choice) = selected_credential.and_then(|idx| saved_credentials.get(idx))
+            && let Some(user) = choice.username_hint.as_deref().map(str::trim)
+            && !user.is_empty()
+        {
+            self.dialog_elevate_user = user.to_owned();
+        }
+        let initial_focus = if selected_credential.is_some() {
+            None
+        } else {
+            Some(SftpInput::ElevatePassword)
+        };
+        self.set_dialog(SftpDialog::Elevate {
+            pane,
+            remote_id,
+            host_title,
+            saved_credentials,
+            selected_credential,
+            advanced_expanded: false,
+            submitting: false,
+            error: None,
+        });
+        self.clear_context_menu_immediately();
+        self.set_input_focus(initial_focus, cx);
+        cx.notify();
+    }
+
+    pub fn select_elevate_credential(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
+        let Some(SftpDialog::Elevate {
+            saved_credentials,
+            selected_credential,
+            submitting,
+            error,
+            ..
+        }) = self.dialog.as_mut()
+        else {
+            return;
+        };
+        if *submitting {
+            return;
+        }
+        let next = index.filter(|&idx| idx < saved_credentials.len());
+        if *selected_credential == next {
+            // Clicking the active saved credential chip deselects it so the user can enter a temporary password.
+            *selected_credential = None;
+            *error = None;
+            self.set_input_focus(Some(SftpInput::ElevatePassword), cx);
+            cx.notify();
+            return;
+        }
+        *selected_credential = next;
+        *error = None;
+        if let Some(choice) = next.and_then(|idx| saved_credentials.get(idx)) {
+            zeroize::Zeroize::zeroize(&mut *self.dialog_elevate_password);
+            if let Some(user) = choice.username_hint.as_deref().map(str::trim)
+                && !user.is_empty()
+            {
+                self.dialog_elevate_user = user.to_owned();
+            }
+            if self.focused_input == Some(SftpInput::ElevatePassword) {
+                self.set_input_focus(None, cx);
+            }
+        } else {
+            self.set_input_focus(Some(SftpInput::ElevatePassword), cx);
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_elevate_advanced(&mut self, cx: &mut Context<Self>) {
+        let Some(SftpDialog::Elevate {
+            advanced_expanded, ..
+        }) = self.dialog.as_mut()
+        else {
+            return;
+        };
+        *advanced_expanded = !*advanced_expanded;
+        cx.notify();
+    }
+
+    pub fn can_submit_elevation(&self) -> bool {
+        let Some(SftpDialog::Elevate { submitting, .. }) = self.dialog.as_ref() else {
+            return false;
+        };
+        !*submitting
+    }
+
+    pub fn pane_elevation(&self, pane: SftpPane) -> Option<&oxideterm_sftp::SftpElevationInfo> {
+        match pane {
+            SftpPane::Local => self.pair_primary_elevation.as_ref(),
+            SftpPane::Remote => self.remote_elevation.as_ref(),
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub fn pane_elevated_handle(
+        &self,
+        pane: SftpPane,
+    ) -> Option<Arc<crate::native::SftpElevatedHandle>> {
+        match pane {
+            SftpPane::Local => self.pair_primary_elevated_handle.clone(),
+            SftpPane::Remote => self.remote_elevated_handle.clone(),
+        }
+    }
+
+    pub fn clear_elevation(
+        &mut self,
+        pane: SftpPane,
+        cx: &mut Context<Self>,
+    ) -> Option<oxideterm_sftp::SftpElevationInfo> {
+        let removed = match pane {
+            SftpPane::Local => {
+                #[cfg(not(target_family = "wasm"))]
+                {
+                    self.pair_primary_elevated_handle = None;
+                }
+                self.pair_primary_elevation.take()
+            }
+            SftpPane::Remote => {
+                #[cfg(not(target_family = "wasm"))]
+                {
+                    self.remote_elevated_handle = None;
+                }
+                self.remote_elevation.take()
+            }
+        };
+        if removed.is_some() {
+            #[cfg(not(target_family = "wasm"))]
+            self.reset_browse(pane);
+            cx.notify();
+        }
+        removed
+    }
+
+    pub(crate) fn clear_all_elevations(&mut self) {
+        self.remote_elevation = None;
+        self.pair_primary_elevation = None;
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.remote_elevated_handle = None;
+            self.pair_primary_elevated_handle = None;
+        }
+    }
+
+    /// Drop any elevated SFTP session bound to `remote_id` when its underlying SSH transport disconnects or reconnects.
+    pub fn invalidate_elevation_for_remote(
+        &mut self,
+        remote_id: &SftpRemoteId,
+        active_connection_id: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Vec<String> {
+        let mut dropped_users = Vec::new();
+        #[cfg(not(target_family = "wasm"))]
+        {
+            if let Some(handle) = self.remote_elevated_handle.as_ref()
+                && &handle.remote_id == remote_id
+                && !handle.is_alive_for(remote_id, active_connection_id)
+            {
+                if let Some(info) = self.remote_elevation.take() {
+                    dropped_users.push(info.target_user);
+                }
+                self.remote_elevated_handle = None;
+                self.reset_browse(SftpPane::Remote);
+            }
+            if let Some(handle) = self.pair_primary_elevated_handle.as_ref()
+                && &handle.remote_id == remote_id
+                && !handle.is_alive_for(remote_id, active_connection_id)
+            {
+                if let Some(info) = self.pair_primary_elevation.take() {
+                    dropped_users.push(info.target_user);
+                }
+                self.pair_primary_elevated_handle = None;
+                self.reset_browse(SftpPane::Local);
+            }
+        }
+        #[cfg(target_family = "wasm")]
+        let _ = (remote_id, active_connection_id);
+        if !dropped_users.is_empty() {
+            cx.notify();
+        }
+        dropped_users
     }
 
     pub fn selected_transfer_names(&self, pane: SftpPane) -> Vec<String> {
@@ -170,6 +505,8 @@ impl SftpWorkspaceEntity {
         cx: &mut Context<Self>,
     ) {
         self.conflict_state = Some(SftpConflictState {
+            #[cfg(not(target_family = "wasm"))]
+            download: None,
             conflicts,
             current_index: 0,
             pending_transfers,
@@ -193,18 +530,20 @@ impl SftpWorkspaceEntity {
         remote_id: SftpRemoteId,
         pending_transfers: Vec<SftpPendingTransfer>,
         resolved_actions: HashMap<String, SftpConflictResolution>,
-        upload_target: Option<(&str, &[SftpFileEntry])>,
+        explicit_target: Option<(&str, &[SftpFileEntry])>,
         configured_protocol: RemoteTransferProtocol,
         cx: &mut Context<Self>,
     ) -> Vec<SftpTransferLaunch> {
+        if explicit_target.is_none() && self.transfer_blocked() {
+            return Vec::new();
+        }
         let Some(direction) = pending_transfers.first().map(|transfer| transfer.direction) else {
             return Vec::new();
         };
 
         // Resolve names against the target snapshot before mutating queue state.
-        // Explicit upload targets (terminal drop) are resolved against the
-        // destination directory, not the SFTP pane's visible directory.
-        let target_files = match upload_target {
+        // Terminal drops and native downloads carry their own destination snapshot.
+        let target_files = match explicit_target {
             Some((_, target_files)) => target_files,
             None => self.target_files(direction),
         };
@@ -269,11 +608,14 @@ impl SftpWorkspaceEntity {
             let is_directory = transfer.source.file_type == SftpFileType::Directory;
             let local_path = match direction {
                 SftpTransferDirection::Upload => transfer.source.path.clone(),
-                SftpTransferDirection::Download => join_local_path(&self.local_path, &target_name),
+                SftpTransferDirection::Download => join_local_path(
+                    explicit_target.map_or(self.local_path.as_str(), |(directory, _)| directory),
+                    &target_name,
+                ),
             };
             let remote_path = match direction {
                 SftpTransferDirection::Upload => {
-                    let target_dir = upload_target
+                    let target_dir = explicit_target
                         .map(|(target_dir, _)| target_dir)
                         .unwrap_or(&self.remote_path);
                     join_sftp_path(target_dir, &target_name)
@@ -354,10 +696,7 @@ impl SftpWorkspaceEntity {
                     .insert(conflict.file_name.clone(), resolution);
             }
             cx.notify();
-            return SftpConflictDecision::Execute {
-                pending_transfers: conflict_state.pending_transfers,
-                resolved_actions: conflict_state.resolved_actions,
-            };
+            return self.finish_transfer_conflict(conflict_state, cx);
         }
 
         if let Some(conflict) = conflict_state.conflicts.get(current_index) {
@@ -374,10 +713,28 @@ impl SftpWorkspaceEntity {
             SftpConflictDecision::Continue
         } else {
             cx.notify();
-            SftpConflictDecision::Execute {
-                pending_transfers: conflict_state.pending_transfers,
-                resolved_actions: conflict_state.resolved_actions,
-            }
+            self.finish_transfer_conflict(conflict_state, cx)
+        }
+    }
+
+    fn finish_transfer_conflict(
+        &mut self,
+        conflict: SftpConflictState,
+        _cx: &mut Context<Self>,
+    ) -> SftpConflictDecision {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(target) = conflict.download {
+            self.queue_download_check(
+                target,
+                conflict.pending_transfers,
+                conflict.resolved_actions,
+                _cx,
+            );
+            return SftpConflictDecision::Queued;
+        }
+        SftpConflictDecision::Execute {
+            pending_transfers: conflict.pending_transfers,
+            resolved_actions: conflict.resolved_actions,
         }
     }
 
@@ -475,6 +832,20 @@ impl SftpWorkspaceEntity {
         protocol: RemoteTransferProtocol,
         cx: &mut Context<Self>,
     ) -> Vec<SftpTransferLaunch> {
+        #[cfg(not(target_family = "wasm"))]
+        if self.pair_primary_remote_id.is_none()
+            && pending
+                .first()
+                .is_some_and(|t| t.direction == SftpTransferDirection::Download)
+        {
+            if let Some(pane) = clear_selection
+                && self.clear_selection(pane)
+            {
+                cx.notify();
+            }
+            self.queue_local_download(remote_id, pending, policy, protocol, cx);
+            return Vec::new();
+        }
         let conflicts = self.transfer_conflicts(&pending);
         let launches = if !conflicts.is_empty() && policy == oxideterm_settings::ConflictAction::Ask
         {

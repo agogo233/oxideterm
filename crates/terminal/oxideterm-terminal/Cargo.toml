@@ -9,12 +9,12 @@ version = "0.1.0"
 
 [features]
 default = []
-bench = []
+bench = ["oxideterm-terminal-engine/bench"]
 
 [dependencies]
 oxideterm-environment.workspace = true
 oxideterm-audit.workspace = true
-alacritty_terminal.workspace = true
+oxideterm-pty.workspace = true
 anyhow.workspace = true
 async-channel.workspace = true
 btleplug.workspace = true
@@ -36,6 +36,7 @@ oxideterm-et = { workspace = true, default-features = true }
 oxideterm-network-proxy.workspace = true
 oxideterm-terminal-emulator.workspace = true
 oxideterm-terminal-encoding.workspace = true
+oxideterm-terminal-engine.workspace = true
 oxideterm-terminal-graphics.workspace = true
 oxideterm-terminal-model.workspace = true
 oxideterm-terminal-triggers.workspace = true
@@ -66,6 +67,11 @@ foldhash = "0.2"
 
 [[bench]]
 name = "terminal_pipeline"
+harness = false
+required-features = ["bench"]
+
+[[bench]]
+name = "session_turns"
 harness = false
 required-features = ["bench"]
 

@@ -1,7 +1,7 @@
 use std::{collections::HashMap, sync::Arc};
 
-use alacritty_terminal::vte::ansi::CursorShape as AlacCursorShape;
-use alacritty_terminal::{term::color::COUNT, vte::ansi::Rgb};
+use oxideterm_terminal_engine::attributes::CursorShape as AlacCursorShape;
+use oxideterm_terminal_engine::{attributes::Rgb, screen::color::COUNT};
 pub use oxideterm_terminal_graphics::{
     GraphicsOptions, KittyFileTransmissionControl, KittyFileTransmissionPrompt,
     TerminalImageAnimationState, TerminalImageData, TerminalImageFrame, TerminalImageId,
@@ -75,6 +75,16 @@ impl std::fmt::Debug for TerminalLogicalContext {
 }
 
 impl TerminalSnapshot {
+    /// The grid position is independent of blink phase and cursor shape.
+    pub fn cursor_at(&self, row: usize, col: usize) -> bool {
+        self.cursor_row == row
+            && self.cursor_col == col
+            && self
+                .lines
+                .get(row)
+                .is_some_and(|line| col < line.cells.len())
+    }
+
     pub fn logical_context_for_row(&self, row: usize) -> Option<&TerminalLogicalContext> {
         let source = self.lines.get(row)?.source_id;
         if source == 0 {
@@ -140,28 +150,7 @@ impl TerminalSnapshot {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TerminalImageSnapshot {
-    pub id: TerminalImageId,
-    pub protocol: TerminalImageProtocol,
-    pub row: usize,
-    pub col: usize,
-    pub cols: usize,
-    pub rows: usize,
-    pub pixel_width: u32,
-    pub pixel_height: u32,
-    pub source_x: u32,
-    pub source_y: u32,
-    pub source_width: u32,
-    pub source_height: u32,
-    pub z_index: i32,
-    pub placeholder: bool,
-    pub kitty: Option<oxideterm_terminal_graphics::KittyPlacement>,
-    pub sixel: Option<oxideterm_terminal_graphics::SixelPlacement>,
-    pub clipped_rows: usize,
-    pub version: u64,
-    pub data: Option<Arc<TerminalImageData>>,
-}
+pub use oxideterm_terminal_engine::graphics::TerminalImageSnapshot;
 
 #[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
 pub enum TerminalCursorShape {

@@ -574,10 +574,12 @@ class ReleaseDocumentTests(unittest.TestCase):
                 {path.name for path in destination.iterdir()},
                 {
                     "BACKGROUND-ASSETS-LICENSE.md",
+                    "ALACRITTY-LICENSE-APACHE",
                     "GPUI-LICENSE-APACHE",
                     "LICENSE",
                     "MATERIAL-ICON-THEME-LICENSE-MIT",
                     "MICROSOFT-TERMINAL-LICENSE-MIT",
+                    "SUPPAFTP-LICENSE-MIT",
                     "NOTICE",
                     "DISTRO-ICONS-NOTICE.md",
                     "CC-BY-SA-3.0.txt",
@@ -590,6 +592,14 @@ class ReleaseDocumentTests(unittest.TestCase):
                 },
             )
             self.assertGreater((destination / "THIRD_PARTY_NOTICES.md").stat().st_size, 0)
+            self.assertIn(
+                "Copyright 2020 The Alacritty Project",
+                (destination / "ALACRITTY-LICENSE-APACHE").read_text(encoding="utf-8"),
+            )
+            self.assertIn(
+                "Copyright (c) 2015 The rust-ftp Developers",
+                (destination / "SUPPAFTP-LICENSE-MIT").read_text(encoding="utf-8"),
+            )
             background_license = (
                 destination / "BACKGROUND-ASSETS-LICENSE.md"
             ).read_text(encoding="utf-8")
@@ -677,6 +687,7 @@ class LinuxDesktopEntryTests(unittest.TestCase):
                 self.assertIn(f"x-scheme-handler/{scheme}", desktop_entry)
             main_entry, safe_render_action = desktop_entry.split("\n\n")
             self.assertIn("Icon=com.oxideterm.app", main_entry.splitlines())
+            self.assertIn("StartupNotify=false", main_entry.splitlines())
             self.assertIn("Actions=safe-render;", main_entry.splitlines())
             self.assertEqual(
                 safe_render_action.splitlines(),
@@ -1004,6 +1015,7 @@ class LinuxPackagingTests(unittest.TestCase):
 
             release_documents = []
             for name in (
+                "ALACRITTY-LICENSE-APACHE",
                 "GPUI-LICENSE-APACHE",
                 "LICENSE",
                 "MICROSOFT-TERMINAL-LICENSE-MIT",

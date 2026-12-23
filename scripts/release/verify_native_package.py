@@ -31,9 +31,11 @@ from package_native import (
 
 
 REQUIRED_DOCUMENTS = {
+    "ALACRITTY-LICENSE-APACHE",
     "GPUI-LICENSE-APACHE",
     "LICENSE",
     "MICROSOFT-TERMINAL-LICENSE-MIT",
+    "SUPPAFTP-LICENSE-MIT",
     "NOTICE",
     "DISTRO-ICONS-NOTICE.md",
     "CC-BY-SA-3.0.txt",

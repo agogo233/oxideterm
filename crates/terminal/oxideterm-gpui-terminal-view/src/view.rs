@@ -67,6 +67,7 @@ pub struct TerminalView {
     pointer: interactions::PointerState,
     composition: ime::Composition,
     cursor_visible: bool,
+    cursor_layer: Option<gpui::PaintVisibility>,
     options: preferences::ViewOptions,
     menu: Option<menu::Menu>,
     menu_locale: Option<oxideterm_i18n::I18n>,
@@ -118,6 +119,7 @@ impl TerminalView {
             pointer: Default::default(),
             composition: Default::default(),
             cursor_visible: true,
+            cursor_layer: None,
             options: Default::default(),
             menu: None,
             menu_locale: None,
@@ -188,6 +190,19 @@ impl TerminalView {
 
     pub fn set_delete_sequence(&mut self, sequence: TerminalDeleteSequence) {
         self.delete = sequence;
+    }
+
+    pub fn feed_local(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        self.emulator.get_mut().feed_local(bytes);
+        self.publish_snapshot(false, cx);
+        self.refresh_search(cx);
+    }
+
+    pub fn finish_stream(&mut self, cx: &mut Context<Self>) {
+        self.sync_task = None;
+        self.emulator.get_mut().finish_stream();
+        self.publish_snapshot(false, cx);
+        self.refresh_search(cx);
     }
 
     pub fn feed_bytes(&mut self, bytes: &[u8], cx: &mut Context<Self>) {

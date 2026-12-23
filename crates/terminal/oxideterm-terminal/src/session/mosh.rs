@@ -3,9 +3,9 @@
 
 use std::fmt;
 
-use alacritty_terminal::{
-    term::cell::{Cell as AlacrittyCell, Flags},
-    vte::ansi::Color,
+use oxideterm_terminal_engine::{
+    screen::cell::{Cell as AlacrittyCell, Flags},
+    attributes::Color,
 };
 use fernomade_predict::{
     PredictionAction, PredictionContext, PredictionDisplay, PredictionOverlay,
@@ -22,7 +22,6 @@ pub struct MoshTerminalSession {
     connected: bool,
     title: String,
     term: Arc<FairMutex<Term<LocalEventListener>>>,
-    parser: Processor,
     event_rx: LocalEventReceiver,
     worker_rx: crate::backpressure::ByteBoundedReceiver<MoshTerminalWorkerEvent>,
     pending_events: Vec<TerminalEvent>,
@@ -31,7 +30,7 @@ pub struct MoshTerminalSession {
     command_tx: tokio::sync::mpsc::Sender<MoshTerminalCommand>,
     startup_cancellation: Option<oxideterm_mosh::MoshSessionCancellation>,
     connection_status: MoshConnectionStatus,
-    graphics_ingress: GraphicsIngress,
+    engine: TerminalEngine,
     graphics: TerminalGraphicsState,
     palette: TerminalPalette,
     output_queue: VecDeque<crate::backpressure::ByteBoundedItem<MoshTerminalWorkerEvent>>,
@@ -154,7 +153,6 @@ impl MoshTerminalSession {
             connected: false,
             title,
             term,
-            parser: Processor::new(),
             event_rx,
             worker_rx,
             pending_events: Vec::new(),
@@ -163,7 +161,7 @@ impl MoshTerminalSession {
             command_tx,
             startup_cancellation,
             connection_status: MoshConnectionStatus::Connecting,
-            graphics_ingress: GraphicsIngress::new(graphics_options),
+            engine: TerminalEngine::new(graphics_options),
             graphics: crate::desktop_graphics_state(),
             palette: TerminalPalette::default(),
             output_queue: VecDeque::new(),
@@ -246,11 +244,12 @@ impl MoshTerminalSession {
                 Err(crossbeam_channel::TryRecvError::Empty) => break,
                 Err(crossbeam_channel::TryRecvError::Disconnected) => {
                     if self.lifecycle.is_running() {
+                        self.finish_display();
                         if let Some(sink) = &self.recording_sink {
                             sink.interrupt();
                         }
                         self.audit_exit(oxideterm_audit::AuditOutcome::Interrupted);
-                        self.graphics_ingress.end_stream();
+
                         self.lifecycle = TerminalLifecycle::Exited(None);
                         self.pending_events.push(TerminalEvent::ChildExited(None));
                         report.mark_changed();
@@ -267,6 +266,23 @@ impl MoshTerminalSession {
                 break;
             }
 
+            if self.lifecycle.is_running()
+                && matches!(
+                    event.value(),
+                    MoshTerminalWorkerEvent::Failed(_) | MoshTerminalWorkerEvent::Closed(_)
+                )
+            {
+                self.finish_display();
+                report.mark_changed();
+                if self
+                    .recording_pending
+                    .as_mut()
+                    .is_some_and(|pending| !pending.flush())
+                {
+                    self.output_queue.push_front(event);
+                    break;
+                }
+            }
             match event.into_inner() {
                 MoshTerminalWorkerEvent::Connected => {
                     // Connected sessions close through the protocol; only pending
@@ -318,9 +334,12 @@ impl MoshTerminalSession {
                     }
                     self.audit_exit(oxideterm_audit::AuditOutcome::Failed);
                     self.reconcile_prediction();
-                    self.graphics_ingress.end_stream();
+
                     self.lifecycle = TerminalLifecycle::Exited(None);
-                    self.feed_transport_output(
+                    display::display_notice(
+                        &mut self.shell_integration,
+                        &self.term,
+                        &mut self.pending_events,
                         format!("\r\nMosh connection failed: {error}\r\n").as_bytes(),
                     );
                     self.pending_events.push(TerminalEvent::ChildExited(None));
@@ -342,7 +361,7 @@ impl MoshTerminalSession {
                         } else {
                             oxideterm_audit::AuditOutcome::Interrupted
                         });
-                        self.graphics_ingress.end_stream();
+
                         self.lifecycle = TerminalLifecycle::Exited(None);
                         self.pending_events.push(TerminalEvent::ChildExited(None));
                         report.mark_changed();
@@ -377,67 +396,39 @@ impl MoshTerminalSession {
     fn feed_transport_output(&mut self, bytes: &[u8]) {
         let processed = apply_terminal_output_processor(&self.output_processor, bytes);
         let bytes = processed.as_ref();
-        let mut term = self.term.lock();
-        let size = TerminalSize {
-            cols: self.resize.cols,
-            rows: self.resize.rows,
-            cell_width: self.resize.cell_width,
-            cell_height: self.resize.cell_height,
-        };
-        self.graphics_ingress.attach_grid(term.graphics_events());
-        let cursor = Cell::new(graphics_cursor_from_term(&term, size));
-        let mut protocol_responses = Vec::new();
-        self.graphics_ingress.advance_ordered(
-            bytes,
-            |segment| match segment {
-                TerminalGraphicsSegment::Terminal(terminal_bytes) => {
-                    if let Some(stream) = self.trigger_stream.as_mut() {
-                        stream.observe_bytes(&terminal_bytes, |matched| {
-                            self.pending_events
-                                .push(TerminalEvent::TriggerMatched(matched));
-                        });
-                    }
-                    let record_output = self.output_events_enabled
-                        || self
-                            .recording_sink
-                            .as_ref()
-                            .is_some_and(oxideterm_audit::RecordingSink::is_enabled);
-                    if record_output {
-                        let (_, recordable) = self.shell_integration.advance_with_recording(
-                            &mut self.parser,
-                            &mut *term,
-                            &terminal_bytes,
-                            |event| self.pending_events.push(event),
-                        );
-                        if !recordable.is_empty() {
-                            if let Some(pending) = &mut self.recording_pending {
-                                pending.output(&recordable);
-                            }
-                            if self.output_events_enabled {
-                                self.pending_events.push(TerminalEvent::Output(recordable));
-                            }
-                        }
-                    } else {
-                        self.shell_integration.advance(
-                            &mut self.parser,
-                            &mut *term,
-                            &terminal_bytes,
-                            |event| self.pending_events.push(event),
-                        );
-                    }
-                    cursor.set(graphics_cursor_from_term(&term, size));
-                }
-                TerminalGraphicsSegment::Event(event) => {
-                    apply_graphics_terminal_event(&mut term, &event);
-                    cursor.set(graphics_cursor_from_term(&term, size));
-                    if let Some(response) = self.graphics.handle_event(event) {
-                        protocol_responses.push(response);
-                    }
+        self.advance_display(Input::Bytes(bytes));
+    }
+
+    fn finish_display(&mut self) {
+        if self.engine.sync_due(true) {
+            self.advance_display(Input::Flush);
+        }
+        self.engine.end_stream();
+    }
+
+    fn advance_display(&mut self, input: Input<'_>) {
+        let protocol_responses = SessionDisplay {
+            shell: &mut self.shell_integration,
+            graphics: &mut self.graphics,
+            events: &mut self.pending_events,
+            triggers: self.trigger_stream.as_mut(),
+            decoder: None,
+            line_endings: None,
+            prompts: None,
+            recording: self.recording_sink.as_ref(),
+            emit_output: self.output_events_enabled,
+        }
+        .dispatch(
+            &mut self.engine,
+            &self.term,
+            self.resize,
+            input,
+            |output| {
+                if let Some(pending) = &mut self.recording_pending {
+                    pending.output(output);
                 }
             },
-            || cursor.get(),
         );
-        drop(term);
         for response in protocol_responses {
             let _ = self.write_protocol_bytes(&response);
         }
@@ -471,7 +462,7 @@ impl MoshTerminalSession {
     }
 
     fn feed_prediction_overlay(&mut self, bytes: &[u8]) {
-        self.parser.advance(&mut *self.term.lock(), bytes);
+        TerminalEngine::apply_local_ansi(&mut *self.term.lock(), bytes);
         self.pending_events.push(TerminalEvent::Wakeup);
     }
 
@@ -600,6 +591,10 @@ impl TerminalSessionBackend for MoshTerminalSession {
 
     fn refresh_process_info(&mut self) {}
 
+    fn pending_output_flush_delay(&self) -> Option<Duration> {
+        self.engine.sync_delay()
+    }
+
     fn read_pending(&mut self) -> bool {
         self.read_pending_with_budget(TerminalDrainBudget::unlimited())
             .changed
@@ -608,6 +603,10 @@ impl TerminalSessionBackend for MoshTerminalSession {
     fn read_pending_with_budget(&mut self, budget: TerminalDrainBudget) -> TerminalDrainReport {
         let started = Instant::now();
         let mut report = self.drain_worker_events_with_budget(budget);
+        if self.engine.sync_due(false) {
+            self.advance_display(Input::Flush);
+            report.mark_changed();
+        }
         while report.events_drained < budget.max_events && !budget.time_exhausted(started) {
             let Ok(event) = self.event_rx.try_recv() else {
                 break;
@@ -715,7 +714,7 @@ impl TerminalSessionBackend for MoshTerminalSession {
         self.reconcile_prediction();
         let grid_changed = self.resize.cols != resize.cols || self.resize.rows != resize.rows;
         self.resize = resize;
-        {
+        let replies = {
             let mut term = self.term.lock();
             term.resize(TerminalSize {
                 cols: resize.cols,
@@ -725,9 +724,10 @@ impl TerminalSessionBackend for MoshTerminalSession {
             });
             self.shell_integration
                 .reflow_command_marks(&term, |event| self.pending_events.push(event));
-            for event in self.graphics_ingress.synchronize_grid() {
-                self.graphics.handle_event(event);
-            }
+            self.engine.sync_graphics(&mut self.graphics)
+        };
+        for reply in replies {
+            self.write_protocol_bytes(&reply)?;
         }
         if grid_changed {
             if let Some(pending) = &mut self.recording_pending {
@@ -860,8 +860,8 @@ impl TerminalSessionBackend for MoshTerminalSession {
 
     fn snapshot_consuming_damage(&self) -> TerminalSnapshot {
         let mut term = self.term.lock();
-        let snapshot = snapshot_from_term(
-            &term,
+        oxideterm_terminal_emulator::convert::snapshot_consuming_damage(
+            &mut term,
             TerminalSize {
                 cols: self.resize.cols,
                 rows: self.resize.rows,
@@ -870,11 +870,7 @@ impl TerminalSessionBackend for MoshTerminalSession {
             },
             &self.graphics,
             &self.palette,
-        );
-        // Reset under the same lock so the stamped snapshot is an exact
-        // baseline and later output accumulates fresh damage.
-        term.reset_damage();
-        snapshot
+        )
     }
 
     fn snapshot_incremental(&self, previous: &TerminalSnapshot) -> TerminalSnapshot {

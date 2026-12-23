@@ -108,6 +108,10 @@ pub struct BrowserPreferences {
     custom_themes: Map<String, Value>,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     keybindings: Map<String, Value>,
+    #[serde(default)]
+    shortcut_priority: ShortcutPriority,
+    #[serde(default)]
+    terminal_actions: std::collections::BTreeSet<String>,
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -167,6 +171,7 @@ struct Terminal {
 #[serde(default)]
 struct CommandBar {
     enabled: bool,
+    show_command_sender: bool,
     current_directory_awareness: bool,
     show_current_directory: bool,
     quick_commands_enabled: bool,
@@ -181,6 +186,7 @@ impl From<&TerminalCommandBarSettings> for CommandBar {
     fn from(s: &TerminalCommandBarSettings) -> Self {
         Self {
             enabled: s.enabled,
+            show_command_sender: s.show_command_sender,
             current_directory_awareness: s.current_directory_awareness,
             show_current_directory: s.show_current_directory,
             quick_commands_enabled: s.quick_commands_enabled,
@@ -303,6 +309,8 @@ impl BrowserPreferences {
             custom_themes: display_palettes(&settings.custom_themes),
             sftp: FileBrowser::from(&settings.sftp),
             keybindings,
+            shortcut_priority: settings.keybindings.priority,
+            terminal_actions: settings.keybindings.terminal_actions.clone(),
         }
     }
 
@@ -377,6 +385,7 @@ impl BrowserPreferences {
         let bar = &mut settings.terminal.command_bar;
         let saved = self.terminal.command_bar;
         bar.enabled = saved.enabled;
+        bar.show_command_sender = saved.show_command_sender;
         bar.current_directory_awareness = saved.current_directory_awareness;
         bar.show_current_directory = saved.show_current_directory;
         bar.quick_commands_enabled = saved.quick_commands_enabled;
@@ -395,6 +404,8 @@ impl BrowserPreferences {
         }
         settings.custom_themes = display_palettes(&self.custom_themes);
         settings.keybindings.overrides = self.keybindings;
+        settings.keybindings.priority = self.shortcut_priority;
+        settings.keybindings.terminal_actions = self.terminal_actions;
         settings.sftp.presentation = self.sftp.presentation;
         settings.sftp.conflict_action = self.sftp.conflict_action;
         settings.sftp.sidebar_view_mode = self.sftp.view_mode;
@@ -478,6 +489,7 @@ mod tests {
         settings.terminal.background_image = Some("oxide-verdant-v1.webp".into());
         settings.terminal.background_enabled = false;
         settings.terminal.background_opacity = 0.41;
+        settings.terminal.command_bar.show_command_sender = false;
         settings.terminal.background_scope = BackgroundScope::Content;
         settings.terminal.background_enabled_tabs = vec!["settings".into(), secret.into()];
         settings
@@ -516,6 +528,7 @@ mod tests {
             Some("oxide-verdant-v1.webp")
         );
         assert!(!restored.terminal.background_enabled);
+        assert!(!restored.terminal.command_bar.show_command_sender);
         assert_eq!(restored.terminal.background_opacity, 0.41);
         assert_eq!(restored.terminal.background_scope, BackgroundScope::Content);
         assert_eq!(restored.terminal.background_enabled_tabs, ["settings"]);

@@ -39,7 +39,7 @@ impl WorkspaceApp {
             });
         }
         if previous_settings.keybindings != settings.keybindings {
-            crate::keybindings::install_context_keybindings(&settings.keybindings.overrides, cx);
+            crate::keybindings::install_keybinding_settings(&settings.keybindings, cx);
             #[cfg(target_os = "macos")]
             {
                 let menus = crate::platform::app_menus(settings);
@@ -47,7 +47,39 @@ impl WorkspaceApp {
                 cx.defer(move |cx| cx.set_menus(menus));
             }
         }
-        install_application_proxy_policy_from_settings(settings, &self.connection_store);
+        let network_changed = previous_settings.network != settings.network;
+        if network_changed {
+            install_application_proxy_policy_from_settings(settings, &self.connection_store);
+        }
+        let previous = &previous_settings.ai.providers;
+        let current = &settings.ai.providers;
+        fn route(
+            p: &serde_json::Value,
+        ) -> (Option<&serde_json::Value>, Option<&serde_json::Value>) {
+            (p.get("id"), p.get("proxy"))
+        }
+        if network_changed || previous.iter().map(route).ne(current.iter().map(route)) {
+            oxideterm_ai::provider_proxy::configure(settings, &self.connection_store);
+            // A password draft belongs to the provider and endpoint where it was entered.
+            if let Some(SettingsInput::AiProxyPassword(index)) = self
+                .settings_workspace
+                .read(cx)
+                .settings_entity_focused_input()
+                && previous.get(index).map(route) != current.get(index).map(route)
+            {
+                self.settings_workspace
+                    .update(cx, |state, cx| state.blur_settings_entity_input(cx));
+            }
+            self.ai.state.update(cx, |ai, _| {
+                for (index, provider) in current.iter().enumerate() {
+                    if (network_changed || previous.get(index).map(route) != Some(route(provider)))
+                        && let Some(id) = oxideterm_ai::provider_id(provider)
+                    {
+                        ai.invalidate_selector_provider_status(&id);
+                    }
+                }
+            });
+        }
         let was_catalog_allowed = previous_settings.ai.model_catalog_sync_enabled
             && !previous_settings.general.effective_offline_mode();
         let is_catalog_allowed =
@@ -107,7 +139,28 @@ impl WorkspaceApp {
         }
         self.i18n
             .set_locale(locale_from_settings(settings.general.language));
-        if previous_settings.terminal.autosuggest != settings.terminal.autosuggest {
+        let local_history = settings.terminal.autosuggest.local_shell_history;
+        if previous_settings.terminal.autosuggest.local_shell_history != local_history {
+            for (file, history) in &self.local_terminal_histories {
+                history.set_local_shell_history(local_history, || file.commands());
+            }
+            if self.active_terminal_kind(cx)
+                == Some(oxideterm_terminal::TerminalSessionKind::LocalPty)
+            {
+                self.terminal_command_sender.update(cx, |sender, cx| {
+                    sender.dismiss_compact_suggestions();
+                    cx.notify();
+                });
+            }
+        }
+        if previous_settings.terminal.autosuggest.save_history
+            != settings.terminal.autosuggest.save_history
+            || previous_settings
+                .terminal
+                .autosuggest
+                .history_retention_days
+                != settings.terminal.autosuggest.history_retention_days
+        {
             self.terminal_history_store.configure(
                 settings.terminal.autosuggest.save_history,
                 settings.terminal.autosuggest.history_retention_days,
@@ -158,6 +211,14 @@ impl WorkspaceApp {
             && !previous_settings.sftp.follow_terminal_directory
         {
             self.maybe_auto_follow_sftp_terminal_directory(None, cx);
+        }
+        if previous_settings.terminal.command_bar.show_command_sender
+            != settings.terminal.command_bar.show_command_sender
+        {
+            let show_command_sender = settings.terminal.command_bar.show_command_sender;
+            self.terminal_command_sender.update(cx, |sender, cx| {
+                sender.set_visible(show_command_sender, cx);
+            });
         }
         if !settings.terminal.command_bar.enabled || !settings.terminal.command_bar.project_tasks {
             // Close stale project task UI when the owning awareness feature is disabled.

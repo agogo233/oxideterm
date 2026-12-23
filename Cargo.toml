@@ -105,6 +105,10 @@ members = [
   "crates/terminal/oxideterm-terminal",
   "crates/terminal/oxideterm-terminal-emulator",
   "crates/terminal/oxideterm-terminal-encoding",
+  "crates/terminal/oxideterm-pty",
+  "crates/terminal/oxideterm-terminal-engine/attributes",
+  "crates/terminal/oxideterm-terminal-engine",
+  "crates/terminal/oxideterm-terminal-engine/core",
   "crates/terminal/oxideterm-terminal-graphics",
   "crates/terminal/oxideterm-terminal-model",
   "crates/terminal/oxideterm-terminal-recording",
@@ -134,10 +138,11 @@ members = [
   "crates/ui/oxideterm-render-policy",
   "crates/ui/oxideterm-theme",
 
-  "crates/vendor/alacritty-terminal",
   "crates/vendor/russh-sftp",
   "crates/vendor/vte",
 ]
+# Keep suppaftp's Docker-based upstream tests outside the application workspace.
+exclude = ["crates/vendor/suppaftp"]
 default-members = ["crates/app/oxideterm-gpui-app"]
 resolver = "2"
 
@@ -145,7 +150,6 @@ resolver = "2"
 zed-xim-ctext = { path = "crates/gpui/xim-ctext" }
 zed-xim-parser = { path = "crates/gpui/xim-parser" }
 zed-xim = { path = "crates/gpui/zed-xim" }
-alacritty_terminal = { path = "crates/vendor/alacritty-terminal" }
 gpui = { path = "crates/gpui/gpui" }
 gpui_platform_apple = { path = "crates/gpui/gpui_apple" }
 gpui_platform_macos = { path = "crates/gpui/gpui_macos" }
@@ -160,13 +164,14 @@ ssh-key = { git = "https://github.com/AnalyseDeCircuit/SSH", rev = "b75c7a5de65e
 # `serialport` pins nix 0.26, which predates loongarch64 ioctl constants.
 nix = { git = "https://github.com/AnalyseDeCircuit/nix", rev = "429ae9ae96ddecfca671848dc73207835801b067" }
 russh-sftp = { path = "crates/vendor/russh-sftp" }
+suppaftp = { path = "crates/vendor/suppaftp" }
 vte = { path = "crates/vendor/vte" }
 
 [workspace.package]
 edition = "2024"
 license = "GPL-3.0-only"
 publish = false
-version = "2.5.6"
+version = "2.5.7"
 
 [workspace.dependencies]
 # Local packages. Opt into defaults at the call site for dependencies shared
@@ -257,6 +262,8 @@ oxideterm-ssh-launch = { path = "crates/connection/oxideterm-ssh-launch" }
 oxideterm-terminal = { path = "crates/terminal/oxideterm-terminal" }
 oxideterm-terminal-emulator = { path = "crates/terminal/oxideterm-terminal-emulator" }
 oxideterm-terminal-encoding = { path = "crates/terminal/oxideterm-terminal-encoding" }
+oxideterm-terminal-engine = { path = "crates/terminal/oxideterm-terminal-engine" }
+oxideterm-terminal-engine-core = { path = "crates/terminal/oxideterm-terminal-engine/core", default-features = false }
 oxideterm-terminal-graphics = { path = "crates/terminal/oxideterm-terminal-graphics" }
 oxideterm-terminal-model = { path = "crates/terminal/oxideterm-terminal-model" }
 oxideterm-terminal-recording = { path = "crates/terminal/oxideterm-terminal-recording" }
@@ -278,7 +285,8 @@ accesskit = { version = "0.24.0", features = ["enumn"] }
 accesskit_macos = "0.26.0"
 accesskit_unix = "0.22.0"
 accesskit_windows = "0.34"
-alacritty_terminal = "0.26.0"
+oxideterm-pty = { path = "crates/terminal/oxideterm-pty" }
+oxideterm-terminal-attributes = { path = "crates/terminal/oxideterm-terminal-engine/attributes", default-features = false }
 agent-client-protocol = { version = "=2.0.0", features = ["unstable"] }
 anyhow = "1.0"
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "notification", "open_uri", "file_chooser", "settings", "trash"] }
@@ -541,9 +549,12 @@ opt-level = "s"
 [profile.release.package]
 # Terminal parsing, grid state, unicode/encoding, triggers, and paint hot paths
 vte = { opt-level = 3 }
-alacritty_terminal = { opt-level = 3 }
+oxideterm-pty = { opt-level = 3 }
+oxideterm-terminal-attributes = { opt-level = 3 }
 oxideterm-terminal = { opt-level = 3 }
 oxideterm-terminal-emulator = { opt-level = 3 }
+oxideterm-terminal-engine = { opt-level = 3 }
+oxideterm-terminal-engine-core = { opt-level = 3 }
 oxideterm-terminal-model = { opt-level = 3 }
 oxideterm-terminal-unicode = { opt-level = 3 }
 oxideterm-terminal-encoding = { opt-level = 3 }
@@ -556,6 +567,8 @@ regex-automata = { opt-level = 3 }
 memchr = { opt-level = 3 }
 aho-corasick = { opt-level = 3 }
 unicode-width = { opt-level = 3 }
+unicode-segmentation = { opt-level = 3 }
+simdutf8 = { opt-level = 3 }
 icy_sixel = { opt-level = 3 }
 
 # GPUI rendering, layout solver, text shaping, and vector rasterization
@@ -681,7 +694,13 @@ opt-level = 2
 [profile.dev.package.vte]
 opt-level = 2
 
-[profile.dev.package.alacritty_terminal]
+[profile.dev.package.oxideterm-pty]
+opt-level = 3
+
+[profile.dev.package.oxideterm-terminal-attributes]
+opt-level = 2
+
+[profile.dev.package.oxideterm-terminal-engine-core]
 opt-level = 2
 
 [profile.dev.package.regex]

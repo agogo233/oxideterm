@@ -132,6 +132,10 @@ RELEASE_DOCUMENTS = (
         "BACKGROUND-ASSETS-LICENSE.md",
     ),
     (
+        THIRD_PARTY_LICENSE_DIR / "ALACRITTY-LICENSE-APACHE",
+        "ALACRITTY-LICENSE-APACHE",
+    ),
+    (
         THIRD_PARTY_LICENSE_DIR / "GPUI-LICENSE-APACHE",
         "GPUI-LICENSE-APACHE",
     ),
@@ -139,6 +143,7 @@ RELEASE_DOCUMENTS = (
         THIRD_PARTY_LICENSE_DIR / "MICROSOFT-TERMINAL-LICENSE-MIT",
         "MICROSOFT-TERMINAL-LICENSE-MIT",
     ),
+    (ROOT_DIR / "crates" / "vendor" / "suppaftp" / "LICENSE-MIT", "SUPPAFTP-LICENSE-MIT"),
     (ROOT_DIR / "NOTICE", "NOTICE"),
     (THIRD_PARTY_LICENSE_DIR / "DISTRO-ICONS-NOTICE.md", "DISTRO-ICONS-NOTICE.md"),
     (THIRD_PARTY_LICENSE_DIR / "CC-BY-SA-3.0.txt", "CC-BY-SA-3.0.txt"),
@@ -1697,7 +1702,8 @@ def write_linux_desktop_file(path: Path, identity: ReleaseIdentity, exec_value: 
                     ]
                 )
                 + ";",
-                "StartupNotify=true",
+                # On X11, Ubuntu Dock can miss focus while waiting for startup notification.
+                "StartupNotify=false",
                 "Actions=safe-render;",
                 "",
                 "[Desktop Action safe-render]",

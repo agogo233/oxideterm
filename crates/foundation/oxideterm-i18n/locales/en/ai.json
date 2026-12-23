@@ -353,7 +353,7 @@
         "get_resource_metrics": "Metrics",
         "list_saved_connections": "Saved Connections",
         "search_saved_connections": "Search Connections",
-        "connect_saved_session": "Connect Saved Session",
+        "connect_saved_session": "Open Saved Connection",
         "connect_saved_connection_by_query": "Connect Saved Connection",
         "get_session_tree": "Session Tree",
         "list_plugins": "List Plugins",
@@ -655,7 +655,12 @@
       "inspect_and_confirm": "Inspect & confirm",
       "deny": "Deny",
       "allow_once": "Allow once",
-      "truncated_hint": "Full details must be reviewed in the AI panel before approving."
+      "collapse": "Collapse",
+      "text_input": "Text · {{bytes}} bytes",
+      "hex_input": "Hex · {{bytes}} bytes",
+      "append_enter": "Append Enter",
+      "no_enter": "No extra Enter",
+      "truncated_hint": "Preview shortened. Inspect the full input before approving."
     }
   }
 }

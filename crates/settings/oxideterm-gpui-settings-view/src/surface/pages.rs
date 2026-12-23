@@ -360,7 +360,8 @@ impl SettingsPageFrame<'_> {
                 };
                 if matches!(
                     section,
-                    TerminalCommandBarControls
+                    TerminalCommandHistory
+                        | TerminalCommandBarControls
                         | TerminalCommandBarFocusHandoff
                         | TerminalCommandBarQuickCommands
                         | TerminalAwarenessControls
@@ -514,6 +515,7 @@ impl SettingsPageFrame<'_> {
                     catalog: &catalog,
                     search: &search,
                     label: &*text,
+                    edit: controls.dispatch.clone(),
                     dispatch: Rc::new(move |request, cx| {
                         action(SettingsPageAction::Keybindings(request), cx)
                     }),
@@ -548,7 +550,7 @@ impl SettingsPageFrame<'_> {
                     cx,
                 )
             }
-            SettingsPageData::Sftp => controls.settings_sftp_section(section, cx),
+            SettingsPageData::Sftp => controls.settings_sftp_section(section, Some(&state), cx),
             SettingsPageData::Ide {
                 remote_agent_installed,
             } => controls.settings_ide_section(
