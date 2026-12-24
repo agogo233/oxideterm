@@ -3106,6 +3106,11 @@ pub struct WindowOptions {
     /// The platform may ignore requests it cannot satisfy.
     pub window_decorations: Option<WindowDecorations>,
 
+    /// On Linux, interpret explicit bounds as visible content and reserve this
+    /// much space per side if the window gets client-side decorations.
+    #[cfg(target_os = "linux")]
+    pub initial_client_inset: Option<Pixels>,
+
     /// Icon image (X11 only)
     pub icon: Option<Arc<image::RgbaImage>>,
 
@@ -3128,6 +3133,8 @@ pub struct WindowOptions {
 #[allow(missing_docs)]
 pub struct WindowParams {
     pub bounds: Bounds<Pixels>,
+    #[cfg(target_os = "linux")]
+    pub initial_client_inset: Option<(WindowDecorations, Pixels)>,
 
     /// The titlebar configuration of the window
     #[cfg_attr(feature = "wayland", allow(dead_code))]
@@ -3245,6 +3252,8 @@ impl Default for WindowOptions {
             app_id: None,
             window_min_size: None,
             window_decorations: None,
+            #[cfg(target_os = "linux")]
+            initial_client_inset: None,
             tabbing_identifier: None,
             use_display_p3: false,
         }

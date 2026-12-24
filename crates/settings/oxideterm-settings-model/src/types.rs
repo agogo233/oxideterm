@@ -116,6 +116,7 @@ pub enum SettingsSelect {
     TerminalMousePriority,
     TerminalRightClickAction,
     TerminalSessionLogFileMode,
+    TerminalSessionLogSizeLimitPolicy,
     TerminalCursorStyle,
     TerminalBellStyle,
     RemoteShellIntegrationMode,

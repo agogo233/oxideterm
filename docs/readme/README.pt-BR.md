@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="../../docs/media/readme-header/pt-BR.png" alt="OxideTerm — Um cliente SSH nativo e gratuito para trabalhar em servidores remotos." width="920">
+<img src="../../docs/media/readme-header/en.png" alt="OxideTerm — Um cliente SSH nativo e gratuito para trabalhar em servidores remotos." width="920">
 
 ---
 
@@ -15,6 +15,7 @@
 [**Baixar**](https://github.com/AnalyseDeCircuit/oxideterm/releases/latest) ·
 [**Documentação**](https://oxideterm.app) ·
 [**Histórico de alterações**](../../.github/release-notes/stable-changelog.md) ·
+[**FAQ**](#faq) ·
 [**Relatar um problema**](https://github.com/AnalyseDeCircuit/oxideterm/issues)
 
 [English](../../README.md) | [简体中文](README.zh-Hans.md) | [繁體中文](README.zh-Hant.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Español](README.es.md) | [Italiano](README.it.md) | [Português](README.pt-BR.md) | [Tiếng Việt](README.vi.md)
@@ -177,7 +178,8 @@ Os itens marcados como *(plugin)* são instalados pelo marketplace de plugins de
 - Controle nativo `tmux -CC` com disposição de painéis e divisórias arrastáveis
 - Grupos de entrada sincronizada e envio de texto ou hexadecimal com ritmo, intervalos e repetições
 - Comandos rápidos com grupos, fixação, parâmetros de texto, escolha ou segredos e regras de visibilidade por host
-- Logs de sessão com modelos de nomes, limites de tamanho e retenção, ANSI opcional; gravações `.cast` com reprodutor integrado
+- [Logs de sessão](../user-guide/en/desktop.md#session-logs) atualizados durante a conexão, com modelos de nomes de arquivo, limites de tamanho e retenção e códigos ANSI opcionais
+- Gravações `.cast` com reprodutor integrado
 - Copiar, recortar e colar nas seleções do Vim, Neovim ou Emacs, localmente e em sessões SSH compatíveis
 - Sequências de Backspace/Delete e codificação de texto por conexão
 
@@ -396,6 +398,23 @@ A [documentação](https://oxideterm.app) cobre o restante. Para compilar, veja 
 - Gravação desativada por padrão, cifrada no dispositivo, excluída da sincronização e sem capturar o que você digita.
 - Notificações e auditoria desativadas por padrão. Quando ativadas, os dados ficam no dispositivo com detalhes sensíveis cifrados e cobrem apenas ações dentro do OxideTerm.
 - Pacotes `.oxide` cifrados com ChaCha20-Poly1305 e chave derivada por Argon2id (256 MB de memória, 4 iterações).
+
+---
+
+<a id="faq"></a>
+
+## Perguntas frequentes (FAQ)
+
+- **O OxideTerm exige conta, telemetria ou IA?**
+  Não. Não há sistema de contas nem telemetria, e o OxideSens AI vem desativado por padrão. Use `--offline` (ou ative o modo offline em Configurações) para desabilitar verificações de atualização, histórico de versões e consultas ao catálogo de plugins em redes isoladas.
+- **Onde as senhas e chaves privadas são armazenadas?**
+  As credenciais ficam no chaveiro do sistema (macOS Keychain, Gerenciador de Credenciais do Windows ou libsecret no Linux), e segredos em memória são zerados ao serem liberados. Arquivos comuns de configuração guardam apenas metadados não sensíveis e referências seguras.
+- **Posso importar meus hosts existentes?**
+  Sim. Importe diretamente de `~/.ssh/config`, SecureCRT, Xshell, Termius, MobaXterm, WindTerm, Electerm, FinalShell, XTerminal, PuTTY e pacotes `.oxide`, com pré-visualização antes de salvar.
+- **O que fazer se a janela não renderizar ou ficar em branco?**
+  Inicie o OxideTerm com `OXIDETERM_RENDER_PROFILE=compatibility` e consulte o [guia de solução de problemas](../user-guide/en/troubleshooting.md) para GPU, Wayland/X11 e IME.
+- **Onde estão as referências de CLI, API de plugins e MCP?**
+  Veja a [referência da CLI](../user-guide/en/cli.md), o [guia de desenvolvimento e API de plugins](../user-guide/en/plugin-development.md), o [guia de IA e MCP](../user-guide/en/ai-and-mcp.md) e o [guia completo do usuário](../user-guide/en/README.md).
 
 ---
 

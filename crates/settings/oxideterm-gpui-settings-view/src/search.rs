@@ -499,6 +499,7 @@ fn settings_search_specs(host: SettingsHost) -> Vec<SettingsSearchEntrySpec> {
                 "settings_view.terminal.session_log_control_sequences",
                 "settings_view.terminal.session_log_retention_days",
                 "settings_view.terminal.session_log_max_file_size",
+                "settings_view.terminal.session_log_size_limit_policy",
                 "settings_view.terminal.session_log_directory",
                 "settings_view.terminal.session_log_directory_template",
             ],
@@ -724,6 +725,10 @@ fn settings_search_specs(host: SettingsHost) -> Vec<SettingsSearchEntrySpec> {
                 "settings_view.connections.host_tools.ports_interval_hint",
                 "settings_view.connections.host_tools.filesystems_interval",
                 "settings_view.connections.host_tools.filesystems_interval_hint",
+                "sidebar.panels.tmux",
+                "sidebar.panels.schedules",
+                "sidebar.panels.packages",
+                "sidebar.panels.redis",
             ],
         ),
         settings_search_entry(

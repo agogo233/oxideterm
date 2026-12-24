@@ -282,10 +282,15 @@ mod terminal_search_tests {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string("/other".into()));
         });
         cx.simulate_keystrokes(&format!("{modifier}-a {modifier}-v"));
-        workspace.read_with(cx, |ws, cx| {
+        workspace.update(cx, |ws, cx| {
             let sender = ws.terminal_command_sender.read(cx);
             assert!(!sender.compact_focused());
             assert_eq!(sender.active_compact_draft(), Some("one\ntwo"));
+            assert_eq!(ws.sftp_view.read(cx).remote_path_input, "/other");
+            assert!(ws.sftp_input_owns_keys(cx));
+            ws.toggle_whole_sidebar(RailSide::Left, cx);
+            assert!(!ws.sftp_input_owns_keys(cx));
+            assert_eq!(ws.sftp_view.read(cx).focused_input(), None);
             assert_eq!(ws.sftp_view.read(cx).remote_path_input, "/other");
         });
     }
@@ -1271,13 +1276,10 @@ impl WorkspaceApp {
         let settings = self.settings_store.settings_mut();
         let entering = !settings.sidebar_ui.zen_mode;
         settings.sidebar_ui.zen_mode = entering;
-        // The exit affordance belongs to zen mode only; both directions reset it
-        // so a pending hover hide can never resurrect it after leaving.
         self.zen_exit.reset();
-        let right_available =
-            self.rails.context_panel == ContextSidebarPanel::HostTools || settings.ai.enabled;
-        self.rails
-            .set_zen_mode(entering, right_available, &self.tokens);
+        self.dismiss_sidebar_overlay(cx);
+        self.restore_sidebar_layout(cx);
+        self.persist_sidebar_settings_store(cx);
         if entering {
             self.clear_ai_sidebar_keyboard_focus(cx);
             const ZEN_HINT_TTL: Duration = Duration::from_millis(2500);
@@ -3319,6 +3321,31 @@ impl WorkspaceApp {
             .map(|id| id.0.to_string())
             .unwrap_or_else(|| pane_id.0.to_string());
         self.stop_capture(pane, session_label, cx);
+    }
+
+    pub(super) fn save_active_terminal_output_to_file(&mut self, cx: &mut Context<Self>) {
+        self.dismiss_terminal_recording_menu();
+        let Some(pane_id) = self.active_pane_id(cx) else {
+            return;
+        };
+        let Some(pane) = self.tab_host.read(cx).panes().get(&pane_id).cloned() else {
+            return;
+        };
+        self.save_terminal_output_for_pane(pane_id, pane, cx);
+    }
+
+    pub(super) fn save_terminal_output_for_pane(
+        &mut self,
+        pane_id: PaneId,
+        pane: Entity<TerminalPane>,
+        cx: &mut Context<Self>,
+    ) {
+        let session_label = self
+            .active_tab(cx)
+            .map(|tab| tab.title.clone())
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(|| pane_id.0.to_string());
+        self.save_terminal_output_to_file(pane, session_label, cx);
     }
 
     fn send_terminal_command_to_pane(

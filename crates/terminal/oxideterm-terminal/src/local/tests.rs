@@ -1131,6 +1131,9 @@ wait"#;
                             shell.advance(parser,term,bytes,|_| {});
                         }
                     }
+                    Dispatch::Flush { parser, term } => {
+                        shell.advance_observed(parser, term, ShellInput::sync_flush(), recording, |_| {});
+                    }
                     Dispatch::Reply(_) => panic!("redraw must stay terminal output"),
                 });
                 assert!(changes.is_empty(), "redraw must not emit graphics");
@@ -2200,6 +2203,25 @@ wait"#;
 
         assert!(first.is_empty());
         assert_eq!(second, b"after");
+
+        // A non-private frame hands off to ANSI instead. The first byte of
+        // ST still belongs to the recording when it ends that same read.
+        let mut ordinary = b"\x1b]999;".to_vec();
+        ordinary.resize(oxideterm_terminal_engine::EDITOR_PROTOCOL_PAYLOAD_LIMIT + 128, b'x');
+        ordinary.push(0x1b);
+        let mut wire = Vec::new();
+        for chunk in [&ordinary[..], b"\\visible"] {
+            let (_, bytes) = integration.advance_with_recording(
+                &mut parser, &mut term, ShellInput::new(chunk, None, None), |_| {},
+            );
+            wire.extend(bytes);
+        }
+        ordinary.extend_from_slice(b"\\visible");
+        assert!(wire == ordinary, "lost bytes during OSC handoff");
+        let snapshot = snapshot_from_term(
+            &term, size, &TerminalGraphicsState::default(), &TerminalPalette::default(),
+        );
+        assert_eq!(snapshot.lines[0].text().trim_end(), "aftervisible");
     }
 
     #[test]

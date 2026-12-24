@@ -3234,8 +3234,9 @@ name = "fernomade-state"
 version = "0.0.0"
 dependencies = [
  "fernomade-wire",
+ "itoa",
  "oxideterm-terminal-engine-core",
- "vt100",
+ "unicode-width",
 ]
 
 [[package]]
@@ -7524,6 +7525,7 @@ dependencies = [
  "oxideterm-portable-runtime",
  "oxideterm-remote-desktop",
  "oxideterm-secret-store",
+ "oxideterm-settings",
  "oxideterm-ssh-launch",
  "parking_lot",
  "pbkdf2 0.12.2",
@@ -8098,6 +8100,7 @@ dependencies = [
  "oxideterm-audit",
  "oxideterm-connection-monitor",
  "oxideterm-editor-core",
+ "oxideterm-gpui-shell",
  "oxideterm-gpui-ui",
  "oxideterm-i18n",
  "oxideterm-settings",
@@ -8434,6 +8437,7 @@ dependencies = [
  "oxideterm-gpui-ui",
  "oxideterm-i18n",
  "oxideterm-notification-center",
+ "oxideterm-settings",
  "oxideterm-theme",
  "oxideterm-workspace",
  "serde",
@@ -9231,6 +9235,7 @@ dependencies = [
 name = "oxideterm-ssh"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "base64 0.22.1",
  "dashmap",
  "dirs 5.0.1",
@@ -9246,6 +9251,7 @@ dependencies = [
  "oxideterm-network-proxy",
  "oxideterm-portable-runtime",
  "oxideterm-security-key",
+ "oxideterm-settings",
  "oxideterm-sftp",
  "oxideterm-topology",
  "oxideterm-x11-forwarding",
@@ -9385,6 +9391,7 @@ dependencies = [
  "base64 0.23.1",
  "bitflags 2.13.2",
  "cursor-icon",
+ "flate2",
  "log",
  "memchr",
  "oxideterm-terminal-attributes",
@@ -9392,9 +9399,9 @@ dependencies = [
  "regex-automata",
  "serde",
  "serde_json",
+ "simdutf8",
  "unicode-segmentation",
  "unicode-width",
- "vte",
  "web-time",
  "zeroize",
 ]
@@ -9466,6 +9473,7 @@ version = "0.1.0"
 dependencies = [
  "criterion 0.5.1",
  "oxideterm-atomic-file",
+ "oxideterm-terminal-engine-core",
  "regex",
  "serde",
  "serde_json",
@@ -14118,26 +14126,6 @@ checksum = "fb067e4cbd1ff067d1df46c9194b5de0e98efd2810bbc95c5d5e5f25a3231150"
 dependencies = [
  "cc",
  "libc",
-]
-
-[[package]]
-name = "vt100"
-version = "0.16.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "054ff75fb8fa83e609e685106df4faeffdf3a735d3c74ebce97ec557d5d36fd9"
-dependencies = [
- "itoa",
- "unicode-width",
- "vte",
-]
-
-[[package]]
-name = "vte"
-version = "0.15.0"
-dependencies = [
- "arrayvec",
- "memchr",
- "simdutf8",
 ]
 
 [[package]]

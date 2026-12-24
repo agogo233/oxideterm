@@ -660,6 +660,52 @@ impl WorkspaceApp {
                     cx.notify();
                 }
             }
+            TerminalPaneEvent::LoginCredentialRequested(id) => {
+                if self.app_lock.locked
+                    || self.active_pane_id(cx) != Some(pane_id)
+                    || self.active_terminal_session_id(cx) != Some(session_id)
+                {
+                    return;
+                }
+                let Some(pane) = self
+                    .tab_host
+                    .read(cx)
+                    .terminal_pane_for_target(pane_id, session_id)
+                else {
+                    return;
+                };
+                let Some(notice) = pane.read(cx).login_confirmation(id) else {
+                    return;
+                };
+                let Some(reference) = &notice.credential else {
+                    return;
+                };
+                let Some(node) = self
+                    .workspace_runtime
+                    .read(cx)
+                    .ssh_terminal_node_id(session_id)
+                else {
+                    return;
+                };
+                if self
+                    .node_router
+                    .runtime_store()
+                    .discovery_origin(&node)
+                    .is_some()
+                    || self.ssh_privilege_scope_id_for_node(&node).as_ref()
+                        != Some(&reference.connection_id)
+                {
+                    notice.cancel();
+                    return;
+                }
+                notice.approve(
+                    oxideterm_gpui_connections::login_actions::resolve_credential(
+                        &self.connection_store,
+                        reference,
+                    )
+                    .unwrap_or_default(),
+                );
+            }
             TerminalPaneEvent::PrivilegePromptSubmitRequested => self
                 .deliver_terminal_pane_interaction(
                     pane_id,
@@ -1398,6 +1444,14 @@ impl WorkspaceApp {
 }
 
 impl PaneHost for WorkspaceApp {
+    fn overlay_visible(&self, window: &Window) -> bool {
+        // Detached panes share the session, but only the main window mounts the rails.
+        self.rails.overlay().is_some()
+            && self
+                .window_registry
+                .handle_for_role(window_registry::WindowRole::Main)
+                .is_some_and(|main| main.window_id() == window.window_handle().window_id())
+    }
     fn mount_pane(
         &mut self,
         _tab: TabId,

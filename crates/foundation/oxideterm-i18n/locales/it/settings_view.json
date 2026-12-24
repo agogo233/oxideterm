@@ -996,7 +996,11 @@
       "page_local": "Locale",
       "font_hint": "Configura caratteri, dimensione, peso, legature e altezza delle righe del terminale.",
       "display_behavior": "Comportamento della visualizzazione",
-      "display_behavior_hint": "Configura margini, scorrimento e codifica del terminale."
+      "display_behavior_hint": "Configura margini, scorrimento e codifica del terminale.",
+      "session_log_size_limit_policy": "Al raggiungimento della dimensione massima",
+      "session_log_size_limit_policy_hint": "Interrompi la registrazione o dividi automaticamente in un nuovo file .log numerato quando viene raggiunto il limite.",
+      "session_log_size_limit_policy_stop": "Interrompi registrazione",
+      "session_log_size_limit_policy_rotate": "Dividi in nuovo file"
     },
     "appearance": {
       "mode": "Modalità aspetto",
@@ -1438,8 +1442,8 @@
         "never": "Non rimuovere mai automaticamente"
       },
       "host_tools": {
-        "title": "Polling strumenti host",
-        "description": "Configura in modo indipendente gli intervalli di ogni strumento di monitoraggio e diagnostica host. Gli intervalli rallentano automaticamente quando la finestra è inattiva.",
+        "title": "Impostazioni predefinite degli strumenti host",
+        "description": "Scegli quali strumenti attivare per impostazione predefinita e con quale frequenza aggiornarli. Puoi modificarli per ogni host nella barra laterale.",
         "monitor_interval": "Monitor di sistema",
         "monitor_interval_hint": "Intervallo di campionamento per CPU, memoria, rete e utilizzo disco.",
         "gpu_interval": "Monitor GPU / NPU",
@@ -1447,7 +1451,7 @@
         "processes_interval": "Processi",
         "processes_interval_hint": "Intervallo di campionamento per la lista processi in tempo reale.",
         "container_interval": "Container",
-        "container_interval_hint": "Intervallo di aggiornamento in background per i container Docker, Podman e nerdctl.",
+        "container_interval_hint": "Intervallo di aggiornamento dell’elenco quando lo strumento Contenitori è visibile.",
         "services_interval": "Servizi",
         "services_interval_hint": "Intervallo opzionale di aggiornamento automatico mentre il pannello Servizi è visibile.",
         "logs_interval": "Log",
@@ -1456,7 +1460,7 @@
         "ports_interval_hint": "Intervallo opzionale di aggiornamento automatico mentre il pannello Porte è visibile.",
         "filesystems_interval": "Filesystem",
         "filesystems_interval_hint": "Intervallo opzionale di aggiornamento automatico mentre il pannello Filesystem è visibile.",
-        "manual": "Disattivato (Manuale)",
+        "manual": "Manuale",
         "seconds": "Ogni {{seconds}} s"
       },
       "idle_timeout": {
