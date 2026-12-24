@@ -29,6 +29,16 @@ fn failure_message(i18n: &I18n, error: &DiscoveryFailure) -> String {
     }
 }
 
+/// The node's current owner decides its tool policy. A host-tool owner left
+/// over from a borrowed manual session must not override the saved connection
+/// the node now belongs to; it only fills in for origins without a profile.
+fn resolve_ssh_tools_profile_id<'a>(
+    origin: &'a NodeOrigin,
+    host_tool_owner: Option<&'a str>,
+) -> Option<&'a str> {
+    origin.ssh_tools_profile_id().or(host_tool_owner)
+}
+
 impl WorkspaceApp {
     pub(in crate::workspace) fn node_allows_sftp(&self, node_id: &NodeId) -> bool {
         self.node_router
@@ -64,12 +74,10 @@ impl WorkspaceApp {
         let mut host_policy_changed = false;
         for node in self.node_router.node_metadata_snapshots() {
             let runtime = self.node_router.runtime_store();
-            let saved = runtime
+            let host_tool_owner = runtime
                 .host_tool_preferences(&node.id)
                 .and_then(|(id, _)| id);
-            let Some(id) = saved
-                .as_deref()
-                .or_else(|| node.origin.ssh_tools_profile_id())
+            let Some(id) = resolve_ssh_tools_profile_id(&node.origin, host_tool_owner.as_deref())
             else {
                 continue;
             };
@@ -498,5 +506,54 @@ impl WorkspaceApp {
             self.reconcile_discovery_sources(cx);
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stale_host_tool_owner_never_overrides_the_current_node_owner() {
+        // A manual session borrowed by another saved connection must follow
+        // the borrower's tool policy, not the leftover manual-session owner.
+        let origin = NodeOrigin::Restored {
+            saved_connection_id: "borrower".to_string(),
+        };
+        assert_eq!(
+            resolve_ssh_tools_profile_id(&origin, Some("leftover-owner")),
+            Some("borrower")
+        );
+    }
+
+    #[test]
+    fn an_unowned_manual_session_keeps_its_host_tool_profile() {
+        // Direct sessions carry no origin profile, so the owner saved from a
+        // temporary profile is their only tool policy source.
+        assert_eq!(
+            resolve_ssh_tools_profile_id(&NodeOrigin::Direct, Some("manual-owner")),
+            Some("manual-owner")
+        );
+    }
+
+    #[test]
+    fn a_node_without_any_profile_is_skipped() {
+        assert_eq!(
+            resolve_ssh_tools_profile_id(&NodeOrigin::Direct, None),
+            None
+        );
+    }
+
+    #[test]
+    fn a_restored_node_resolves_without_a_host_tool_owner() {
+        // host_tool_preferences is not persisted, so restored nodes must
+        // resolve purely from their origin.
+        let origin = NodeOrigin::Restored {
+            saved_connection_id: "restored".to_string(),
+        };
+        assert_eq!(
+            resolve_ssh_tools_profile_id(&origin, None),
+            Some("restored")
+        );
     }
 }
