@@ -300,6 +300,7 @@ impl WorkspaceApp {
             tokens: self.tokens,
             i18n: self.i18n.clone(),
             zen_mode,
+            titlebar_visible: self.window_titlebar_visible(window),
             tabbar_visible: !zen_mode || settings.appearance.zen_mode_keep_tabbar,
             chrome_locked: self.onboarding_disclaimer_locked(),
             chrome_background: self.workspace_chrome_background(self.tokens.ui.shell_bg()),
@@ -528,7 +529,6 @@ impl WorkspaceApp {
         let environment = self.shell_environment(window, cx);
         let zen_mode = environment.zen_mode;
         let tabbar_visible = environment.tabbar_visible;
-        let titlebar_visible = self.window_titlebar_visible(window);
         let effective_titlebar_height = self.window_titlebar_height(window);
         let sidebar_resize_cursor_active =
             self.rails.left.resizing() || self.rails.right.resizing();
@@ -1351,7 +1351,9 @@ impl WorkspaceApp {
                 this.go_to_tab(8, window, cx);
             }))
         });
-        let title_row = titlebar_visible.then(|| self.render_title_bar(window, &environment, cx));
+        let title_row = environment
+            .titlebar_visible
+            .then(|| self.render_title_bar(window, &environment, cx));
         let left_rail = self
             .rails
             .left
