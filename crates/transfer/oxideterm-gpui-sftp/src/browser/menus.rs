@@ -767,16 +767,10 @@ impl SftpBrowserView {
         let ui = self.sftp_ui_metrics();
         let theme = self.tokens.ui;
         let viewport = window.viewport_size();
-        let labels = match (menu.kind, menu.page) {
-            (_, SftpActionMenuPage::Bookmarks) => vec![
-                self.i18n.t("sftp.bookmarks.title"),
-                self.i18n.t("sftp.bookmarks.save_current"),
-                self.i18n.t("sftp.bookmarks.empty"),
-            ],
-            (SftpActionMenuKind::Sidebar, SftpActionMenuPage::Main) => vec![
+        let labels = match menu.kind {
+            SftpActionMenuKind::Sidebar => vec![
                 self.i18n.t("sftp.toolbar.upload_files"),
                 self.i18n.t("sftp.context.new_folder"),
-                self.i18n.t("sftp.bookmarks.title"),
                 self.i18n.t("sftp.elevation.menu_enable"),
                 self.i18n.t("sftp.elevation.menu_exit"),
                 self.i18n.t("sftp.toolbar.open_sftp_console"),
@@ -786,7 +780,7 @@ impl SftpBrowserView {
                 self.i18n.t("sftp.sidebar.pin_server"),
                 self.i18n.t("sftp.toolbar.tree_view"),
             ],
-            (SftpActionMenuKind::Local, SftpActionMenuPage::Main) => vec![
+            SftpActionMenuKind::Local => vec![
                 self.i18n.t("sftp.toolbar.home"),
                 self.i18n.t("sftp.toolbar.show_drives"),
                 self.i18n.t("sftp.toolbar.browse_folder"),
@@ -794,7 +788,7 @@ impl SftpBrowserView {
                 self.i18n.t("sftp.elevation.menu_enable"),
                 self.i18n.t("sftp.elevation.menu_exit"),
             ],
-            (SftpActionMenuKind::Remote, SftpActionMenuPage::Main) => vec![
+            SftpActionMenuKind::Remote => vec![
                 self.i18n.t("sftp.toolbar.home"),
                 self.i18n.t("sftp.context.new_folder"),
                 self.i18n.t("sftp.bookmarks.sync_browsing_toggle"),
@@ -832,43 +826,9 @@ impl SftpBrowserView {
             .flex()
             .flex_col();
 
-        match (menu.kind, menu.page) {
-            (_, SftpActionMenuPage::Bookmarks) => {
-                content = content
-                    .child(self.render_sftp_action_menu_row(
-                        LucideIcon::ChevronLeft,
-                        self.i18n.t("sftp.bookmarks.title"),
-                        None,
-                        false,
-                        false,
-                        false,
-                        has_background,
-                        move |this, _event, _window, cx| {
-                            this.sftp_view().update(cx, |sftp, cx| {
-                                sftp.action_menu = Some(SftpActionMenu {
-                                    page: SftpActionMenuPage::Main,
-                                    ..menu
-                                });
-                                cx.notify();
-                            });
-                        },
-                        cx,
-                    ))
-                    .child(context_menu_separator(&self.tokens));
-                if let Some((save_item, list)) = self.render_sftp_bookmark_sections(
-                    ui.size(SFTP_CONTEXT_MENU_MAX_HEIGHT)
-                        - ui.size(SFTP_CONTEXT_MENU_ITEM_HEIGHT) * 2.0
-                        - SFTP_CONTEXT_MENU_PADDING * 2.0
-                        - 12.0,
-                    has_background,
-                    cx,
-                ) {
-                    content = content.child(save_item).child(list);
-                }
-            }
-            (SftpActionMenuKind::Sidebar, SftpActionMenuPage::Main) => {
-                let pair_mode = self.sftp_pair_primary_remote_id(cx).is_some();
-                let (has_remote, can_elevate, is_elevated, remote_path) = {
+        match menu.kind {
+            SftpActionMenuKind::Sidebar => {
+                let (can_elevate, is_elevated, remote_path) = {
                     let sftp = self.sftp_view().read(cx);
                     let supports_sudo = !cfg!(target_family = "wasm")
                         && matches!(
@@ -876,7 +836,6 @@ impl SftpBrowserView {
                             Some(SftpRemoteId::Node(_) | SftpRemoteId::Standalone(_))
                         );
                     (
-                        sftp.current_remote_id.is_some(),
                         supports_sudo,
                         sftp.remote_elevation.is_some(),
                         sftp.remote_path.clone(),
@@ -911,27 +870,6 @@ impl SftpBrowserView {
                         |this, _event, _window, cx| {
                             this.sftp_view().update(cx, |sftp, cx| {
                                 sftp.open_new_folder_dialog(SftpPane::Remote, None, cx);
-                            });
-                        },
-                        cx,
-                    ))
-                    .child(self.render_sftp_action_menu_row(
-                        LucideIcon::Star,
-                        self.i18n.t("sftp.bookmarks.title"),
-                        Some(SftpActionMenuTrailing::Chevron),
-                        pair_mode || !has_remote,
-                        false,
-                        false,
-                        has_background,
-                        move |this, _event, _window, cx| {
-                            this.bookmarks
-                                .update(cx, |bookmarks, cx| bookmarks.load(cx));
-                            this.sftp_view().update(cx, |sftp, cx| {
-                                sftp.action_menu = Some(SftpActionMenu {
-                                    page: SftpActionMenuPage::Bookmarks,
-                                    ..menu
-                                });
-                                cx.notify();
                             });
                         },
                         cx,
@@ -1074,7 +1012,7 @@ impl SftpBrowserView {
                         cx,
                     ));
             }
-            (SftpActionMenuKind::Local, SftpActionMenuPage::Main) => {
+            SftpActionMenuKind::Local => {
                 let (can_elevate_local, is_local_elevated) = {
                     let sftp = self.sftp_view().read(cx);
                     let supports_sudo = !cfg!(target_family = "wasm")
@@ -1185,7 +1123,7 @@ impl SftpBrowserView {
                         )
                     });
             }
-            (SftpActionMenuKind::Remote, SftpActionMenuPage::Main) => {
+            SftpActionMenuKind::Remote => {
                 let pair_mode = self.sftp_pair_primary_remote_id(cx).is_some();
                 let (
                     is_ssh_node,

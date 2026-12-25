@@ -420,18 +420,10 @@ pub enum SftpActionMenuKind {
     Remote,
 }
 
-/// Active view inside a pane's overflow action popover.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SftpActionMenuPage {
-    Main,
-    Bookmarks,
-}
-
 /// Window-anchored pane action popover opened from the `···` button.
 #[derive(Clone, Copy, Debug)]
 pub struct SftpActionMenu {
     pub kind: SftpActionMenuKind,
-    pub page: SftpActionMenuPage,
     pub x: f32,
     pub y: f32,
 }

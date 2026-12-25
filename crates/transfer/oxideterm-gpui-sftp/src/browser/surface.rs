@@ -172,6 +172,7 @@ impl SftpBrowserView {
                                 cx,
                             ))
                             .child(self.render_sftp_refresh_button(SftpPane::Remote, cx))
+                            .child(self.render_sftp_bookmarks_button(cx))
                             .child(self.render_sftp_more_actions_button(
                                 SftpActionMenuKind::Sidebar,
                                 self.follow_terminal_directory || self.embedded_sftp_pinned,

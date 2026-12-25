@@ -110,7 +110,6 @@ mod tests {
             action_menu,
             Some(SftpActionMenu {
                 kind: SftpActionMenuKind::Sidebar,
-                page: SftpActionMenuPage::Main,
                 x: 0.,
                 y: 0.,
             })

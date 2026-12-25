@@ -662,7 +662,6 @@ impl SftpBrowserView {
                     .is_some_and(|menu| menu.kind == kind);
                 let next = (!already_open).then(|| SftpActionMenu {
                     kind,
-                    page: SftpActionMenuPage::Main,
                     x: f32::from(event.position.x),
                     y: f32::from(event.position.y),
                 });
