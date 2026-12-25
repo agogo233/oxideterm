@@ -74,6 +74,22 @@ impl SftpBrowserView {
         let close_node_id = node_id.clone();
 
         let mut root = div()
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if !this.sidebar_list_focus.is_focused(window) {
+                    return;
+                }
+                let Some(key) = ScrollKey::from_keystroke(&event.keystroke) else {
+                    return;
+                };
+                this.sftp_view().update(cx, |state, cx| {
+                    let tree = state.tree_mode(this.tree_enabled);
+                    if state.navigate_files(SftpPane::Remote, key, tree) {
+                        cx.notify();
+                    }
+                });
+                window.prevent_default();
+                cx.stop_propagation();
+            }))
             .flex_1()
             .min_h(px(0.0))
             .w_full()
@@ -1297,7 +1313,7 @@ impl SftpBrowserView {
                             MouseButton::Left,
                             cx.listener(move |this, _event, _window, cx| {
                                 this.sftp_view().update(cx, |sftp, cx| {
-                                    sftp.input_value_mut(input).clear();
+                                    sftp.clear_pane_filter(pane);
                                     cx.notify();
                                 });
                                 cx.stop_propagation();

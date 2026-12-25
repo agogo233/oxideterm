@@ -9,7 +9,7 @@ use std::{
 };
 
 use foldhash::{
-    HashMap as FastHashMap, HashMapExt, HashSet as FastHashSet, HashSetExt,
+    HashMap as FastHashMap, HashMapExt,
     quality::{FoldHasher, RandomState as CacheKeyHasherState},
 };
 use gpui::{
@@ -31,8 +31,8 @@ use unicode_width::UnicodeWidthStr;
 use zeroize::Zeroizing;
 
 use crate::highlight::{
-    TerminalHighlightForeground, TerminalHighlightLayout, logical_line_overlaps_transient_output,
-    terminal_highlights_for_rows,
+    RuntimeHighlightRule, TerminalHighlightForeground, TerminalHighlightLayout, append_highlights,
+    build_line_with_context, build_runtime_rules, logical_line_overlaps_transient_output,
 };
 use crate::links::*;
 use crate::selection::TerminalSelection;
@@ -46,6 +46,7 @@ use crate::{metrics::*, theme::*};
 mod cell_drawing;
 mod frame;
 mod interaction;
+pub(crate) use interaction::EdgeMask;
 use interaction::{InteractionLayers, PanePaintCache};
 mod rows;
 use frame::{
@@ -121,6 +122,7 @@ pub struct TerminalElement<H> {
     selected_command_mark_id: Option<String>,
     hovered_command_mark_id: Option<String>,
     highlight_rules: Arc<[TerminalHighlightRule]>,
+    compiled_rules: Option<Arc<[RuntimeHighlightRule]>>,
     highlight_rules_signature: u64,
     transient_command_highlight: Option<TransientCommandHighlight>,
     transient_command_highlight_signature: u64,
@@ -172,25 +174,42 @@ pub struct TerminalElementLayout {
     pub cursor: Option<TerminalCursor>,
     pub scrollbar: Option<TerminalScrollbar>,
     cached_rows: Vec<CachedTerminalRowLayout>,
+    cached_background_rows: usize,
+    frame_key: Option<u64>,
+    patch: Option<(u64, Arc<[Range<usize>]>)>,
 }
 
 impl TerminalElementLayout {
+    fn has_edge_exclusions(&self, marks: bool, interaction: &InteractionLayers) -> bool {
+        self.cached_background_rows != 0
+            || !self.backgrounds.is_empty()
+            || !self.highlight_backgrounds.is_empty()
+            || !self.selection_matches.is_empty()
+            || !self.search_matches.is_empty()
+            || !self.selections.is_empty()
+            || !interaction.selections.is_empty()
+            || !interaction.selection_matches.is_empty()
+            || !interaction.search.rects.is_empty()
+            || (marks
+                && self
+                    .command_mark_overlays
+                    .iter()
+                    .any(|o| o.selected || o.hovered))
+    }
+
     fn glyph_edge_exclusions(
         &self,
+        mask: &mut EdgeMask,
         rows: usize,
         cols: usize,
         command_mark_decorations: bool,
         interaction: &InteractionLayers,
-    ) -> Vec<Vec<bool>> {
-        // Mark cells whose backdrop differs from the pane's solid fill. Keep this
-        // outside the cached text layout so selection and search don't reshape text.
-        let mut exclusions = vec![Vec::new(); rows];
-        let mut exclude = |row: usize, col: usize, cells: usize| {
-            if let Some(excluded) = exclusions.get_mut(row) {
-                excluded.resize(cols, false);
-                excluded[col.min(cols)..col.saturating_add(cells).min(cols)].fill(true);
-            }
-        };
+    ) {
+        if !self.has_edge_exclusions(command_mark_decorations, interaction) {
+            mask.reset(0, cols);
+            return;
+        }
+        mask.reset(rows, cols);
         for rect in self
             .backgrounds
             .iter()
@@ -202,23 +221,24 @@ impl TerminalElementLayout {
             .chain(&interaction.selection_matches)
             .chain(&interaction.search.rects)
         {
-            exclude(rect.row, rect.col, rect.cells);
+            mask.exclude(rect.row, rect.col, rect.cells);
         }
-        for cached_row in &self.cached_rows {
-            for rect in &cached_row.layout.backgrounds {
-                exclude(cached_row.row, rect.col, rect.cells);
+        if self.cached_background_rows != 0 {
+            for cached_row in &self.cached_rows {
+                for rect in &cached_row.layout.backgrounds {
+                    mask.exclude(cached_row.row, rect.col, rect.cells);
+                }
             }
         }
         if command_mark_decorations {
             for overlay in &self.command_mark_overlays {
                 if overlay.selected || overlay.hovered {
                     for row in overlay.start_row..=overlay.end_row {
-                        exclude(row, 0, cols);
+                        mask.exclude(row, 0, cols);
                     }
                 }
             }
         }
-        exclusions
     }
 }
 
@@ -239,12 +259,19 @@ pub struct BatchedTextRun {
     pub cells: usize,
     pub style: TextRun,
     pub custom_underline: Option<CustomUnderline>,
+    fit: GridFit,
     cache: Option<Arc<TerminalTextRunCache>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GridFit {
+    Native,
+    JoinedAscii,
+    DoubleCell,
 }
 
 #[derive(Default)]
 struct TerminalTextRunCache {
-    double_cell: bool,
     layout: OnceLock<Option<Arc<LineLayout>>>,
     paint: LinePaintCache,
     braille: Option<Box<paint::BrailleRunCache>>,
@@ -350,7 +377,8 @@ struct TerminalRowTextRun {
     style: TextRun,
     custom_underline: Option<CustomUnderline>,
     transition_key: TerminalTransitionColorKey,
-    cache: Arc<TerminalTextRunCache>,
+    fit: GridFit,
+    cache: Option<Arc<TerminalTextRunCache>>,
 }
 
 struct PendingTerminalRowTextRun {
@@ -364,37 +392,64 @@ struct PendingTerminalRowTextRun {
 }
 
 impl PendingTerminalRowTextRun {
-    fn finish(self, previous: Option<&TerminalRowTextRun>) -> TerminalRowTextRun {
-        let double_cell = self.simple_han && self.cells > 2;
-        let cache = previous
-            .filter(|run| {
-                // `TerminalTextRunCache.layout` depends only on glyph shaping inputs;
-                // `DecorationRun` colors are supplied at paint time and keyed inside `LinePaintCache`.
-                run.col == self.col
-                    && run.cache.double_cell == double_cell
-                    && run.cells == self.cells
-                    && run.text.as_ref() == self.text
-                    && run.style.len == self.style.len
-                    && run.style.font == self.style.font
-                    && run.style.letter_spacing == self.style.letter_spacing
-                    && run.style.underline == self.style.underline
-                    && run.style.strikethrough == self.style.strikethrough
-            })
-            .map(|run| run.cache.clone())
-            .unwrap_or_else(|| {
+    fn finish(
+        mut self,
+        previous: Option<&TerminalRowTextRun>,
+        spare: &mut String,
+        cold: bool,
+    ) -> TerminalRowTextRun {
+        let fit = if self.simple_han && self.cells > 2 {
+            GridFit::DoubleCell
+        } else if self.text.len() == self.cells && self.text.contains(' ') && self.text.is_ascii() {
+            GridFit::JoinedAscii
+        } else {
+            GridFit::Native
+        };
+        let matched = previous.filter(|run| {
+            // `TerminalTextRunCache.layout` depends only on glyph shaping inputs;
+            // `DecorationRun` colors are supplied at paint time and keyed inside `LinePaintCache`.
+            run.col == self.col
+                && run.fit == fit
+                && run.cells == self.cells
+                && run.text.as_ref() == self.text
+                && run.style.len == self.style.len
+                && run.style.font == self.style.font
+                && run.style.letter_spacing == self.style.letter_spacing
+                && run.style.underline == self.style.underline
+                && run.style.strikethrough == self.style.strikethrough
+        });
+        // Cold rows borrow frame-local slots instead of owning prepared batches.
+        // Decorations and braille keep their specialized paint paths.
+        let transient = cold
+            && self.style.underline.is_none()
+            && self.style.strikethrough.is_none()
+            && self.custom_underline.is_none()
+            && (self.text.is_ascii() || fit == GridFit::DoubleCell);
+        let cache = (!transient).then(|| {
+            matched.and_then(|r| r.cache.clone()).unwrap_or_else(|| {
                 Arc::new(TerminalTextRunCache {
-                    double_cell,
                     braille: paint::BrailleRunCache::for_text(&self.text, self.cells),
                     ..Default::default()
                 })
-            });
+            })
+        });
+        // Only new glyph strings need ownership. Reuse the comparison
+        // buffer across unchanged words of the same edited row.
+        let text = if let Some(run) = matched {
+            self.text.clear();
+            *spare = self.text;
+            run.text.clone()
+        } else {
+            SharedString::from(self.text)
+        };
         TerminalRowTextRun {
             col: self.col,
-            text: SharedString::from(self.text),
+            text,
             cells: self.cells,
             style: self.style,
             custom_underline: self.custom_underline,
             transition_key: self.transition_key,
+            fit,
             cache,
         }
     }
@@ -409,36 +464,14 @@ struct CursorOverlay {
     ime_cursor_bounds: Option<Bounds<Pixels>>,
 }
 
-struct TerminalLogicalHighlightLayout {
-    backgrounds: Vec<TerminalRowOffsetRect>,
-    underlines: Vec<TerminalRowOffsetRect>,
-    outlines: Vec<TerminalRowOffsetRect>,
-    foregrounds: FastHashMap<(usize, usize), TerminalHighlightForeground>,
-}
-
-struct TerminalRowOffsetRect {
-    row_offset: usize,
-    col: usize,
-    cells: usize,
-    color: Hsla,
-}
-
-struct TerminalRowLinkLayout {
-    ranges: Vec<TerminalRelativeLinkRange>,
-}
-
-struct TerminalRelativeLinkRange {
-    start_col: usize,
-    end_col: usize,
-    target: SharedString,
-    kind: TerminalLinkKind,
-}
-
 // Wrapped rows share highlight and semantic metadata. Build that metadata once per frame instead
 // of walking and hashing the complete logical line again for every visible physical row.
 struct TerminalLogicalLine {
     range: Range<usize>,
+    context: Option<Arc<oxideterm_terminal_emulator::TerminalLogicalContext>>,
+    transient: bool,
     signature: u64,
+    link_key: TerminalLogicalLinkCacheKey,
 }
 
 struct TerminalLogicalLineIndex {
@@ -466,7 +499,7 @@ struct TerminalLogicalHighlightCacheKey {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
-struct TerminalRowLinkCacheKey {
+struct TerminalLogicalLinkCacheKey {
     signature: u64,
 }
 
@@ -556,7 +589,22 @@ where
     }
 }
 
+struct PointerLine {
+    stamp: u64,
+    range: Range<usize>,
+    links: Arc<Vec<TerminalLinkRange>>,
+    paths: Option<(fn(&str) -> bool, Vec<TerminalLinkRange>)>,
+}
+
+struct RuleSet {
+    source: Arc<[TerminalHighlightRule]>,
+    compiled: Arc<[RuntimeHighlightRule]>,
+    signature: u64,
+}
+
 pub struct TerminalLayoutCache {
+    rules: Option<RuleSet>,
+    pointer: Option<PointerLine>,
     paint: Option<Box<PanePaintCache>>,
     cursor_row: Weak<Vec<TerminalCell>>,
     cursor_columns: Vec<Option<usize>>,
@@ -571,8 +619,8 @@ pub struct TerminalLayoutCache {
         Arc<Vec<oxideterm_terminal_semantic::SemanticSpan>>,
     >,
     semantic_span_count: usize,
-    highlights: RecentCache<TerminalLogicalHighlightCacheKey, Arc<TerminalLogicalHighlightLayout>>,
-    links: RecentCache<TerminalRowLinkCacheKey, Arc<TerminalRowLinkLayout>>,
+    highlights: RecentCache<TerminalLogicalHighlightCacheKey, Arc<TerminalHighlightLayout>>,
+    links: RecentCache<TerminalLogicalLinkCacheKey, Arc<Vec<TerminalLinkRange>>>,
     timestamps: RecentCache<(SharedString, u64), Arc<TerminalTextRunCache>>,
     performance: TerminalLayoutPerformance,
     cache_hits: u64,
@@ -583,6 +631,8 @@ impl Default for TerminalLayoutCache {
     fn default() -> Self {
         Self {
             last_frame: None,
+            rules: None,
+            pointer: None,
             paint: None,
             cursor_row: Weak::new(),
             cursor_columns: Vec::new(),
@@ -654,11 +704,17 @@ impl TerminalLayoutCache {
 
     fn get_or_insert_row_with(
         &mut self,
-        key: TerminalRowLayoutCacheKey,
+        key: Option<TerminalRowLayoutCacheKey>,
         row_id: u64,
         collect_performance_metrics: bool,
-        build: impl FnOnce(Option<&TerminalRowLayout>) -> TerminalRowLayout,
+        build: impl FnOnce(&mut Self, Option<&TerminalRowLayout>) -> TerminalRowLayout,
     ) -> Arc<TerminalRowLayout> {
+        // The frame itself retains these rows for sparse edits and redraws.
+        // Do not evict useful scrollback entries for a cold screenful.
+        let Some(key) = key else {
+            self.record_cache_access(false, collect_performance_metrics);
+            return Arc::new(build(self, None));
+        };
         if let Some(layout) = self.rows.entries.get(&key).cloned() {
             self.record_cache_access(true, collect_performance_metrics);
             return layout;
@@ -669,9 +725,8 @@ impl TerminalLayoutCache {
             .flatten()
             .and_then(|key| self.rows.entries.get(key))
             .cloned();
-        let (layout, _) = self
-            .rows
-            .get_or_insert_with(key.clone(), || Arc::new(build(previous.as_deref())));
+        let layout = Arc::new(build(self, previous.as_deref()));
+        self.rows.insert(key.clone(), layout.clone());
         if row_id != 0 {
             if let Some(previous_key) = self.recent_row_keys.entries.get_mut(&row_id) {
                 *previous_key = key;
@@ -713,8 +768,8 @@ impl TerminalLayoutCache {
         &mut self,
         key: TerminalLogicalHighlightCacheKey,
         collect_performance_metrics: bool,
-        build: impl FnOnce() -> TerminalLogicalHighlightLayout,
-    ) -> Arc<TerminalLogicalHighlightLayout> {
+        build: impl FnOnce() -> TerminalHighlightLayout,
+    ) -> Arc<TerminalHighlightLayout> {
         let (layout, hit) = self
             .highlights
             .get_or_insert_with(key, || Arc::new(build()));
@@ -724,10 +779,10 @@ impl TerminalLayoutCache {
 
     fn get_or_insert_links_with(
         &mut self,
-        key: TerminalRowLinkCacheKey,
+        key: TerminalLogicalLinkCacheKey,
         collect_performance_metrics: bool,
-        build: impl FnOnce() -> TerminalRowLinkLayout,
-    ) -> Arc<TerminalRowLinkLayout> {
+        build: impl FnOnce() -> Vec<TerminalLinkRange>,
+    ) -> Arc<Vec<TerminalLinkRange>> {
         let (layout, hit) = self.links.get_or_insert_with(key, || Arc::new(build()));
         self.record_cache_access(hit, collect_performance_metrics);
         layout
@@ -789,6 +844,8 @@ impl TerminalLayoutCache {
         self.semantic_spans.clear();
         self.semantic_span_count = 0;
         self.links.clear();
+        self.pointer = None;
+        self.rules = None;
         self.timestamps.clear();
         self.performance = TerminalLayoutPerformance::default();
         self.cache_hits = 0;
@@ -904,6 +961,7 @@ impl<H: 'static> TerminalElement<H> {
             selected_command_mark_id: None,
             hovered_command_mark_id: None,
             highlight_rules: Arc::from([]),
+            compiled_rules: None,
             highlight_rules_signature: 0,
             transient_command_highlight: None,
             transient_command_highlight_signature: 0,
@@ -951,8 +1009,32 @@ impl<H: 'static> TerminalElement<H> {
     }
 
     pub fn highlight_rules(mut self, rules: impl Into<Arc<[TerminalHighlightRule]>>) -> Self {
-        self.highlight_rules = rules.into();
-        self.highlight_rules_signature = terminal_highlight_rules_signature(&self.highlight_rules);
+        let rules = rules.into();
+        if rules.is_empty() && self.highlight_rules.is_empty() {
+            return self;
+        }
+        let mut cache = self.layout_cache.as_ref().map(|c| c.borrow_mut());
+        if let Some(hit) = cache
+            .as_ref()
+            .and_then(|c| c.rules.as_ref())
+            .filter(|set| Arc::ptr_eq(&set.source, &rules))
+        {
+            self.compiled_rules = Some(hit.compiled.clone());
+            self.highlight_rules_signature = hit.signature;
+        } else {
+            let compiled: Arc<[RuntimeHighlightRule]> = build_runtime_rules(&rules).into();
+            self.highlight_rules_signature = terminal_highlight_rules_signature(&rules);
+            if let Some(cache) = cache.as_mut() {
+                cache.rules = Some(RuleSet {
+                    source: rules.clone(),
+                    compiled: compiled.clone(),
+                    signature: self.highlight_rules_signature,
+                });
+            }
+            self.compiled_rules = Some(compiled);
+        }
+        self.highlight_rules = rules;
+        drop(cache);
         self
     }
 
@@ -1286,7 +1368,29 @@ impl<H: crate::TerminalCanvasHost> Element for TerminalElement<H> {
         }
         let interaction = &mut layers.interaction;
         let previous_hover = interaction.hover.as_ref().map(|link| link.row);
+        // A layout can be computed without ever being painted. Only the
+        // actual painted predecessor can authorize indexed scene updates.
+        let patch = layout
+            .patch
+            .as_ref()
+            .filter(|(previous, _)| {
+                !same_frame
+                    && Some(*previous) == layers.frame_key
+                    && layers.rows.len() == layout.cached_rows.len()
+            })
+            .map(|(_, ranges)| ranges.as_ref());
+        layers.frame_key = layout.frame_key;
+        let had_overlays = !interaction.selections.is_empty()
+            || !interaction.selection_matches.is_empty()
+            || !interaction.search.rects.is_empty();
         interaction.update(self, visible, !same_frame);
+        let simple_patch = patch.filter(|_| {
+            !had_overlays
+                && interaction.selections.is_empty()
+                && interaction.selection_matches.is_empty()
+                && interaction.search.rects.is_empty()
+                && layout.command_mark_overlays.is_empty()
+        });
         let mut replayed = 0;
         if let Some(input) = &self.input {
             input.sync_viewport(bounds, window);
@@ -1342,22 +1446,65 @@ impl<H: crate::TerminalCanvasHost> Element for TerminalElement<H> {
         let same_geometry = layers.geometry == Some(geometry) && self.transition_colors.is_none();
         let stable = same_frame && same_geometry;
         layers.geometry = self.transition_colors.is_none().then_some(geometry);
-        let previous_edges = if glyph_edge_mode != gpui::GlyphEdgeEnhancement::None
+        let cols = self.snapshot.cols;
+        let rows = self.snapshot.lines.len();
+        let edge_patch = simple_patch.filter(|_| {
+            same_geometry
+                && glyph_edge_mode != gpui::GlyphEdgeEnhancement::None
+                && (layers.edges.matches(rows, cols)
+                    || (layers.edges.is_empty()
+                        && !layout.has_edge_exclusions(self.command_mark_decorations, interaction)))
+        });
+        let mut compare_edges = false;
+        if let Some(ranges) = edge_patch {
+            if !layout.has_edge_exclusions(self.command_mark_decorations, interaction) {
+                layers.edges.reset(0, cols);
+            } else {
+                for row in ranges.iter().cloned().flatten() {
+                    layers.edges.clear_row(row);
+                    for rect in &layout.cached_rows[row].layout.backgrounds {
+                        layers.edges.exclude(row, rect.col, rect.cells);
+                    }
+                }
+                for rect in &layout.highlight_backgrounds {
+                    let i = ranges.partition_point(|range| range.end <= rect.row);
+                    if ranges.get(i).is_some_and(|range| range.start <= rect.row) {
+                        layers.edges.exclude(rect.row, rect.col, rect.cells);
+                    }
+                }
+            }
+        } else if glyph_edge_mode != gpui::GlyphEdgeEnhancement::None
             && (!stable || interaction.damage.iter().any(|&dirty| dirty))
         {
-            let next = layout.glyph_edge_exclusions(
-                self.snapshot.lines.len(),
-                self.snapshot.cols,
+            std::mem::swap(&mut layers.spare_edges, &mut layers.edges);
+            layout.glyph_edge_exclusions(
+                &mut layers.edges,
+                rows,
+                cols,
                 self.command_mark_decorations,
                 interaction,
             );
-            Some(std::mem::replace(&mut layers.edges, next))
-        } else {
-            None
-        };
+            compare_edges = !layers.edges.is_empty() || !layers.spare_edges.is_empty();
+        }
         // A content edit in another row need not evict this row's scene.
         // The base row identity covers shaping/style and its active-input origin.
-        if same_geometry && !same_frame {
+        if let Some(ranges) = simple_patch.filter(|_| {
+            same_geometry
+                && (glyph_edge_mode == gpui::GlyphEdgeEnhancement::None || edge_patch.is_some())
+        }) {
+            interaction.damage.fill(false);
+            for range in ranges {
+                interaction.damage[range.clone()].fill(true);
+            }
+            for row in previous_hover
+                .into_iter()
+                .chain(interaction.hover.as_ref().map(|link| link.row))
+            {
+                if let Some(dirty) = interaction.damage.get_mut(row) {
+                    *dirty = true;
+                }
+            }
+        } else if same_geometry && !same_frame {
             for (i, row) in layout.cached_rows.iter().enumerate() {
                 interaction.damage[row.row] = previous_hover == Some(row.row)
                     || interaction
@@ -1368,12 +1515,15 @@ impl<H: crate::TerminalCanvasHost> Element for TerminalElement<H> {
                         .rows
                         .get(i)
                         .is_none_or(|old| old.as_ptr() != Arc::as_ptr(&row.layout))
-                    || previous_edges
-                        .as_ref()
-                        .is_some_and(|old| old.get(row.row) != layers.edges.get(row.row));
+                    || (compare_edges
+                        && layers.spare_edges.row(row.row) != layers.edges.row(row.row));
             }
         }
-        if !same_frame {
+        if let Some(ranges) = patch {
+            for i in ranges.iter().cloned().flatten() {
+                layers.rows[i] = Arc::downgrade(&layout.cached_rows[i].layout);
+            }
+        } else if !same_frame {
             layers.rows.clear();
             layers.rows.extend(
                 layout
@@ -1382,8 +1532,9 @@ impl<H: crate::TerminalCanvasHost> Element for TerminalElement<H> {
                     .map(|row| Arc::downgrade(&row.layout)),
             );
         }
-        let glyph_edge_exclusions = (glyph_edge_mode != gpui::GlyphEdgeEnhancement::None)
-            .then_some(layers.edges.as_slice());
+        let glyph_edge_exclusions = (glyph_edge_mode != gpui::GlyphEdgeEnhancement::None
+            && !layers.edges.is_empty())
+        .then_some(&layers.edges);
         let row_origin = |row: usize| {
             if horizontal.is_some() && self.snapshot.lines.get(row).is_some_and(|r| r.active_input)
             {
@@ -1472,29 +1623,49 @@ impl<H: crate::TerminalCanvasHost> Element for TerminalElement<H> {
                 for rect in &layout.backgrounds {
                     paint_terminal_rect(rect, row_origin(rect.row), &self.metrics, window);
                 }
-                layers.backgrounds.paint(
-                    window,
-                    1,
-                    |_| stable,
-                    |_, window| {
-                        for cached_row in &layout.cached_rows {
-                            for rect in &cached_row.layout.backgrounds {
+                if layout.cached_background_rows != 0 {
+                    layers.backgrounds.paint(
+                        window,
+                        layout.cached_rows.len(),
+                        |index| {
+                            stable
+                                || (same_geometry
+                                    && !interaction.damage[layout.cached_rows[index].row])
+                        },
+                        |index, window| {
+                            let row = &layout.cached_rows[index];
+                            for rect in &row.layout.backgrounds {
                                 paint_terminal_row_rect(
-                                    cached_row.row,
+                                    row.row,
                                     rect,
                                     transition_colors,
                                     live_terminal_background,
-                                    row_origin(cached_row.row),
+                                    row_origin(row.row),
                                     &self.metrics,
                                     window,
                                 );
                             }
-                        }
-                        for rect in &layout.highlight_backgrounds {
-                            paint_terminal_rect(rect, row_origin(rect.row), &self.metrics, window);
-                        }
-                    },
-                );
+                        },
+                    );
+                }
+                // Highlights stay above all cell backgrounds, including during replay.
+                if !layout.highlight_backgrounds.is_empty() {
+                    layers.highlights.paint(
+                        window,
+                        1,
+                        |_| stable,
+                        |_, window| {
+                            for rect in &layout.highlight_backgrounds {
+                                paint_terminal_rect(
+                                    rect,
+                                    row_origin(rect.row),
+                                    &self.metrics,
+                                    window,
+                                );
+                            }
+                        },
+                    );
+                }
                 for image in layout
                     .images
                     .iter()
@@ -1547,6 +1718,7 @@ impl<H: crate::TerminalCanvasHost> Element for TerminalElement<H> {
                         } else {
                             paint_runs(&layout.text_runs, origin);
                         }
+                        let mut scratch = paint::FrameRunCache::default();
                         replayed = layers.text.paint(
                             window,
                             layout.cached_rows.len(),
@@ -1563,6 +1735,7 @@ impl<H: crate::TerminalCanvasHost> Element for TerminalElement<H> {
                                 paint_cached_text_runs_in_layer(
                                     cached_row.row,
                                     &cached_row.layout.text_runs,
+                                    &mut scratch,
                                     hover,
                                     row_origin(cached_row.row),
                                     &self.metrics,

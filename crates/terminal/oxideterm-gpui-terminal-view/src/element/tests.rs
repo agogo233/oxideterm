@@ -31,6 +31,8 @@ fn row_with_text_and_cursor(absolute_line: i64, text: &str, cursor_col: usize) -
         wrapped: false,
         active_input: true,
         signature: 0,
+        timestamp_signature: None,
+        hints: Default::default(),
     };
     row.refresh_signature();
     row
@@ -48,7 +50,7 @@ fn snapshot(display_offset: usize, lines: Vec<TerminalRow>) -> TerminalSnapshot 
         cursor_shape: TerminalCursorShape::Block,
         display_offset,
         scrollback_lines: display_offset,
-        lines,
+        lines: lines.into(),
         images: Vec::new(),
     }
 }
@@ -162,6 +164,42 @@ fn layout_hit_does_not_repopulate_evicted_classifications() {
     assert!(Arc::ptr_eq(&first[0].1, &second[0].1));
     assert!(cache.semantic_spans.entries.is_empty());
     assert_eq!(cache.semantic_span_count, 0);
+}
+
+#[test]
+fn replacement_frame_paints_urls_without_evicting_scrollback_links() {
+    let mut cache = TerminalLayoutCache::default();
+    cache.links.capacity = 1;
+    let mut terminal = crate::tests::emulator(50, 2);
+    let _ = terminal.feed_bytes(b"https://old.example/docs\r\n");
+    let old = terminal.snapshot();
+    let old_link = cache.link_at(&old, 0, 3, None).unwrap();
+    assert_eq!(old_link.target.as_ref(), "https://old.example/docs");
+    let saved = cache.links.entries.values().next().unwrap().clone();
+    let _ = terminal.feed_bytes(b"\x1b[2J\x1b[Hhttps://new.example/docs\r\nplain output");
+    let mut next = terminal.snapshot();
+    next.lines.mark_replacement();
+    let layout = element(next).layout_for_rows(0..2, Some(&mut cache));
+    let url = &layout.cached_rows[0].layout.text_runs[0];
+    assert_eq!(url.text.as_ref(), "https://new.example/docs");
+    assert!(url.style.underline.is_some());
+    assert!(
+        url.cache.is_some(),
+        "retain decorated layout and paint state"
+    );
+    let plain = &layout.cached_rows[1].layout.text_runs[0];
+    assert_eq!(plain.text.as_ref(), "plain");
+    assert!(
+        plain.cache.is_none(),
+        "one-shot ASCII must not retain a batch"
+    );
+    assert!(
+        cache
+            .links
+            .entries
+            .values()
+            .any(|links| Arc::ptr_eq(&saved, links))
+    );
 }
 
 #[test]
@@ -293,7 +331,7 @@ fn stable_line_identity_keeps_layout_keys_across_grid_movement() {
         original.logical_highlight_cache_key_with_logical_line(original_line, None),
         moved.logical_highlight_cache_key_with_logical_line(moved_line, None)
     );
-    assert_eq!(original.row_link_cache_key(0), moved.row_link_cache_key(0));
+    assert_eq!(original_line.link_key, moved_line.link_key);
 }
 
 #[test]
@@ -392,8 +430,14 @@ fn edited_row_reuses_only_unchanged_runs_with_matching_metrics() {
             .collect::<Vec<_>>(),
         [(0, "alpha"), (6, "bets")]
     );
-    assert!(Arc::ptr_eq(&original[0].cache, &runs[0].cache));
-    assert!(!Arc::ptr_eq(&original[1].cache, &runs[1].cache));
+    assert!(Arc::ptr_eq(
+        original[0].cache.as_ref().expect("retained row cache"),
+        runs[0].cache.as_ref().expect("retained row cache")
+    ));
+    assert!(!Arc::ptr_eq(
+        original[1].cache.as_ref().expect("retained row cache"),
+        runs[1].cache.as_ref().expect("retained row cache")
+    ));
 
     view.selection = Some(TerminalSelection {
         anchor: TerminalGridPoint { line: 0, col: 0 },
@@ -411,13 +455,40 @@ fn edited_row_reuses_only_unchanged_runs_with_matching_metrics() {
         [(0, 4)]
     );
     assert!(Arc::ptr_eq(
-        &runs[0].cache,
-        &selected_row.text_runs[0].cache
+        runs[0].cache.as_ref().expect("retained row cache"),
+        selected_row.text_runs[0]
+            .cache
+            .as_ref()
+            .expect("retained row cache")
     ));
     assert!(Arc::ptr_eq(
-        &runs[1].cache,
-        &selected_row.text_runs[1].cache
+        runs[1].cache.as_ref().expect("retained row cache"),
+        selected_row.text_runs[1]
+            .cache
+            .as_ref()
+            .expect("retained row cache")
     ));
+
+    // Once the cursor leaves, the edited line can batch both words without
+    // moving the selection or reusing the original partial glyph layout.
+    view.snapshot.lines[0].set_active_input(false);
+    let output = view.layout_for_rows(0..1, Some(&mut cache));
+    let [joined] = output.cached_rows[0].layout.text_runs.as_slice() else {
+        panic!("expected one output run");
+    };
+    assert_eq!(
+        (joined.col, joined.cells, joined.text.as_ref()),
+        (0, 10, "alpha bets")
+    );
+    assert_eq!(
+        (output.selections[0].col, output.selections[0].cells),
+        (0, 4)
+    );
+    assert!(!Arc::ptr_eq(
+        runs[0].cache.as_ref().expect("retained row cache"),
+        joined.cache.as_ref().expect("retained row cache")
+    ));
+    view.snapshot.lines[0].set_active_input(true);
 
     view.snapshot.lines[0].cells_mut()[0].fg = TerminalColor::rgb(255, 0, 0);
     view.snapshot.lines[0].refresh_signature();
@@ -427,8 +498,11 @@ fn edited_row_reuses_only_unchanged_runs_with_matching_metrics() {
         gpui::rgb(0xff0000).into()
     );
     assert!(!Arc::ptr_eq(
-        &original[0].cache,
-        &recolored.cached_rows[0].layout.text_runs[0].cache
+        original[0].cache.as_ref().expect("retained row cache"),
+        recolored.cached_rows[0].layout.text_runs[0]
+            .cache
+            .as_ref()
+            .expect("retained row cache")
     ));
 
     let mut previous = recolored;
@@ -445,10 +519,13 @@ fn edited_row_reuses_only_unchanged_runs_with_matching_metrics() {
         let after = resized.cached_rows[0].layout.text_runs.last().unwrap();
         assert_eq!(after.text.as_ref(), "bets");
         assert_eq!(after.style.font, view.metrics.font);
-        assert!(!Arc::ptr_eq(&before.cache, &after.cache));
+        assert!(!Arc::ptr_eq(
+            before.cache.as_ref().expect("retained row cache"),
+            after.cache.as_ref().expect("retained row cache")
+        ));
         previous = resized;
     }
-    let retired = Arc::downgrade(&original[0].cache);
+    let retired = Arc::downgrade(original[0].cache.as_ref().expect("retained row cache"));
     drop(first);
     drop(edited);
     drop(selected);
@@ -591,6 +668,36 @@ fn cached_foreground_colors_survive_a_mixed_hit_and_miss_frame() {
             );
         }
     }
+    // The lowercase expansion of U+0130 must not shift the two matches.
+    view.snapshot.lines[1] = row_with_text_and_cursor(1, "İaA", 3);
+    view = view.transient_command_highlight(Some(TransientCommandHighlight {
+        command_id: "command".into(),
+        query: "a".into(),
+        case_sensitive: false,
+        output_start_global_line: 1,
+        output_end_global_line: Some(1),
+    }));
+    let marked = view.layout_for_rows(0..2, Some(&mut cache));
+    let mut cells = marked
+        .highlight_backgrounds
+        .iter()
+        .filter(|rect| rect.row == 1)
+        .flat_map(|rect| rect.col..rect.col + rect.cells)
+        .collect::<Vec<_>>();
+    cells.sort_unstable();
+    assert_eq!(cells, [1, 2]);
+    view = view.transient_command_highlight(None);
+    let cleared = view.layout_for_rows(0..2, Some(&mut cache));
+    assert!(Arc::ptr_eq(
+        &marked.cached_rows[0].layout,
+        &cleared.cached_rows[0].layout
+    ));
+    assert!(
+        cleared
+            .highlight_backgrounds
+            .iter()
+            .all(|rect| rect.row != 1)
+    );
 }
 
 #[test]
@@ -600,8 +707,14 @@ fn stable_row_reuses_text_cache_but_style_changes_replace_it() {
     let mut cache = TerminalLayoutCache::default();
     let first = stable.layout_for_rows(0..1, Some(&mut cache));
     let second = stable.layout_for_rows(0..1, Some(&mut cache));
-    let first_cache = &first.cached_rows[0].layout.text_runs[0].cache;
-    let second_cache = &second.cached_rows[0].layout.text_runs[0].cache;
+    let first_cache = first.cached_rows[0].layout.text_runs[0]
+        .cache
+        .as_ref()
+        .expect("retained row cache");
+    let second_cache = second.cached_rows[0].layout.text_runs[0]
+        .cache
+        .as_ref()
+        .expect("retained row cache");
     assert!(Arc::ptr_eq(first_cache, second_cache));
 
     let mut changed_row = row;
@@ -610,7 +723,10 @@ fn stable_row_reuses_text_cache_but_style_changes_replace_it() {
     changed_row.refresh_signature();
     let changed = element(snapshot(0, vec![changed_row]));
     let changed_layout = changed.layout_for_rows(0..1, Some(&mut cache));
-    let changed_cache = &changed_layout.cached_rows[0].layout.text_runs[0].cache;
+    let changed_cache = changed_layout.cached_rows[0].layout.text_runs[0]
+        .cache
+        .as_ref()
+        .expect("retained row cache");
     assert!(!Arc::ptr_eq(first_cache, changed_cache));
 
     let retired = Arc::downgrade(first_cache);
@@ -651,11 +767,28 @@ fn glyph_edge_enhancement_excludes_selection_in_both_paint_layouts() {
         view.layout_for_rows(0..1, None),
         view.layout_for_rows(0..1, Some(&mut cache)),
     ] {
+        let mut edges = EdgeMask::default();
+        layout.glyph_edge_exclusions(&mut edges, 1, 5, false, &InteractionLayers::default());
         assert_eq!(
-            layout.glyph_edge_exclusions(1, 5, false, &InteractionLayers::default()),
-            vec![vec![false, true, true, false, false]]
+            (0..5)
+                .map(|c| edges.coverage(0, c, 1).0)
+                .collect::<Vec<_>>(),
+            [false, true, true, false, false]
         );
+        assert_eq!(edges.coverage(0, 0, 5), (true, true));
     }
+    // A highlight may cross both a word boundary and column 256.
+    let mut edges = EdgeMask::default();
+    edges.reset(2, 320);
+    edges.exclude(0, 63, 201);
+    assert_eq!(edges.coverage(0, 63, 201), (true, false));
+    assert_eq!(edges.coverage(0, 62, 2), (true, true));
+    assert_eq!(edges.coverage(0, 263, 2), (true, true));
+    assert_eq!(edges.coverage(1, 0, 320), (false, true));
+    view.selection = None;
+    view.layout()
+        .glyph_edge_exclusions(&mut edges, 1, 5, false, &InteractionLayers::default());
+    assert!(edges.is_empty());
 }
 
 #[test]
@@ -991,6 +1124,68 @@ fn frame_layout_cache_reuses_unchanged_frames_and_invalidates_on_layout_changes(
     cache.borrow_mut().clear();
     let after_clear = view.cached_layout_for_bounds(bounds);
     assert!(!Arc::ptr_eq(&edited, &after_clear));
+
+    // A sparse edit must keep the old frame readable and must not carry
+    // an earlier frame forward if a producer update skipped painting.
+    let mut terminal = crate::tests::emulator(16, 6);
+    let _ = terminal.feed_bytes(b"keep\r\nold\r\ntail\x1b[2;1H");
+    let mut pane = element(terminal.snapshot())
+        .layout_cache(Rc::new(RefCell::new(TerminalLayoutCache::default())));
+    let bounds = Bounds::new(point(px(0.), px(0.)), size(px(320.), px(400.)));
+    let original = pane.cached_layout_for_bounds(bounds);
+    let _ = terminal.feed_bytes(b"new");
+    pane.snapshot = terminal.incremental_snapshot(&pane.snapshot);
+    assert_eq!(
+        pane.snapshot
+            .lines
+            .layout_edit(&(0..6))
+            .map(|edit| edit.ranges.as_ref()),
+        Some(&[1..2][..])
+    );
+    let current = pane.cached_layout_for_bounds(bounds);
+    assert_eq!(
+        original.cached_rows[1].layout.text_runs[0].text.as_ref(),
+        "old"
+    );
+    assert_eq!(
+        current.cached_rows[1].layout.text_runs[0].text.as_ref(),
+        "new"
+    );
+    assert!(Arc::ptr_eq(
+        &original.cached_rows[0].layout,
+        &current.cached_rows[0].layout
+    ));
+    // Two distant edits must not invalidate the intervening row, even if
+    // the cursor finishes on the original active line.
+    let _ = terminal.feed_bytes(b"\x1b[1;1HKEPT\x1b[5;1Hfive\x1b[2;4H");
+    pane.snapshot = terminal.incremental_snapshot(&pane.snapshot);
+    let sparse = pane.cached_layout_for_bounds(bounds);
+    assert_eq!(sparse.patch.as_ref().unwrap().1.as_ref(), &[0..1, 4..5]);
+    assert_eq!(
+        sparse.cached_rows[0].layout.text_runs[0].text.as_ref(),
+        "KEPT"
+    );
+    assert_eq!(
+        sparse.cached_rows[4].layout.text_runs[0].text.as_ref(),
+        "five"
+    );
+    assert!(Arc::ptr_eq(
+        &current.cached_rows[1].layout,
+        &sparse.cached_rows[1].layout
+    ));
+    let _ = terminal.feed_bytes(b"\x1b[1;1Hmark");
+    let skipped = terminal.incremental_snapshot(&pane.snapshot);
+    let _ = terminal.feed_bytes(b"\x1b[3;1HDONE");
+    pane.snapshot = terminal.incremental_snapshot(&skipped);
+    let latest = pane.cached_layout_for_bounds(bounds);
+    assert_eq!(
+        latest.cached_rows[0].layout.text_runs[0].text.as_ref(),
+        "mark"
+    );
+    assert_eq!(
+        latest.cached_rows[2].layout.text_runs[0].text.as_ref(),
+        "DONE"
+    );
 }
 
 #[test]

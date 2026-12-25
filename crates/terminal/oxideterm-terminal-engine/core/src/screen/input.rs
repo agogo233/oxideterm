@@ -708,9 +708,7 @@ impl<T: EventListener> Term<T> {
         self.grid.cursor.input_needs_wrap = end == columns;
         self.grid.cursor.point.column = Column(end.min(columns - 1));
         if self.mode.contains(TermMode::GRAPHEME_CLUSTER) {
-            let last = Column(end - 1);
-            let spacer = self.grid[point.line].cell(last).flags.contains(Flags::WIDE_CHAR_SPACER);
-            self.record_grapheme_anchor(point.line, last - usize::from(spacer));
+            self.record_grapheme_anchor(point.line, Column(end - line.final_width()));
         }
     }
 
@@ -775,11 +773,7 @@ impl<T: EventListener> Term<T> {
         // belong to this batch; ordinary CSI will revisit the remainder.
         if let Some(observer) = observer {
             for (range, _) in &records {
-                for (text, _) in &spans[range.clone()] {
-                    observer.text(text, true);
-                }
-                observer.control(b'\r');
-                observer.control(b'\n');
+                observer.styled_line(&spans[range.clone()]);
             }
         }
         let first = at(0);

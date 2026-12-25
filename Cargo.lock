@@ -8745,6 +8745,7 @@ name = "oxideterm-modem-transfer"
 version = "0.1.0"
 dependencies = [
  "criterion 0.5.1",
+ "simdutf8",
  "thiserror 2.0.20",
 ]
 
@@ -9135,6 +9136,7 @@ dependencies = [
  "oxideterm-environment",
  "oxideterm-plugin-manifest",
  "oxideterm-portable-runtime",
+ "oxideterm-remote-desktop",
  "oxideterm-render-policy",
  "oxideterm-terminal-semantic",
  "serde",
@@ -9237,6 +9239,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "bytes",
  "dashmap",
  "dirs 5.0.1",
  "futures-util",
@@ -9520,6 +9523,7 @@ dependencies = [
  "base64 0.22.1",
  "flate2",
  "md5 0.7.0",
+ "memchr",
  "parking_lot",
  "regex",
  "serde",

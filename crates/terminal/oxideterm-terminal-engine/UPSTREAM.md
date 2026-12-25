@@ -103,6 +103,12 @@ Paths below are relative to [Engine Core](core/).
   the interpreter owns defaults and grouped parameter semantics. Styled
   records write one row at a time. Damage tracks the touched row interval;
   snapshot reuse across scroll checks the original row and its revision.
+- T5–T9: the screen exposes a display stamp distinct from transport activity.
+  Partial damage preserves inclusive column bounds through snapshot planning.
+  Grid history tracks direct edits and reflow separately from append-only
+  growth, allowing the emulator to reuse a wrapped prefix without walking
+  the archived cells. Cursor-only updates retain the row revision table.
+  The session and GPUI layers own scheduling and replay, not the grid.
 - `src/screen/handler.rs` reports saved-history clears at semantic dispatch,
   not via an independent raw CSI search. Indexed CRLF batches feed one scroll
   writer for ASCII and Unicode. E17 shares the measured prefix with fresh
@@ -160,6 +166,33 @@ Paths below are relative to [Engine Core](core/).
   restores writable rows and compacts completed history rows during reflow.
 - Terminal snapshot, text extraction, search, and line-length readers use logical
   row iteration instead of assuming that history is a contiguous cell slice.
+- Plain ASCII and UTF-8 history can supply display characters and wide-cell
+  markers directly. Styled, clipped, and repeated nonblank rows retain general
+  cell decoding. The line measurement retains the final glyph width for
+  grapheme anchoring. Two-byte spacing letters share a mask lookup across
+  the byte and scalar paths; marks and prepend characters stay on the
+  grapheme-aware path. The append writer consumes even short uniform ASCII
+  and wide runs once, and accepts adjacent two-byte spacing letters without
+  a separate width pass. Grapheme and right-margin fallbacks remain in place.
+- Default ASCII and UTF-8 rows append directly into shared history segments
+  published once per scroll. Edits detach only their row; eviction recycles
+  only unshared storage. Width and placeholder summaries accumulate as rows
+  enter history. Sealing checks row identities, revisions and width before
+  reuse; reflow or edits can require a fresh measurement. UTF-8 summaries
+  locate wide spacers and possible Kitty markers by byte, counting columns
+  only between hits. Styled cells retain the general packing path. The ring
+  moves only retiring rows. On 64-bit targets parser threads reserve blocks of
+  globally unique row identities instead of updating a shared counter per row.
+- Local PTY and SSH consumers reuse the transport's UTF-8 and escape
+  classification for the original slice only. Private or partial CSI, pending
+  graphics state, and transformed input still go through normal ingress.
+  Plain ASCII records need only the ASCII prompt delimiter check.
+- A complete SGR record reaches observers as borrowed spans. Empty graphics
+  event queues skip locking while preserving the order of committed changes.
+- Damage reset establishes the cursor baseline even after a full capture
+  without a preceding damage query, so the next edit includes its first cell.
+- Kitty keyboard mode pushes evict the oldest keyboard mode at the depth limit,
+  independently of the title stack. Both stacks keep their original limits.
 - `src/history/mod.rs` adds eight-byte history cells (character, all flags,
   and a row-local attribute index). Exact colors and `CellExtra` values are shared
   without quantization. Repeated-tail compression remains available in both

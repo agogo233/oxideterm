@@ -45,14 +45,43 @@ impl SftpWorkspaceEntity {
         }
     }
 
+    pub(crate) fn clear_pane_filter(&mut self, pane: SftpPane) {
+        let input = match pane {
+            SftpPane::Local => SftpInput::LocalFilter,
+            SftpPane::Remote => SftpInput::RemoteFilter,
+        };
+        self.input_value_mut(input).clear();
+        self.ime_overrides.remove(&input);
+    }
+
+    // Reset at navigation time, not when the listing arrives: the user may
+    // already be filtering the destination while it loads.
+    pub(crate) fn set_browser_directory(&mut self, pane: SftpPane, path: String) {
+        let (current, input) = match pane {
+            SftpPane::Local => (&mut self.local_path, &mut self.local_path_input),
+            SftpPane::Remote => (&mut self.remote_path, &mut self.remote_path_input),
+        };
+        let same_directory = if pane == SftpPane::Local && self.pair_primary_remote_id.is_none() {
+            Path::new(current.as_str()) == Path::new(&path)
+        } else {
+            // An unresolved login directory ("") is distinct from the root ("/").
+            current.is_empty() == path.is_empty()
+                && current.trim_end_matches('/') == path.trim_end_matches('/')
+        };
+        input.clone_from(&path);
+        *current = path;
+        if !same_directory {
+            self.clear_pane_filter(pane);
+        }
+    }
+
     pub(crate) fn apply_local_listing(&mut self, path: String, files: Vec<SftpFileEntry>) {
         self.cancel_local_listing();
         self.local_completion_task = None;
         self.completion_selection.remove(&SftpPane::Local);
         self.local_path_completion.dismiss();
         // Preserve the horizontal breadcrumb position when navigating through a long path.
-        self.local_path = path.clone();
-        self.local_path_input.clone_from(&path);
+        self.set_browser_directory(SftpPane::Local, path);
         self.editing_local_path = false;
         self.local_files = files;
         self.local_selected.clear();
@@ -64,8 +93,7 @@ impl SftpWorkspaceEntity {
     pub fn apply_pair_primary_path(&mut self, path: String) {
         self.completion_selection.remove(&SftpPane::Local);
         self.local_path_completion.dismiss();
-        self.local_path = normalize_remote_path(&path);
-        self.local_path_input.clone_from(&self.local_path);
+        self.set_browser_directory(SftpPane::Local, normalize_remote_path(&path));
         self.editing_local_path = false;
         self.local_selected.clear();
         self.local_last_selected = None;
@@ -77,8 +105,7 @@ impl SftpWorkspaceEntity {
         self.remote_path_completion.dismiss();
         self.completion_selection.remove(&SftpPane::Remote);
         // Preserve the horizontal breadcrumb position when navigating through a long path.
-        self.remote_path = path.clone();
-        self.remote_path_input = path;
+        self.set_browser_directory(SftpPane::Remote, path);
         self.editing_remote_path = false;
         self.remote_selected.clear();
         self.remote_last_selected = None;
@@ -187,12 +214,12 @@ impl SftpWorkspaceEntity {
             self.tree_selected = None;
         }
         self.clear_context_menu_immediately();
-        let range_names = self.ordered_file_names(pane);
+        let range_names = modifiers.shift.then(|| self.ordered_file_names(pane));
         let (selected, last_selected) = match pane {
             SftpPane::Local => (&mut self.local_selected, &mut self.local_last_selected),
             SftpPane::Remote => (&mut self.remote_selected, &mut self.remote_last_selected),
         };
-        if modifiers.shift
+        if let Some(range_names) = range_names
             && let Some(last) = last_selected.as_ref()
             && let (Some(start), Some(end)) = (
                 range_names.iter().position(|item| item == last),
@@ -216,59 +243,49 @@ impl SftpWorkspaceEntity {
         *last_selected = Some(name);
     }
 
-    pub fn move_selection(&mut self, pane: SftpPane, delta: isize) -> bool {
-        let names = self.ordered_file_names(pane);
-        if names.is_empty() {
-            return false;
-        }
-        let current = self
-            .selected_names(pane)
-            .first()
-            .and_then(|name| names.iter().position(|candidate| candidate == name))
-            .unwrap_or(if delta > 0 { names.len() - 1 } else { 0 });
-        let next = if delta > 0 {
-            (current + 1) % names.len()
-        } else if current == 0 {
-            names.len() - 1
-        } else {
-            current - 1
-        };
-        let name = names[next].clone();
-        let selected_names = self.selected_names(pane);
-        let last_selected = match pane {
-            SftpPane::Local => self.local_last_selected.as_ref(),
-            SftpPane::Remote => self.remote_last_selected.as_ref(),
-        };
-        if selected_names.len() == 1
-            && selected_names.first() == Some(&name)
-            && last_selected == Some(&name)
+    pub(crate) fn navigate_files(&mut self, pane: SftpPane, key: ScrollKey, tree: bool) -> bool {
+        if self.pane_loading(pane)
+            || self.context_menu.is_some()
+            || self.dialog.is_some()
+            || self.focused_input.is_some()
         {
             return false;
         }
-        match pane {
-            SftpPane::Local => {
-                self.local_selected.clear();
-                self.local_selected.insert(name.clone());
-                self.local_last_selected = Some(name);
-                scroll_tauri_virtual_list_to_index(
-                    &self.local_file_scroll,
-                    next,
-                    sftp_file_list_virtual_spec(self.file_row_height),
-                    TauriVirtualScrollAlign::Nearest,
-                );
-            }
-            SftpPane::Remote => {
-                self.remote_selected.clear();
-                self.remote_selected.insert(name.clone());
-                self.remote_last_selected = Some(name);
-                scroll_tauri_virtual_list_to_index(
-                    &self.remote_file_scroll,
-                    next,
-                    sftp_file_list_virtual_spec(self.file_row_height),
-                    TauriVirtualScrollAlign::Nearest,
-                );
-            }
+        let spec = sftp_file_list_virtual_spec(self.file_row_height);
+        if tree {
+            let rows = self.flatten_sftp_tree_rows();
+            let current = rows
+                .iter()
+                .position(|row| Some(&row.entry.path) == self.tree_selected.as_ref());
+            let Some(next) =
+                key.navigate_rows(&self.remote_file_scroll, spec, current, rows.len(), true)
+            else {
+                return false;
+            };
+            self.select_tree_file(rows[next].entry.path.clone());
+            return true;
         }
+
+        let data = self.browser_list_data(pane);
+        let indices = oxideterm_sftp::browser_files::sftp_sorted_filtered_indices(
+            data.files,
+            data.filter,
+            data.sort_field,
+            data.sort_direction,
+        );
+        // Match the original arrow behavior: start at the first visible
+        // selection, not the anchor of a possibly reversed range.
+        let current = indices
+            .iter()
+            .position(|&i| data.selected.contains(&data.files[i].name));
+        let Some(next) = key.navigate_rows(data.scroll, spec, current, indices.len(), true) else {
+            return false;
+        };
+        self.select_file(
+            pane,
+            data.files[indices[next]].name.clone(),
+            gpui::Modifiers::default(),
+        );
         true
     }
 
@@ -428,30 +445,6 @@ impl SftpWorkspaceEntity {
         self.remote_selected.clear();
         self.remote_last_selected = None;
         self.tree_selected = Some(path);
-    }
-
-    pub fn move_tree_selection(&mut self, delta: isize) -> bool {
-        let rows = self.flatten_sftp_tree_rows();
-        if rows.is_empty() {
-            return false;
-        }
-        let current = rows
-            .iter()
-            .position(|row| Some(&row.entry.path) == self.tree_selected.as_ref());
-        let next = match current {
-            Some(index) if delta > 0 => (index + 1) % rows.len(),
-            Some(0) | None if delta < 0 => rows.len() - 1,
-            Some(index) => index - 1,
-            None => 0,
-        };
-        self.select_tree_file(rows[next].entry.path.clone());
-        scroll_tauri_virtual_list_to_index(
-            &self.remote_file_scroll,
-            next,
-            sftp_file_list_virtual_spec(self.file_row_height),
-            TauriVirtualScrollAlign::Nearest,
-        );
-        true
     }
 
     /// The directory represented by the visible tree focus. A selected file

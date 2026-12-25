@@ -404,6 +404,19 @@ enum TerminalSchedulerWake {
     Maintenance,
 }
 
+fn background_drain(kind: TerminalSessionKind) -> bool {
+    matches!(
+        kind,
+        TerminalSessionKind::Serial
+            | TerminalSessionKind::Ble
+            | TerminalSessionKind::Telnet
+            | TerminalSessionKind::Mosh
+            | TerminalSessionKind::ContainerExec
+            | TerminalSessionKind::Et
+            | TerminalSessionKind::SftpConsole
+    )
+}
+
 fn terminal_output_coalescing_delay(
     kind: TerminalSessionKind,
     wake: TerminalSchedulerWake,
@@ -531,6 +544,8 @@ pub struct TerminalPane {
     cursor_trail: Rc<RefCell<crate::cursor_trail::CursorTrailState>>,
     snapshot: TerminalSnapshot,
     render_mode: TermMode,
+    render_transport: render::RenderTransport,
+    render_retry: std::cell::Cell<bool>,
     snapshot_dirty: bool,
     render_cache_visible: bool,
     snapshot_deferred_since: Option<Instant>,
@@ -742,7 +757,6 @@ pub(crate) enum TerminalContextSubmenu {
     CopyEdit,
     Commands,
     SessionView,
-    Encoding,
 }
 
 #[derive(Clone, Debug)]
@@ -979,7 +993,40 @@ fn reconcile_snapshot_line_ids_from_sources(
     previous_sources: &[&TerminalSnapshot],
     next_line_id: &mut u64,
 ) {
-    if snapshot.lines.iter().all(|row| row.line_id != 0) {
+    let Some(missing) = snapshot.lines.iter().position(|row| row.line_id == 0) else {
+        return;
+    };
+    // A one-row scroll normally exposes just the last row. Resolve that
+    // single identity without building two viewport maps and a used-ID set.
+    if let [previous] = previous_sources
+        && snapshot.lines[missing + 1..]
+            .iter()
+            .all(|row| row.line_id != 0)
+    {
+        let next = &snapshot.lines[missing];
+        let moved = (next.source_id != 0)
+            .then(|| {
+                previous
+                    .lines
+                    .iter()
+                    .rev()
+                    .find(|old| old.line_id != 0 && old.source_id == next.source_id)
+            })
+            .flatten()
+            .filter(|old| old.absolute_line > next.absolute_line);
+        let inherited = moved
+            .or_else(|| {
+                previous
+                    .lines
+                    .iter()
+                    .rev()
+                    .find(|old| old.line_id != 0 && old.absolute_line == next.absolute_line)
+                    .filter(|old| old.source_id == next.source_id)
+            })
+            .map(|old| old.line_id)
+            .filter(|id| !snapshot.lines.iter().any(|row| row.line_id == *id));
+        snapshot.lines[missing].line_id =
+            inherited.unwrap_or_else(|| take_snapshot_line_id(next_line_id));
         return;
     }
 
@@ -1430,9 +1477,41 @@ impl TerminalPane {
                     _ => backend_activity_closed,
                 };
 
+                // One bounded turn per pane. Await it before consuming its
+                // events or taking another wake; never keep an idle session alive.
+                let drained = if background_drain(session_kind) {
+                    let Ok((session, budget)) = weak.update(cx, |this, _| {
+                        (Arc::downgrade(&this.terminal), this.next_drain_budget())
+                    }) else {
+                        break;
+                    };
+                    cx.background_executor()
+                        .spawn(async move {
+                            let owner = session.upgrade()?;
+                            let mut terminal = owner.lock();
+                            let generation = terminal.backend_generation();
+                            let report = terminal.read_pending_with_budget(budget);
+                            Some((session, generation, report))
+                        })
+                        .await
+                } else {
+                    None
+                };
                 let Ok((next_maintenance_interval, next_activity_receiver)) =
                     weak.update(cx, |this, cx| {
-                        this.tick(cx);
+                        if let Some((owner, generation, report)) = drained {
+                            if owner.as_ptr() == Arc::as_ptr(&this.terminal)
+                                && generation == this.terminal.lock().backend_generation()
+                            {
+                                this.finish_tick(report, cx);
+                            } else {
+                                this.wake_terminal_scheduler();
+                            }
+                        } else if background_drain(session_kind) {
+                            this.wake_terminal_scheduler();
+                        } else {
+                            this.tick(cx);
+                        }
                         let listen_for_backend = backend_activity_enabled
                             && !backend_activity_closed
                             && (!this.terminal_exited
@@ -1504,6 +1583,8 @@ impl TerminalPane {
             cursor_trail: Rc::default(),
             snapshot,
             render_mode,
+            render_transport: Default::default(),
+            render_retry: Default::default(),
             snapshot_dirty: false,
             render_cache_visible: true,
             snapshot_deferred_since: None,
@@ -1877,28 +1958,48 @@ impl TerminalPane {
             self.long_line_view.anchor = oxideterm_terminal::LogicalViewportAnchor::FollowBottom;
         }
         self.sync_selection_from_range(selection);
-        let backend_reused_rows = snapshot.lines.iter().any(|row| row.line_id != 0);
-        if let Some(cached) = &self.smooth_scroll_snapshot_cache {
-            reconcile_snapshot_line_ids_from_sources(
-                &mut snapshot,
-                &[&self.snapshot, &cached.snapshot],
-                &mut self.next_snapshot_line_id,
-            );
-        } else {
-            reconcile_snapshot_line_ids_from_sources(
-                &mut snapshot,
-                &[&self.snapshot],
-                &mut self.next_snapshot_line_id,
-            );
+        // Only the live renderer can retire an assigned viewport. Its
+        // in-place edits preserve line IDs; synthesized views still reconcile.
+        let retired = self.snapshot.lines.is_empty()
+            && snapshot.generation != 0
+            && snapshot.generation == self.snapshot.generation
+            && snapshot
+                .lines
+                .layout_edit(&(0..snapshot.lines.len()))
+                .is_some();
+        let backend_reused_rows = retired || snapshot.lines.iter().any(|row| row.line_id != 0);
+        // A full scroll can replace every source. There is then no previous
+        // identity or cell buffer to recover, even at the same grid line.
+        let replaced = !backend_reused_rows
+            && self.smooth_scroll_snapshot_cache.is_none()
+            && snapshot.display_offset == 0
+            && snapshot.lines.disjoint_sources(&self.snapshot.lines);
+        if replaced {
+            assign_initial_snapshot_line_ids(&mut snapshot, &mut self.next_snapshot_line_id);
+            snapshot.lines.mark_replacement();
+        } else if !retired {
+            if let Some(cached) = &self.smooth_scroll_snapshot_cache {
+                reconcile_snapshot_line_ids_from_sources(
+                    &mut snapshot,
+                    &[&self.snapshot, &cached.snapshot],
+                    &mut self.next_snapshot_line_id,
+                );
+            } else {
+                reconcile_snapshot_line_ids_from_sources(
+                    &mut snapshot,
+                    &[&self.snapshot],
+                    &mut self.next_snapshot_line_id,
+                );
+            }
         }
         // Raw backend snapshots are stateless; the pane owns frame generation
         // so future render caches can invalidate without changing backends.
-        if !backend_reused_rows {
+        if !backend_reused_rows && !replaced {
             // Incremental backends already carry shared cell buffers and line identities. Full
             // snapshots still receive the equality fallback used by reset and resize paths.
             snapshot.reuse_unchanged_rows_from(&self.snapshot);
         }
-        self.record_snapshot_row_timestamps(&snapshot);
+        self.record_snapshot_row_timestamps(&snapshot, retired);
         self.snapshot_generation = self.snapshot_generation.wrapping_add(1);
         if self.snapshot_generation == 0 {
             self.snapshot_generation = 1;
@@ -1906,12 +2007,22 @@ impl TerminalPane {
         snapshot.with_generation(self.snapshot_generation)
     }
 
-    fn record_snapshot_row_timestamps(&mut self, snapshot: &TerminalSnapshot) {
+    fn record_snapshot_row_timestamps(&mut self, snapshot: &TerminalSnapshot, retired: bool) {
         // Match iTerm-style semantics: a row label is the time that row was
         // last modified, not the time it first became visible in the viewport.
         let now = chrono::Local::now();
         let millis = now.num_seconds_from_midnight() * 1_000 + now.timestamp_subsec_millis();
-        record_timestampable_snapshot_rows(&mut self.row_timestamps, snapshot, millis);
+        if retired && let Some(edit) = snapshot.lines.layout_edit(&(0..snapshot.lines.len())) {
+            for range in edit.ranges.iter() {
+                oxideterm_gpui_terminal_view::timestamps::record_timestampable_rows(
+                    &mut self.row_timestamps,
+                    &snapshot.lines[range.clone()],
+                    millis,
+                );
+            }
+        } else {
+            record_timestampable_snapshot_rows(&mut self.row_timestamps, snapshot, millis);
+        }
         self.trim_row_timestamps(snapshot);
     }
 
@@ -2206,6 +2317,10 @@ impl TerminalPane {
     }
 
     fn terminal_autosuggest_candidates(&self) -> Vec<TerminalAutosuggestCandidate> {
+        self.autosuggest_candidates_for(false)
+    }
+
+    fn autosuggest_candidates_for(&self, drawing: bool) -> Vec<TerminalAutosuggestCandidate> {
         let cursor_row_is_active_input = self
             .snapshot
             .lines
@@ -2235,7 +2350,12 @@ impl TerminalPane {
         }
         // Most terminal frames have no active suggestion prompt. Defer both the terminal lock and
         // input-state clone until the pane-local eligibility checks have passed.
-        let (mode, terminal_interactive) = {
+        let (mode, terminal_interactive) = if drawing {
+            let Some(terminal) = self.try_render_session() else {
+                return Vec::new();
+            };
+            (self.render_mode, terminal.is_interactive())
+        } else {
             let terminal = self.terminal.lock();
             (terminal.mode(), terminal.is_interactive())
         };
@@ -2404,6 +2524,7 @@ impl TerminalPane {
         self.terminal
             .lock()
             .set_output_capture(oxideterm_terminal::OutputCapture {
+                magic: false,
                 raw: recording_requires_output
                     || log.is_some_and(|log| log.include_control_sequences()),
                 printable: log.is_some_and(|log| !log.include_control_sequences()),
@@ -2917,6 +3038,7 @@ impl TerminalPane {
             self.kitty_file_transmission = terminal.kitty_file_transmission_control();
         }
         self.terminal = next.clone();
+        self.render_transport = Default::default();
         self.ssh_reconnect_generation = self.ssh_reconnect_generation.wrapping_add(1);
         self.sync_terminal_output_events_enabled();
         self.handle_terminal_event(TerminalEvent::SessionRestarted, cx);
@@ -2980,8 +3102,12 @@ impl TerminalPane {
     }
 
     pub fn ble_status(&self) -> Option<TerminalBleStatus> {
+        self.ble_session_config.as_ref()?;
+        self.ble_status_for(&self.terminal.lock())
+    }
+
+    fn ble_status_for(&self, terminal: &TerminalSession) -> Option<TerminalBleStatus> {
         let config = self.ble_session_config.clone()?;
-        let terminal = self.terminal.lock();
         Some(TerminalBleStatus {
             config,
             lifecycle: terminal.lifecycle(),
@@ -2992,8 +3118,12 @@ impl TerminalPane {
     }
 
     pub fn serial_status(&self) -> Option<TerminalSerialStatus> {
+        self.serial_session_config.as_ref()?;
+        self.serial_status_for(&self.terminal.lock())
+    }
+
+    fn serial_status_for(&self, terminal: &TerminalSession) -> Option<TerminalSerialStatus> {
         let config = self.serial_session_config.clone()?;
-        let terminal = self.terminal.lock();
         Some(TerminalSerialStatus {
             config,
             lifecycle: terminal.lifecycle(),
@@ -3300,9 +3430,13 @@ impl TerminalPane {
     }
 
     pub fn can_open_shell_ide(&self) -> bool {
+        self.can_open_shell_ide_for(&self.terminal.lock())
+    }
+
+    fn can_open_shell_ide_for(&self, terminal: &TerminalSession) -> bool {
         match self.session_kind {
-            TerminalSessionKind::LocalPty => self.terminal.lock().is_interactive(),
-            TerminalSessionKind::SshPty => self
+            TerminalSessionKind::LocalPty => terminal.is_interactive(),
+            TerminalSessionKind::SshPty => terminal
                 .ssh_connection_handle()
                 .is_none_or(|connection| connection.allows_additional_channels()),
             _ => false,
@@ -4288,11 +4422,15 @@ impl TerminalPane {
         now: Instant,
         cx: &mut Context<Self>,
     ) {
-        if report.changed {
+        if report.changed || report.drained_bytes > 0 {
             self.last_terminal_activity = now;
             self.terminal_output_generation = self.terminal_output_generation.wrapping_add(1);
+        }
+        if report.changed {
             self.snapshot_dirty = true;
-            self.mark_terminal_content_changed(cx);
+            if !self.is_presented() {
+                self.mark_terminal_content_changed(cx);
+            }
         }
         // Focus, resize, and cursor changes invalidate rendering without receiving output.
         if report.drained_bytes > 0 && !report.output_presented {
@@ -4301,11 +4439,15 @@ impl TerminalPane {
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
-        let now = Instant::now();
         let budget = self.next_drain_budget();
-        let (report, events, mode) = {
+        let report = self.terminal.lock().read_pending_with_budget(budget);
+        self.finish_tick(report, cx);
+    }
+
+    fn finish_tick(&mut self, report: TerminalDrainReport, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let (events, mode) = {
             let mut terminal = self.terminal.lock();
-            let report = terminal.read_pending_with_budget(budget);
             if self.session_kind == TerminalSessionKind::LocalPty
                 && report.drained_bytes > 0
                 && let Some(file) = terminal.take_local_history_file()
@@ -4313,8 +4455,8 @@ impl TerminalPane {
                 cx.emit(TerminalPaneEvent::LocalHistoryFile(file));
             }
             let events = terminal.take_events();
-            let mode = terminal.mode();
-            (report, events, mode)
+            let mode = terminal.maintenance_mode();
+            (events, mode)
         };
         self.last_drain_budget_exhausted = report.budget_exhausted;
         self.apply_terminal_drain_activity(&report, now, cx);
@@ -4371,7 +4513,7 @@ impl TerminalPane {
         }
 
         self.update_cursor_blink(mode, cx);
-        self.request_active_process_info_refresh(cx);
+        self.request_active_process_info_refresh(mode, cx);
         if self.expire_editor_integration(mode, now) {
             cx.notify();
         }
@@ -4382,7 +4524,7 @@ impl TerminalPane {
         let (mode, ssh_still_connecting, process_refresh_supported, pending_output_flush_delay) = {
             let terminal = self.terminal.lock();
             (
-                terminal.mode(),
+                terminal.maintenance_mode(),
                 self.session_kind == TerminalSessionKind::SshPty && !terminal.is_interactive(),
                 terminal.process_info_probe().is_some(),
                 terminal.pending_output_flush_delay(),
@@ -4456,11 +4598,10 @@ impl TerminalPane {
         let _ = self.scheduler_wake_sender.try_send(());
     }
 
-    fn request_active_process_info_refresh(&mut self, cx: &mut Context<Self>) {
+    fn request_active_process_info_refresh(&mut self, mode: TermMode, cx: &mut Context<Self>) {
         if !self.focused || !self.window_active || !self.is_presented() {
             return;
         }
-        let mode = self.terminal.lock().mode();
         let needs_editor_process =
             self.settings.free_type_mode && mode.contains(TermMode::ALT_SCREEN);
         let needs_current_directory = self.settings.current_directory_awareness_enabled
@@ -5301,7 +5442,9 @@ impl TerminalPane {
         let _ = self.terminal.lock().set_focused(focused);
         self.reset_cursor_blink(cx);
         // Focus changes must consume already queued output instead of waiting for an old deadline.
-        self.tick(cx);
+        if !background_drain(self.session_kind) {
+            self.tick(cx);
+        }
         self.wake_terminal_scheduler();
         cx.notify();
     }
@@ -8108,6 +8251,8 @@ mod tests {
             wrapped: false,
             active_input,
             signature: 0,
+            timestamp_signature: None,
+            hints: Default::default(),
         };
         row.refresh_signature();
         row
@@ -8125,7 +8270,7 @@ mod tests {
             cursor_shape: TerminalCursorShape::Block,
             display_offset: 0,
             scrollback_lines: 0,
-            lines: vec![row],
+            lines: vec![row].into(),
             images: Vec::new(),
         }
     }
@@ -8150,7 +8295,7 @@ mod tests {
             cursor_shape: TerminalCursorShape::Block,
             display_offset: 0,
             scrollback_lines: 0,
-            lines: previous_lines,
+            lines: previous_lines.into(),
             images: Vec::new(),
         };
         let mut next = previous.clone();
@@ -8158,7 +8303,8 @@ mod tests {
             previous.lines[1].clone(),
             previous.lines[2].clone(),
             previous.lines[0].clone(),
-        ];
+        ]
+        .into();
         for (index, row) in next.lines.iter_mut().enumerate() {
             row.line_id = 0;
             row.absolute_line = index as i64;

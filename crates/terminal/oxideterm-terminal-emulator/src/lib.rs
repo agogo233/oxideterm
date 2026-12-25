@@ -19,6 +19,7 @@ pub use grid_text::{
     GridTextExtractMode, GridTextExtractRequest, GridTextExtractResult, TerminalRetainedBounds,
     extract_grid_text_from_term, retained_grid_bounds_from_term,
 };
+pub use logical_context::{HttpProbe, TerminalLogicalText};
 pub use logical_viewport::{
     LogicalDisplayRow, LogicalPhysicalSegment, LogicalRowKind, LogicalViewport,
     LogicalViewportAnchor, LogicalViewportRequest, MAX_LOGICAL_CHAIN_SEGMENTS,
@@ -31,10 +32,10 @@ pub use search::{TerminalSearchMatch, TerminalSearchRange};
 pub use selection::TerminalSelectionRange;
 pub use size::TerminalSize;
 pub use snapshot::{
-    GraphicsOptions, KittyFileTransmissionControl, KittyFileTransmissionPrompt, TerminalAttrs,
-    TerminalCell, TerminalColor, TerminalCursorShape, TerminalImageAnimationState,
-    TerminalImageData, TerminalImageFrame, TerminalImageId, TerminalImageProtocol,
-    TerminalImageSnapshot, TerminalLogicalContext, TerminalLogicalContextRow,
-    TerminalLogicalMember, TerminalRow, TerminalSnapshot, TerminalSnapshotRowReuse,
-    TerminalStyleOrigin, TerminalUnderlineStyle,
+    GraphicsOptions, KittyFileTransmissionControl, KittyFileTransmissionPrompt, LayoutEdit,
+    SnapshotRows, TerminalAttrs, TerminalCell, TerminalColor, TerminalCursorShape,
+    TerminalImageAnimationState, TerminalImageData, TerminalImageFrame, TerminalImageId,
+    TerminalImageProtocol, TerminalImageSnapshot, TerminalLogicalContext,
+    TerminalLogicalContextRow, TerminalLogicalMember, TerminalRow, TerminalSnapshot,
+    TerminalSnapshotRowReuse, TerminalStyleOrigin, TerminalUnderlineStyle,
 };

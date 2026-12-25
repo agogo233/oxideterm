@@ -693,7 +693,7 @@ impl TmuxDisplay {
             cursor_shape,
             display_offset,
             scrollback_lines,
-            lines,
+            lines: lines.into(),
             images,
         };
         if let Some(previous) = previous {
@@ -970,6 +970,10 @@ pub(crate) struct TmuxController {
 }
 
 impl TmuxController {
+    pub(crate) fn at_terminal_boundary(&self) -> bool {
+        self.stream.at_terminal_boundary()
+    }
+
     pub(crate) fn active_display_term(&self) -> Option<SharedTmuxTerm> {
         self.display.term()
     }

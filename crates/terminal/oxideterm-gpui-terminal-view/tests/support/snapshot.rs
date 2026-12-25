@@ -14,7 +14,7 @@ pub(super) fn test_snapshot(display_offset: usize, scrollback_lines: usize) -> T
         cursor_shape: TerminalCursorShape::Block,
         display_offset,
         scrollback_lines,
-        lines: Vec::new(),
+        lines: Vec::new().into(),
         images: Vec::new(),
     }
 }
@@ -45,6 +45,8 @@ pub(super) fn row_from_text(text: &str, cols: usize) -> TerminalRow {
         wrapped: false,
         active_input: false,
         signature: 0,
+        timestamp_signature: None,
+        hints: Default::default(),
     };
     row.refresh_signature();
     row
@@ -54,7 +56,7 @@ pub(super) fn selection_snapshot(text: &str) -> TerminalSnapshot {
     let mut snapshot = test_snapshot(0, 0);
     snapshot.cols = text.chars().count().max(40);
     snapshot.rows = 1;
-    snapshot.lines = vec![row_from_text(text, snapshot.cols)];
+    snapshot.lines = vec![row_from_text(text, snapshot.cols)].into();
     snapshot
 }
 
@@ -87,6 +89,8 @@ pub(super) fn row_from_text_with_wide_spacers(text: &str) -> TerminalRow {
         wrapped: false,
         active_input: false,
         signature: 0,
+        timestamp_signature: None,
+        hints: Default::default(),
     };
     row.refresh_signature();
     row

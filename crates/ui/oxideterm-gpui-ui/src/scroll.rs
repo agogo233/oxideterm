@@ -13,6 +13,123 @@ const SCROLLBAR_THUMB_RIGHT_INSET: f32 = 2.0;
 const SCROLLBAR_MIN_THUMB_LENGTH: f32 = 32.0;
 const SCROLLBAR_THUMB_ALPHA: f32 = 0.28;
 
+/// Navigation is opt-in: only the focused list or page may interpret these keys.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ScrollKey {
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    Home,
+    End,
+}
+
+impl ScrollKey {
+    pub fn from_keystroke(key: &gpui::Keystroke) -> Option<Self> {
+        let m = key.modifiers;
+        if m.control || m.platform || m.alt || m.shift {
+            return None;
+        }
+        Some(match key.key.as_str() {
+            "up" | "arrowup" => Self::Up,
+            "down" | "arrowdown" => Self::Down,
+            "pageup" | "page_up" => Self::PageUp,
+            "pagedown" | "page_down" => Self::PageDown,
+            "home" => Self::Home,
+            "end" => Self::End,
+            _ => return None,
+        })
+    }
+
+    pub fn scroll_handle(self, handle: &ScrollHandle, line: gpui::Pixels) -> bool {
+        self.scroll(&ScrollbarHandle::Scroll(handle.clone()), line)
+    }
+
+    pub fn scroll_list(self, state: &gpui::ListState, line: gpui::Pixels) -> bool {
+        if self == Self::End {
+            // Variable-height items may not have been measured yet.
+            state.scroll_to_end();
+            return true;
+        }
+        self.scroll(&ScrollbarHandle::List(state.clone()), line)
+    }
+
+    fn scroll(self, handle: &ScrollbarHandle, line: gpui::Pixels) -> bool {
+        let offset = handle.offset();
+        let limit = handle.max_offset().y.max(px(0.));
+        let page = gpui::ScrollDelta::page_step(handle.bounds().size.height, line);
+        let y = match self {
+            Self::Up => offset.y + line,
+            Self::Down => offset.y - line,
+            Self::PageUp => offset.y + page,
+            Self::PageDown => offset.y - page,
+            Self::Home => px(0.),
+            Self::End => -limit,
+        }
+        .clamp(-limit, px(0.));
+        if y == offset.y {
+            return false;
+        }
+        handle.set_offset(Point::new(offset.x, y));
+        true
+    }
+
+    /// Move by complete rows in the measured viewport. Page keys move the
+    /// viewport even if the next selected row was already visible.
+    pub fn navigate_rows(
+        self,
+        handle: &gpui::UniformListScrollHandle,
+        spec: crate::virtual_list::TauriVirtualListSpec,
+        current: Option<usize>,
+        count: usize,
+        wrap_arrows: bool,
+    ) -> Option<usize> {
+        use crate::virtual_list::{TauriVirtualScrollAlign, scroll_tauri_virtual_list_to_index};
+        let last = count.checked_sub(1)?;
+        let base = handle.0.borrow().base_handle.clone();
+        let height = base.bounds().size.height;
+        if spec.row_height <= px(0.) {
+            return None;
+        }
+        let top = ((-base.offset().y / spec.row_height) as usize).min(last);
+        let step = ((height / spec.row_height) as usize)
+            .saturating_sub(1)
+            .max(1);
+        let next = match self {
+            Self::Home => 0,
+            Self::End => last,
+            Self::Up => match current {
+                None | Some(0) if wrap_arrows => last,
+                _ => current.map_or(top, |i| i.saturating_sub(1)),
+            },
+            Self::Down => match current {
+                Some(i) if i == last && wrap_arrows => 0,
+                _ => current.map_or(if wrap_arrows { 0 } else { top }, |i| (i + 1).min(last)),
+            },
+            Self::PageUp | Self::PageDown => {
+                let from = current
+                    .filter(|i| (top..=top.saturating_add(step)).contains(i))
+                    .unwrap_or(top);
+                let advance = |i: usize| {
+                    if self == Self::PageUp {
+                        i.saturating_sub(step)
+                    } else {
+                        i.saturating_add(step).min(last)
+                    }
+                };
+                let max = (spec.row_height * count as f32 - height).max(px(0.));
+                base.set_offset(Point::new(
+                    base.offset().x,
+                    -(spec.row_height * advance(top) as f32).min(max),
+                ));
+                advance(from)
+            }
+        };
+        scroll_tauri_virtual_list_to_index(handle, next, spec, TauriVirtualScrollAlign::Nearest);
+        Some(next)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct ScrollbarGeometry {
     viewport_length: f32,
@@ -174,6 +291,10 @@ pub trait ScrollableElement: InteractiveElement + Styled + ParentElement + Eleme
     {
         let scroll_handle = scroll_handle.clone();
         self.on_scroll(move |event, window, cx| {
+            if matches!(event.delta, gpui::ScrollDelta::Pages(_)) {
+                // Div already clamps page units and consumes them only on movement.
+                return;
+            }
             // Div's built-in scroll listener updates the offset first in bubble
             // phase without clamping; clamp immediately so boundary ticks do not
             // overshoot and only consume the event when movement stayed inside bounds.
@@ -761,6 +882,30 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert_eq!(inner.offset().y, px(-35.0));
         assert_eq!(outer.scroll_px_offset_for_scrollbar().y, outer_after_chain);
+
+        // A page can reach the edge, but only the following detent may
+        // scroll the outer list. Its 160px viewport has seven 20px steps.
+        view.update(cx, |this, cx| {
+            // Leave more than one page of outer content beyond the viewport.
+            this.outer.reset(3);
+            this.inner_content_height = px(460.);
+            this.inner.set_offset(point(px(0.), px(-399.)));
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let center = cx.debug_bounds("nested-scroll-viewport").unwrap().center();
+        for expected in [0., -140.] {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: center,
+                delta: gpui::ScrollDelta::Pages(point(0., -1.)),
+                modifiers: Modifiers::default(),
+                touch_phase: gpui::TouchPhase::Moved,
+                source: gpui::ScrollSource::Pointer,
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert_eq!(inner.offset().y, px(-400.));
+            assert_eq!(outer.scroll_px_offset_for_scrollbar().y, px(expected));
+        }
     }
 
     struct BidirectionalLogModal;

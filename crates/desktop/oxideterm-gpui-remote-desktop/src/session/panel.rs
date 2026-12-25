@@ -28,6 +28,7 @@ use oxideterm_gpui_ui::{
 use oxideterm_i18n::I18n;
 
 mod certificate;
+mod keys_menu;
 use super::*;
 use crate::remote_desktop_surface_with_appearance;
 
@@ -44,6 +45,7 @@ pub struct RemoteDesktopPanelAppearance {
 #[derive(Clone)]
 pub enum DesktopWindowAction {
     FocusKeyboard(TabId),
+    OpenKeyMappingSettings,
     Reconnect(TabId),
     Disconnect(TabId),
     DismissOverlays,
@@ -275,6 +277,15 @@ impl DesktopChrome<'_> {
                         .child(self.render_remote_desktop_resize_menu(session, window, cx)),
                 )
             })
+            .when(session.keys_menu.open, |surface| {
+                let dismiss = self.keys_menu_action(keys_menu::KeysMenuAction::Dismiss, cx);
+                surface.child(
+                    context_menu_backdrop()
+                        .on_mouse_down(MouseButton::Left, dismiss.clone())
+                        .on_mouse_down(MouseButton::Right, dismiss)
+                        .child(self.render_remote_desktop_keys_menu(session, window, cx)),
+                )
+            })
             .when(session.spice.usb_menu_open, |surface| {
                 surface.child(
                     context_menu_backdrop()
@@ -448,7 +459,8 @@ impl DesktopChrome<'_> {
                 has_background: menu_open,
                 ..IconButtonOptions::compact(24.0)
             },
-            cx.listener(move |_session, _event, _window, cx| {
+            cx.listener(move |this, _event, _window, cx| {
+                this.close_keys_menu(cx);
                 desktops.update(cx, |desktops, _| desktops.toggle_resize_menu(tab_id));
                 cx.stop_propagation();
                 cx.notify();
@@ -836,6 +848,16 @@ impl DesktopChrome<'_> {
                     .flex()
                     .items_center()
                     .gap(px(self.tokens.spacing.one))
+                    .when(!snapshot.read_only, |actions| {
+                        actions.child(self.render_remote_desktop_keys_control(
+                            tab_id,
+                            status != RemoteDesktopSessionStatus::Connected,
+                            session.keys_menu.open,
+                            session.effective_modifier_preset()
+                                != RemoteDesktopModifierPreset::Passthrough,
+                            cx,
+                        ))
+                    })
                     .when(vnc_file_browser_available, |actions| {
                         actions.child(self.remote_desktop_footer_action_button(
                             format!("remote-desktop-files-{}", tab_id.0),
@@ -1306,7 +1328,10 @@ fn clamp_context_menu_position(
 pub(super) enum LucideIcon {
     Monitor,
     ChevronDown,
+    ChevronLeft,
+    ChevronRight,
     Eye,
+    Keyboard,
     FolderOpen,
     RefreshCw,
     Power,
@@ -1316,6 +1341,7 @@ pub(super) enum LucideIcon {
     ArrowUp,
     Download,
     HardDrive,
+    Settings,
     Upload,
 }
 impl LucideIcon {
@@ -1323,7 +1349,10 @@ impl LucideIcon {
         match self {
             Self::Monitor => "lucide/monitor.svg",
             Self::ChevronDown => "lucide/chevron-down.svg",
+            Self::ChevronLeft => "lucide/chevron-left.svg",
+            Self::ChevronRight => "lucide/chevron-right.svg",
             Self::Eye => "lucide/eye.svg",
+            Self::Keyboard => "lucide/keyboard.svg",
             Self::FolderOpen => "lucide/folder-open.svg",
             Self::RefreshCw => "lucide/refresh-cw.svg",
             Self::Power => "lucide/power.svg",
@@ -1333,6 +1362,7 @@ impl LucideIcon {
             Self::ArrowUp => "lucide/arrow-up.svg",
             Self::Download => "lucide/download.svg",
             Self::HardDrive => "lucide/hard-drive.svg",
+            Self::Settings => "lucide/settings.svg",
             Self::Upload => "lucide/upload.svg",
         }
     }

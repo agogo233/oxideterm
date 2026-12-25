@@ -2,6 +2,7 @@ pub struct LocalPtySession {
     pub(crate) audit: Option<oxideterm_audit::AuditContext>,
     term: Arc<FairMutex<Term<LocalEventListener>>>,
     notifier: LocalGraphicsNotifier,
+    published_mode: Arc<std::sync::atomic::AtomicU32>,
     prompt_changes: Arc<std::sync::atomic::AtomicU64>,
     shell_release: Option<tokio::sync::watch::Receiver<bool>>,
     event_rx: LocalEventReceiver,
@@ -306,6 +307,7 @@ impl LocalPtySession {
             ),
         )
         .context("failed to create terminal event loop")?;
+        let published_mode = event_loop.published_mode.clone();
         let prompt_changes = event_loop.prompt_changes.clone();
         let pty_tx = event_loop.channel();
         let notifier = LocalGraphicsNotifier(pty_tx);
@@ -321,6 +323,7 @@ impl LocalPtySession {
             audit,
             term,
             notifier,
+            published_mode,
             prompt_changes,
             shell_release: None,
             event_rx,
@@ -418,7 +421,9 @@ impl LocalPtySession {
                 self.shell_integration.take();
                 changed = true;
             }
-            self.pending_events.push(event);
+            if !crate::output::merge_trim(self.pending_events.last_mut(), &event) {
+                self.pending_events.push(event);
+            }
         }
 
         report.changed = changed;
@@ -705,6 +710,11 @@ impl LocalPtySession {
             return Ok(());
         }
         self.write_input(&bytes)
+    }
+
+    pub(crate) fn maintenance_mode(&self) -> TermMode {
+        if self.tmux_display.is_active() { return self.mode(); }
+        TermMode::from_bits_retain(self.published_mode.load(std::sync::atomic::Ordering::Acquire))
     }
 
     pub fn mode(&self) -> TermMode {
@@ -1157,13 +1167,25 @@ impl LocalPtySession {
         Option<crate::TerminalSelectionRange>,
         TermMode,
     )> {
+        self.try_render_from(oxideterm_terminal_emulator::convert::SnapshotSource::Shared(previous), allow_defer)
+    }
+
+    pub(crate) fn try_render_from(
+        &self,
+        source: oxideterm_terminal_emulator::convert::SnapshotSource<'_>,
+        allow_defer: bool,
+    ) -> Option<(
+        TerminalSnapshot,
+        Option<crate::TerminalSelectionRange>,
+        TermMode,
+    )> {
         if self.resize_pending() {
             return None;
         }
         // The tmux compositor owns multiple grids and retains its existing snapshot contract.
         if self.tmux_display.is_active() {
             return Some((
-                self.snapshot_incremental(previous),
+                self.snapshot_incremental(source.previous()),
                 self.selection(),
                 self.mode(),
             ));
@@ -1173,12 +1195,12 @@ impl LocalPtySession {
         } else {
             self.term.lock()
         };
-        let snapshot = incremental_snapshot_from_term(
+        let snapshot = oxideterm_terminal_emulator::convert::render_snapshot_from_term(
             &mut term,
             self.size,
             &self.graphics,
             &self.palette,
-            previous,
+            source,
         );
         // Selection coordinates must describe this grid revision, without a second blocking lock.
         let selection = crate::selection::term_selection(&term);

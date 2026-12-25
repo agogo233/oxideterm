@@ -10,10 +10,59 @@ use zeroize::Zeroizing;
 use crate::privilege_prompt::{PromptBatch, TerminalPrivilegePromptStream};
 use crate::{TerminalEvent, TerminalPrivilegePromptEvent};
 
-#[derive(Clone, Copy, Default)]
+pub(crate) use oxideterm_modem_transfer::consumer::ScannedText;
+
+pub(crate) fn prepare_output<'a>(
+    engine: &mut oxideterm_terminal_engine::TerminalEngine,
+    bytes: &'a [u8],
+    scan: Option<ScannedText<'a>>,
+) -> oxideterm_terminal_engine::Input<'a> {
+    // A plugin transform, a reassembled UTF-8 suffix or a sub-slice invalidates
+    // the original framing proof even if the decoded text looks identical.
+    if let Some(scan) =
+        scan.filter(|s| !s.private_or_partial() && std::ptr::eq(s.text().as_bytes(), bytes))
+    {
+        engine.prepare_prescanned(oxideterm_terminal_engine::stream::Verbatim::prescanned(
+            scan.text(),
+            scan.ascii(),
+            scan.has_csi(),
+        ))
+    } else {
+        engine.prepare_input(bytes)
+    }
+}
+
+#[derive(Clone, Copy)]
 pub struct OutputCapture {
     pub raw: bool,
     pub printable: bool,
+    /// Optional marker notifications, independent of the transfer protocol consumer.
+    pub magic: bool,
+}
+
+// Only adjacent trims commute. Never move one past a created mark,
+// a prompt or any other event with a position in terminal history.
+pub(crate) fn merge_trim(last: Option<&mut TerminalEvent>, next: &TerminalEvent) -> bool {
+    use crate::TerminalCommandMarkEvent::HistoryTrimmed;
+    if let (
+        Some(TerminalEvent::CommandMark(HistoryTrimmed { lines })),
+        TerminalEvent::CommandMark(HistoryTrimmed { lines: additional }),
+    ) = (last, next)
+    {
+        *lines = lines.saturating_add(*additional);
+        return true;
+    }
+    false
+}
+
+impl Default for OutputCapture {
+    fn default() -> Self {
+        Self {
+            raw: false,
+            printable: false,
+            magic: true,
+        }
+    }
 }
 
 impl From<bool> for OutputCapture {
@@ -21,6 +70,7 @@ impl From<bool> for OutputCapture {
         Self {
             raw,
             printable: false,
+            ..Self::default()
         }
     }
 }
@@ -81,8 +131,37 @@ pub(crate) struct Delivery<'a> {
     stream: Option<&'a mut TerminalTriggerStream>,
     emit: &'a mut dyn FnMut(TerminalEvent),
     scans: Vec<(usize, Instant, TriggerInput)>,
+    delivered: usize,
     events: Vec<TerminalEvent>,
     pub(crate) prompt_changes: u64,
+}
+
+/// A single SSH worker turn. Offsets refer to the unpublished session
+/// event queue and keep matches ordered with prompts and recordings.
+#[derive(Default)]
+pub(crate) struct PendingScans(Vec<(usize, Instant, TriggerInput)>);
+
+impl PendingScans {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn resolve(
+        self,
+        stream: &mut TerminalTriggerStream,
+        events: Vec<TerminalEvent>,
+    ) -> Vec<TerminalEvent> {
+        let mut result = Vec::with_capacity(events.len());
+        let mut events = events.into_iter();
+        let mut sent = 0;
+        for (before, now, input) in self.0 {
+            result.extend(events.by_ref().take(before - sent));
+            sent = before;
+            input.scan(stream, now, &mut |event| result.push(event));
+        }
+        result.extend(events);
+        result
+    }
 }
 
 impl<'a> Delivery<'a> {
@@ -95,6 +174,7 @@ impl<'a> Delivery<'a> {
             login: None,
             emit,
             scans: Vec::new(),
+            delivered: 0,
             events: Vec::new(),
             prompt_changes: 0,
         }
@@ -105,10 +185,24 @@ impl<'a> Delivery<'a> {
             self.prompt_changes += 1;
         }
         if self.scans.is_empty() {
+            self.delivered += 1;
             (self.emit)(event);
         } else {
             self.events.push(event);
         }
+    }
+
+    pub(crate) fn defer(self, queue: &mut PendingScans, initial_events: usize) {
+        if self.login.is_some() || self.scans.is_empty() {
+            return self.finish();
+        }
+        let base = initial_events + self.delivered;
+        queue.0.extend(
+            self.scans
+                .into_iter()
+                .map(|(index, now, input)| (base + index, now, input)),
+        );
+        self.events.into_iter().for_each(self.emit);
     }
 
     pub(crate) fn finish(mut self) {
@@ -204,6 +298,25 @@ impl TextObserver for Observers<'_> {
         }
         if let Some(prompts) = &mut self.prompts {
             PromptBatch(prompts, &mut self.changes).control(byte);
+        }
+    }
+
+    fn styled_line(&mut self, spans: &[(&str, oxideterm_terminal_engine::screen::cell::Cell)]) {
+        if let Some(prompts) = &mut self.prompts {
+            prompts.push_styled_line(spans, &mut self.changes);
+        }
+        if let Some(bytes) = &mut self.printable {
+            for (text, _) in spans {
+                bytes.extend_from_slice(text.as_bytes());
+            }
+            bytes.extend_from_slice(b"\r\n");
+        }
+        if let Some((_, input)) = &mut self.triggers {
+            for (text, _) in spans {
+                input.text.push_str(text);
+            }
+            input.control(b'\r');
+            input.control(b'\n');
         }
     }
 

@@ -17,6 +17,7 @@ struct ConnectionFormModalSnapshot {
     remote_desktop_profile_id: Option<String>,
     mosh_profile_id: Option<String>,
     et_edit_mode: bool,
+    ftp_login_prompt: bool,
     et_jumphost_enabled: bool,
     et_options_customized: bool,
     standalone_sftp_profile_id: Option<String>,
@@ -99,6 +100,7 @@ impl ConnectionFormModalSnapshot {
             remote_desktop_profile_id: form.remote_desktop_profile_id.clone(),
             mosh_profile_id: form.mosh_profile_id.clone(),
             et_edit_mode: form.et_profile_id.is_some(),
+            ftp_login_prompt: form.ftp_login_prompt,
             et_jumphost_enabled: form.et_jumphost_enabled,
             et_options_customized: form.et_port != crate::form_model::ET_DEFAULT_PORT_TEXT
                 || form.et_server_executable != crate::form_model::ET_DEFAULT_SERVER_EXECUTABLE
@@ -231,15 +233,9 @@ impl ConnectionFormView {
         &self,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let Some(form) = self
-            .connection_form_state(cx)
-            .form
-            .as_ref()
-            .map(ConnectionFormModalSnapshot::from_form)
-        else {
-            return div().into_any_element();
-        };
+    ) -> Option<Div> {
+        let form =
+            ConnectionFormModalSnapshot::from_form(self.connection_form_state(cx).form.as_ref()?);
         if form.gssapi_enabled && form.gssapi_credentials_available.is_none() {
             self.ensure_kerberos_credentials_availability(cx);
         }
@@ -381,7 +377,7 @@ impl ConnectionFormView {
                 .t("modals.new_connection.transport_local_terminal")
         } else if drill_down_mode {
             self.i18n.t("ssh.drill_down.title")
-        } else if prompt_mode || form.discovery {
+        } else if prompt_mode || form.ftp_login_prompt || form.discovery {
             self.i18n
                 .t("sessionManager.connect_prompt.title")
                 .replace("{{name}}", &form.name)
@@ -421,7 +417,7 @@ impl ConnectionFormView {
                 .replace("{{host}}", &parent_host)
                 .replace("<host>", "")
                 .replace("</host>", "")
-        } else if prompt_mode || form.discovery {
+        } else if prompt_mode || form.ftp_login_prompt || form.discovery {
             format!("{}@{}:{}", form.username, form.host, form.port)
         } else if duplicate_mode {
             self.i18n
@@ -524,7 +520,9 @@ impl ConnectionFormView {
                 && connect_timeout_valid
                 && ssh_keepalive_valid
         };
-        let primary_disabled = form.pending || !has_required_fields;
+        let primary_disabled = form.pending
+            || !has_required_fields
+            || (form.ftp_login_prompt && !form.password_present && !form.empty_password);
         // Editing a saved BLE profile can persist metadata changes without a
         // live scan because the stored device identity is reused on save; a
         // container profile keeps its stored address the same way.
@@ -532,15 +530,13 @@ impl ConnectionFormView {
             || !(has_required_fields
                 || (ble_mode && form.ble_profile_id.is_some())
                 || (container_mode && form.container_profile_saved));
-        let form_visible = self.connection_form_state(cx).presence.phase()
-            == oxideterm_gpui_ui::motion::ExitPhase::Visible;
         let viewport_margin = composer::studio_viewport_margin(window);
         let (modal_width, studio_fixed_height) = if drill_down_mode {
             let max_w = (f32::from(window.viewport_size().width) - viewport_margin * 2.0).max(0.0);
             // Drill-down renders 4 footer actions (Cancel, Save, Connect,
             // Save & Connect); 640px fits verbose European labels on one row.
             (640.0_f32.min(max_w), None)
-        } else if prompt_mode {
+        } else if prompt_mode || form.ftp_login_prompt {
             let max_w = (f32::from(window.viewport_size().width) - viewport_margin * 2.0).max(0.0);
             (520.0_f32.min(max_w), None)
         } else {
@@ -559,23 +555,6 @@ impl ConnectionFormView {
             &self.tokens,
             shows_transport_selector,
         );
-        let light = theme.is_light();
-        let modal_shadows = vec![
-            gpui::BoxShadow {
-                color: rgba(if light { 0x00000018 } else { 0x00000066 }).into(),
-                offset: point(px(0.0), px(20.0)),
-                blur_radius: px(44.0),
-                spread_radius: px(-8.0),
-                inset: false,
-            },
-            gpui::BoxShadow {
-                color: rgba(if light { 0x0000000c } else { 0x00000038 }).into(),
-                offset: point(px(0.0), px(4.0)),
-                blur_radius: px(12.0),
-                spread_radius: px(-2.0),
-                inset: false,
-            },
-        ];
         let uses_ssh_summary_navigation = ssh_submission_mode
             && !prompt_mode
             && !drill_down_mode
@@ -741,42 +720,8 @@ impl ConnectionFormView {
                 )
                 .into_any_element()
         });
-        // A long scrolling form uses an opaque theme surface: underlying text
-        // must not bleed through, and live backdrop blur would add GPU work
-        // to every scroll frame.
-        oxideterm_gpui_ui::modal::staged_overlay_root()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _event, window, cx| {
-                    // Tauri NewConnectionModal is a Radix Dialog; overlay
-                    // pointer-down calls onOpenChange(false), which closes and
-                    // restores focus to the active pane in native.
-                    this.close_new_connection_form(window, cx);
-                    cx.stop_propagation();
-                }),
-            )
-            .child(oxideterm_gpui_ui::modal::staged_overlay_scrim(
-                &self.tokens,
-                "new-connection-form-scrim",
-                oxideterm_gpui_ui::modal::TauriBackdropRole::Dialog,
-                true,
-            ))
-            .child(
-                oxideterm_gpui_ui::motion::form_transition(
-                    &self.tokens,
-                    "new-connection-form-enter",
-                    modal_container(&self.tokens)
-                .bg(rgb(theme.bg_elevated))
-                .shadow(modal_shadows)
-                .overflow_hidden()
-                .w(px(modal_width))
-                .when_some(studio_fixed_height, |container, h| container.h(px(h)))
-                .max_h(px(modal_max_height))
-                .flex()
-                .flex_col()
-                .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
-                    cx.stop_propagation();
-                })
+        Some(
+            self.studio_dialog(modal_width, studio_fixed_height, modal_max_height)
                 .child(self.render_studio_top_chrome(
                     title,
                     Some(description),
@@ -2160,7 +2105,7 @@ impl ConnectionFormView {
                                         == Some(SavedConnectionPromptAction::Test)
                                     {
                                         self.i18n.t("ssh.form.test")
-                                    } else if self.connection_form_state(cx).saved_connection_prompt_action
+                                    } else if form.ftp_login_prompt || self.connection_form_state(cx).saved_connection_prompt_action
                                         == Some(SavedConnectionPromptAction::Connect)
                                     {
                                         self.i18n.t("ssh.form.connect")
@@ -2178,6 +2123,7 @@ impl ConnectionFormView {
                                     },
                                     true,
                                     if (edit_properties_mode || saved_profile_edit_mode)
+                                        && !form.ftp_login_prompt
                                         && self.connection_form_state(cx).saved_connection_prompt_action.is_none()
                                     {
                                         ConnectionButtonAction::Save
@@ -2242,27 +2188,7 @@ impl ConnectionFormView {
                         .when_some(left_cluster, |footer, left| footer.child(left))
                         .child(right_cluster)
                 }),
-                    form_visible,
-                ),
         )
-        .when(!form_visible, |backdrop| {
-            // The exiting payload remains mounted only for painting; this top
-            // event shield prevents stale form actions during delayed cleanup.
-            backdrop.child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .occlude()
-                    .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
-                        cx.stop_propagation();
-                    })
-                    .on_scroll(|_event, _window, cx| cx.stop_propagation()),
-            )
-        })
-        .into_any_element()
     }
 
     #[cfg(target_family = "wasm")]

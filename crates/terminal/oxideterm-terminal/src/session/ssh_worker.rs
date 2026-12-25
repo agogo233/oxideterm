@@ -304,7 +304,7 @@ impl Drop for SshPtySession {
 #[derive(Default)]
 struct WorkerState {
     control: Option<(Control, u64)>,
-    slow_parser: bool,
+    slice_bytes: usize,
     last_background_redraw: Option<Instant>,
     redraw_pending: bool,
 }
@@ -374,7 +374,7 @@ async fn drive_worker(shared: Arc<Shared>, wake: TerminalActivityReceiver, runti
 fn run_worker(shared: &Shared, state: WorkerState) -> Option<Park> {
     let WorkerState {
         mut control,
-        mut slow_parser,
+        mut slice_bytes,
         mut last_background_redraw,
         mut redraw_pending,
     } = state;
@@ -515,21 +515,80 @@ fn run_worker(shared: &Shared, state: WorkerState) -> Option<Park> {
                     let at_boundary = control.as_ref().is_some_and(|(_, boundary)| {
                         boundary.saturating_sub(core.consumed_sequence) <= 1
                     });
-                    let max_bytes = if at_boundary || slow_parser {
+                    let max_bytes = if at_boundary {
                         SSH_OUTPUT_PARSE_SLICE_BYTES
                     } else {
-                        SSH_OUTPUT_BULK_SLICE_BYTES
+                        if slice_bytes == 0 {
+                            4 * SSH_OUTPUT_PARSE_SLICE_BYTES
+                        } else {
+                            slice_bytes
+                        }
                     };
-                    let report = core.read_pending_with_budget(
+                    if core.parser_state.trigger_stream.is_some()
+                        && core.parser_state.login.is_none()
+                    {
+                        core.parser_state.deferred_scans = Some(Default::default());
+                    }
+                    let before = core.parser_state.engine.display_revision();
+                    let plain = !core.parser_state.tmux_display.is_active()
+                        && !core.parser_state.shell_channel_active();
+                    let mut report = core.read_pending_with_budget(
                         TerminalDrainBudget::new(max_bytes, 1).with_performance_metrics(true),
                     );
-                    // Recover bulk reads only when the observed rate can handle a
-                    // whole bulk slice. Tiny packets are not a throughput sample.
-                    if report.drained_bytes >= SSH_OUTPUT_PARSE_SLICE_BYTES {
-                        slow_parser = report.output_processing_duration.as_nanos()
-                            * SSH_OUTPUT_BULK_SLICE_BYTES as u128
-                            > crate::backpressure::PARSER_TURN_BUDGET.as_nanos()
-                                * report.drained_bytes as u128;
+                    if !progress
+                        && report.drained_bytes > 0
+                        && plain
+                        && core.parser_state.engine.display_revision() == before
+                        && !core.parser_state.tmux_display.is_active()
+                        && core.lifecycle.is_running()
+                        && core.parser_state.pending_events.iter().all(|e| {
+                            matches!(
+                                e,
+                                TerminalEvent::Output(_)
+                                    | TerminalEvent::PrintableOutput(_)
+                                    | TerminalEvent::MagicDetected(_)
+                                    | TerminalEvent::TitleChanged(_)
+                                    | TerminalEvent::TitleReset
+                            )
+                        })
+                    {
+                        // Bytes still count toward backpressure, activity and ordered
+                        // controls; only the display invalidation is redundant.
+                        report.changed = false;
+                    }
+                    // This worker alone applies rule edits and consumes output. A
+                    // renderer may borrow the committed grid while regexes run.
+                    if let Some(scans) = core
+                        .parser_state
+                        .deferred_scans
+                        .take()
+                        .filter(|q| !q.is_empty())
+                    {
+                        let mut stream = core
+                            .parser_state
+                            .trigger_stream
+                            .take()
+                            .expect("queued trigger stream");
+                        let events = std::mem::take(&mut core.parser_state.pending_events);
+                        // The protected writer must not validate against a new
+                        // screen and the previous prompt's interaction version.
+                        // Publication below restores the real control state.
+                        core.worker_control_pending = true;
+                        drop(core);
+                        let mut resolved = scans.resolve(&mut stream, events);
+                        core = shared.core.lock();
+                        core.parser_state.trigger_stream = Some(stream);
+                        resolved.append(&mut core.parser_state.pending_events);
+                        core.parser_state.pending_events = resolved;
+                    }
+                    if !at_boundary {
+                        slice_bytes = crate::backpressure::next_parse_slice(
+                            max_bytes,
+                            report.drained_bytes,
+                            report.output_processing_duration + report.terminal_lock_wait_duration,
+                            SSH_OUTPUT_PARSE_SLICE_BYTES,
+                            SSH_OUTPUT_BULK_SLICE_BYTES,
+                        );
                     }
                     progress |= report.changed || report.drained_bytes > 0;
                     drained = Some(report);
@@ -560,7 +619,7 @@ fn run_worker(shared: &Shared, state: WorkerState) -> Option<Park> {
                 if let Some(drained) = drained {
                     report.combine(drained);
                 }
-                if progress {
+                if progress && drained.is_none_or(|r| r.changed || r.drained_bytes == 0) {
                     report.mark_changed();
                 }
             }
@@ -606,7 +665,7 @@ fn run_worker(shared: &Shared, state: WorkerState) -> Option<Park> {
         return Some(Park {
             state: WorkerState {
                 control,
-                slow_parser,
+                slice_bytes,
                 last_background_redraw,
                 redraw_pending,
             },
@@ -747,7 +806,16 @@ fn publish(shared: &Shared, core: &mut SshPtyCore) -> bool {
         let mut events = shared.events.lock().expect("SSH parser events");
         let mut prompts = 0u64;
         for event in core.take_events() {
-            urgent |= !matches!(event, TerminalEvent::Wakeup);
+            if crate::output::merge_trim(events.last_mut(), &event) {
+                continue;
+            }
+            urgent |= !matches!(
+                event,
+                TerminalEvent::Wakeup
+                    | TerminalEvent::CommandMark(
+                        crate::TerminalCommandMarkEvent::HistoryTrimmed { .. }
+                    )
+            );
             if matches!(event, TerminalEvent::PrivilegePrompt(_)) {
                 prompts += 1;
             }
@@ -1487,9 +1555,9 @@ impl TerminalSessionBackend for SshPtySession {
         Ok(None)
     }
 
-    fn try_render_snapshot(
+    fn try_render_from(
         &self,
-        previous: &TerminalSnapshot,
+        source: oxideterm_terminal_emulator::convert::SnapshotSource<'_>,
         allow_defer: bool,
     ) -> Option<(
         TerminalSnapshot,
@@ -1520,11 +1588,7 @@ impl TerminalSessionBackend for SshPtySession {
         };
         // The parser and its graphics placements cannot advance while these
         // three parts of the render snapshot are captured together.
-        let snapshot = (
-            core.snapshot_incremental(previous),
-            core.selection(),
-            core.mode(),
-        );
+        let snapshot = (core.render_from(source), core.selection(), core.mode());
         // The visible frame acknowledges these bytes before a delayed activity delivery
         // can classify them against a different active tab. The core lock excludes new output.
         self.shared

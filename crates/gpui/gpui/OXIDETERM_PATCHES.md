@@ -544,6 +544,13 @@ Only use this for balanced, static paint. The caller validates geometry,
 colors, text and interaction damage and keeps its own input handling live.
 Images, callbacks, cursor visibility and animated paths stay outside segments.
 
+Fully visible, unscaled monochrome or subpixel runs on one atlas texture
+can share a conservative bounds-tree entry. The scene retains the first
+instance index, remapped through the stable sort. Replay copies the contiguous
+instances from the preceding scene and recomputes draw order. Mixed textures,
+clipped runs, transforms and visibility groups use normal glyph insertion.
+No second instance store, render target or platform shader changes are needed.
+
 The terminal view's split-pane scene regression checks the actual clipped
 underline and row paint/replay counts across hover, leave and text edits.
 
@@ -630,15 +637,26 @@ moving between, and leaving rows, including repeated movement without extra redr
 existing hover style. Keep the duplicate registration assertion on `hover` for callers that
 do not explicitly compose styles.
 
-### Nested scroll ownership — behavior to recheck
+### Windows page wheels and nested scroll ownership (#1013, #1014)
 
-In `crates/gpui/gpui/src/elements/div.rs` the overflow wheel handler notifies
-the view when the offset changes, but does not stop propagation on that basis.
-`crates/gpui/gpui/src/elements/list.rs` matches Zed 0.3.0: `scroll` returns
-unit and its wheel listener does not consume the event based on movement.
-A child can still explicitly stop propagation. The previous description of
-automatic handoff to an ancestor only at a boundary is not implemented by
-these handlers. Check nested regions with a trackpad before relying on it.
+`gpui_windows/src/events.rs` (sibling package) keeps the Windows
+`WHEEL_PAGESCROLL` sentinel separate from numeric line/character counts.
+`src/interactive.rs` carries signed fractional detents in `ScrollDelta::Pages`.
+Only a viewport can convert a page into pixels. Keep horizontal routing,
+coalescing and the fallback for consumers without a viewport (one logical
+step, e.g. zoom or a remote mouse report) when rebasing.
+
+`src/elements/{div,uniform_list,list}.rs` resolve page steps against the
+visible extent, leaving one complete row of overlap where possible.
+Uniform lists supply the measured row height. A page is clamped at the
+inner boundary; only a subsequent outward tick passes to the parent.
+Use `prevent_default` on movement, not `stop_propagation`: menu dismissal
+and anchor invalidation still observe the wheel. Pixel and line events
+retain upstream behavior, including explicit application-level chaining.
+
+On upgrade, check one-screen, numeric and disabled scrolling on Windows,
+including fractional detents, nested lists and horizontal strips. Keyboard
+navigation is scoped to product views, not a GPUI or terminal key binding.
 
 ### SVG font sources and character fallback
 

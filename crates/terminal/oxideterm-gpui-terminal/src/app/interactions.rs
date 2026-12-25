@@ -655,8 +655,19 @@ impl TerminalPane {
             return;
         }
         let mode = self.terminal.lock().mode();
-        let scroll_multiplier = if mouse_mode(mode, event.modifiers.shift) {
+        let report_mouse = mouse_mode(mode, event.modifiers.shift);
+        let alternate = mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL)
+            && !event.modifiers.shift;
+        // Mouse reporting and alternate scroll forward wheel steps to the
+        // application. Never turn one page into a burst of protocol writes.
+        let scroll_multiplier = if report_mouse {
             1.0
+        } else if matches!(event.delta, gpui::ScrollDelta::Pages(_)) {
+            if alternate {
+                1.0
+            } else {
+                self.snapshot.rows.saturating_sub(1).max(1) as f32
+            }
         } else {
             TERMINAL_SCROLL_MULTIPLIER
         };
@@ -666,7 +677,7 @@ impl TerminalPane {
         self.pending_search_reveal = false;
         self.search_navigation_needs_viewport_anchor = true;
 
-        if mouse_mode(mode, event.modifiers.shift) {
+        if report_mouse {
             self.clear_smooth_scroll_animation();
             let rows = scroll_delta.rows;
             if rows == 0 {
@@ -682,9 +693,7 @@ impl TerminalPane {
             return;
         }
 
-        if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL)
-            && !event.modifiers.shift
-        {
+        if alternate {
             self.clear_smooth_scroll_animation();
             if scroll_delta.rows == 0 {
                 return;
@@ -784,7 +793,10 @@ impl TerminalPane {
             return false;
         }
 
-        let delta = event.delta.pixel_delta(self.metrics.line_height);
+        let width = self.bounds.map_or(px(0.), |bounds| bounds.size.width);
+        let delta = event
+            .delta
+            .pixel_delta_for_viewport(self.metrics.line_height, gpui::size(width, width));
         let delta_x = f32::from(delta.x);
         let delta_y = f32::from(delta.y);
         let requested_delta = if delta_x.abs() > delta_y.abs() {
@@ -1304,6 +1316,14 @@ impl TerminalPane {
     }
 
     fn extract_selection(&self, selection: TerminalSelection, max_bytes: usize) -> Option<String> {
+        Self::extract_selection_from(&self.terminal.lock(), selection, max_bytes)
+    }
+
+    fn extract_selection_from(
+        terminal: &oxideterm_terminal::TerminalSession,
+        selection: TerminalSelection,
+        max_bytes: usize,
+    ) -> Option<String> {
         let (start, end) = selection.normalized();
         let request = GridTextExtractRequest {
             start_line: start.line,
@@ -1319,7 +1339,7 @@ impl TerminalPane {
             },
             max_bytes: Some(max_bytes),
         };
-        match self.terminal.lock().extract_grid_text(request) {
+        match terminal.extract_grid_text(request) {
             GridTextExtractResult::Extracted(text) => Some(text),
             GridTextExtractResult::TooLarge { .. } => None,
         }
@@ -1350,11 +1370,15 @@ impl TerminalPane {
         let query = if skip_query {
             None
         } else {
-            self.extract_selection(selection, MAX_HIGHLIGHT_PATTERN_LENGTH * 4)
-                .map(Zeroizing::new)
-                .filter(|text| text.chars().count() <= MAX_HIGHLIGHT_PATTERN_LENGTH)
-                .filter(|text| !text.trim().is_empty() && !text.contains(['\n', '\r']))
-                .map(Arc::new)
+            Self::extract_selection_from(
+                &*self.try_render_session()?,
+                selection,
+                MAX_HIGHLIGHT_PATTERN_LENGTH * 4,
+            )
+            .map(Zeroizing::new)
+            .filter(|text| text.chars().count() <= MAX_HIGHLIGHT_PATTERN_LENGTH)
+            .filter(|text| !text.trim().is_empty() && !text.contains(['\n', '\r']))
+            .map(Arc::new)
         };
         // The pane owns this transient text; replacing or disabling it zeroizes the last copy.
         self.selection_highlight_cache = Some(SelectionHighlightCache {
@@ -1369,6 +1393,13 @@ impl TerminalPane {
     }
 
     fn free_type_selected_text_candidate(&self) -> Option<String> {
+        self.free_type_selected_text_for(None)
+    }
+
+    fn free_type_selected_text_for(
+        &self,
+        session: Option<&oxideterm_terminal::TerminalSession>,
+    ) -> Option<String> {
         let selection = self.selection.filter(|selection| !selection.is_empty())?;
         let (start, end) = selection.normalized();
         // Free-type command edits only accept single-line input. Reject multiline
@@ -1387,7 +1418,12 @@ impl TerminalPane {
         let text = if snapshot_request_for_selection(&self.snapshot, selection).is_none() {
             selected_text_for_selection(&self.snapshot, selection)
         } else {
-            self.extract_selection(selection, MAX_FREE_TYPE_SELECTION_BYTES)
+            match session {
+                Some(session) => {
+                    Self::extract_selection_from(session, selection, MAX_FREE_TYPE_SELECTION_BYTES)
+                }
+                None => self.extract_selection(selection, MAX_FREE_TYPE_SELECTION_BYTES),
+            }
         }?;
         free_type_selected_text_can_be_command_input(&text).then_some(text)
     }
@@ -1478,20 +1514,17 @@ impl TerminalPane {
             .get(point.row)
             .and_then(|row| row.cells.get(point.col))?;
 
-        // Pointer hover needs links only for the row under the cursor. Scanning the full
-        // viewport here repeats URL and path detection for every mouse-move event.
-        display_link_ranges_for_rows_with_path_detection(
+        if cell.hyperlink().is_none() && !is_link_interactive_cell(cell) {
+            return None;
+        }
+        self.layout_cache.borrow_mut().link_at(
             self.displayed_snapshot(),
-            point.row..point.row.saturating_add(1),
-            self.settings.detect_file_paths_as_links,
+            point.row,
+            point.col,
+            self.settings
+                .detect_file_paths_as_links
+                .then_some(oxideterm_environment::archive::is_archive_path),
         )
-        .into_iter()
-        .find(|link| {
-            link.row == point.row
-                && point.col >= link.start_col
-                && point.col < link.end_col
-                && (cell.hyperlink().is_some() || is_link_interactive_cell(cell))
-        })
     }
 
     fn show_scrollbar(&mut self, cx: &mut Context<Self>) {
@@ -2863,14 +2896,19 @@ impl TerminalPane {
     ) -> (bool, bool) {
         // Check cheap mode, input, and target-row guards before inspecting any
         // selection text so opening the context menu never extracts scrollback.
-        if !self.settings.free_type_mode || !self.terminal_accepts_input() || !self.has_selection()
-        {
+        if !self.settings.free_type_mode || !self.has_selection() {
             return (false, false);
         }
         let Some(target) = self.physical_terminal_point(menu.target) else {
             return (false, false);
         };
-        let mode = self.terminal.lock().mode();
+        let Some(terminal) = self.try_render_session() else {
+            return (false, false);
+        };
+        if !self.terminal_accepts_input_with_interactive_state(terminal.is_interactive()) {
+            return (false, false);
+        }
+        let mode = terminal.mode();
         if !free_type_mode_allows_command_edit(
             self.settings.free_type_mode,
             mode,
@@ -2882,7 +2920,7 @@ impl TerminalPane {
         if active_input_cursor_move(&self.snapshot, target, Some(&input_state)).is_none() {
             return (false, false);
         }
-        if self.free_type_selected_text_candidate().is_none() {
+        if self.free_type_selected_text_for(Some(&terminal)).is_none() {
             return (false, false);
         }
         let replace_available =
@@ -5754,6 +5792,8 @@ mod tests {
             wrapped: false,
             active_input,
             signature: 0,
+            timestamp_signature: None,
+            hints: Default::default(),
         };
         row.refresh_signature();
         row
@@ -5780,7 +5820,7 @@ mod tests {
             cursor_shape: TerminalCursorShape::Block,
             display_offset: 0,
             scrollback_lines: 0,
-            lines,
+            lines: lines.into(),
             images: Vec::new(),
         }
     }

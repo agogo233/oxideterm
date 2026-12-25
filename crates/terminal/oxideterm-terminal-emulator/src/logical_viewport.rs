@@ -503,6 +503,8 @@ impl LogicalViewport {
                         .is_some_and(|next| next.kind == LogicalRowKind::ActivePhysical),
                 active_input: active,
                 signature: 0,
+                timestamp_signature: None,
+                hints: Default::default(),
                 cells: row.cells.clone(),
             };
             line.refresh_signature();
@@ -518,7 +520,7 @@ impl LogicalViewport {
             display_offset: (self.physical_top_line.saturating_neg().max(0) as usize)
                 .min(self.history_size),
             scrollback_lines: self.history_size,
-            lines,
+            lines: lines.into(),
             row_reuse: None,
             logical_context: Vec::new(),
             images: Vec::new(),

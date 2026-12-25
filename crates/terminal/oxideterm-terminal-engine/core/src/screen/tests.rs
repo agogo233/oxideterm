@@ -40,6 +40,21 @@ fn keyboard_input_modes_negotiate_report_and_reset() {
     assert_eq!(*term.event_proxy.0.borrow(), [
         "\x1b[>4;0m", "\x1b[>4;1m", "\x1b[>4;2m", "\x1b[>4;0m", "\x1b[>4;0m", "\x1b[>4;0m",
     ]);
+
+    term.config.kitty_keyboard = true;
+    term.set_title(Some("saved".into()));
+    term.push_title();
+    term.set_title(Some("current".into()));
+    term.event_proxy.0.borrow_mut().clear();
+    parser.advance(&mut term, b"\x1b[>1u\x1b[>2u");
+    for _ in 2..=KEYBOARD_MODE_STACK_MAX_DEPTH {
+        parser.advance(&mut term, b"\x1b[>4u");
+    }
+    term.pop_title();
+    assert_eq!(term.title.as_deref(), Some("saved"));
+    term.pop_keyboard_modes((KEYBOARD_MODE_STACK_MAX_DEPTH - 1) as u16);
+    parser.advance(&mut term, b"\x1b[?u\x1b[<u\x1b[?u");
+    assert_eq!(*term.event_proxy.0.borrow(), ["\x1b[?2u", "\x1b[?0u"]);
 }
 
 fn assert_batch_input_matches_scalar(
@@ -246,6 +261,10 @@ fn wide_pair_overwrite_repairs_both_neighbors_and_wraps_combining_text() {
 fn batch_input_preserves_complex_terminal_state() {
     let size = TermSize::new(8, 3);
     assert_batch_input_matches_scalar(&size, "ASCII中文e\u{301}", |_| {});
+    for cols in [3, 7, 80] {
+        let size = TermSize::new(cols, 4);
+        assert_batch_input_matches_scalar(&size, "[INFO] 服务器 web-01 已连接，延迟 12ms שלום بَيت 한글e\u{301}", |_| {});
+    }
     for text in ["jklmnop", "jk中語"] {
         assert_batch_input_matches_scalar(&size, text, |term| {
             term.configure_charset(
@@ -561,6 +580,7 @@ fn batch_utf8_lines_match_scalar_scrolling_history_and_style() {
         "INFO: 服务器收到新的连接请求 host=1\r\n",
         "A一二三四五六七八9九十甲乙丙丁戊己\r\n",
         "WARN 载入用户配置发生错误，正在重试 🚀\r\n",
+        "שלום العربية test界\u{301}\r\nש\u{05b0}ب\u{064e}界\r\n",
         "中文连续八个汉字e\u{301}\r\n",
         "0\r\n1\r\n2\r\n3\r\n",
         "é中文🚀é字  \r\na中b文c字d\r\n全角宽度 mixed end   \r\n",

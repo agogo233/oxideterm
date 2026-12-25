@@ -330,6 +330,8 @@ pub trait TerminalSessionBackend: Send {
     fn interrupt_modem_transfer(&mut self) {}
     fn finish_modem_transfer(&mut self) {}
     fn mode(&self) -> TermMode;
+    /// Scheduling only. Input encoding and authorization read the live terminal.
+    fn maintenance_mode(&self) -> TermMode { self.mode() }
     fn begin_tmux_pane_selection(&mut self, col: usize, row: usize) -> Result<Option<bool>> {
         self.select_tmux_pane_at(col, row).map(Some)
     }
@@ -441,9 +443,21 @@ pub trait TerminalSessionBackend: Send {
         Option<crate::TerminalSelectionRange>,
         TermMode,
     )> {
+        self.try_render_from(oxideterm_terminal_emulator::convert::SnapshotSource::Shared(previous), allow_defer)
+    }
+
+    fn try_render_from(
+        &self,
+        source: oxideterm_terminal_emulator::convert::SnapshotSource<'_>,
+        allow_defer: bool,
+    ) -> Option<(
+        TerminalSnapshot,
+        Option<crate::TerminalSelectionRange>,
+        TermMode,
+    )> {
         let _ = allow_defer;
         Some((
-            self.snapshot_incremental(previous),
+            self.snapshot_incremental(source.previous()),
             self.selection(),
             self.mode(),
         ))

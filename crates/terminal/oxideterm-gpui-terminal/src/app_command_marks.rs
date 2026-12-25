@@ -1492,7 +1492,9 @@ mod ai_prompt_return_tests {
                 wrapped: false,
                 active_input: false,
                 signature: 0,
-            }],
+                timestamp_signature: None,
+                hints: Default::default(),
+            }].into(),
             images: Vec::new(),
         }
     }

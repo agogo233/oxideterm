@@ -299,6 +299,9 @@ struct PageState {
     ai_api_keys: HashMap<String, zeroize::Zeroizing<String>>,
     ai_api_key_drafts: HashMap<String, zeroize::Zeroizing<String>>,
     ai_new_model_drafts: HashMap<String, String>,
+    ai_custom_headers: HashMap<String, Vec<(String, zeroize::Zeroizing<String>)>>,
+    ai_header_key_drafts: HashMap<String, String>,
+    ai_header_value_drafts: HashMap<String, zeroize::Zeroizing<String>>,
     ai_tool_policy_expanded: bool,
     ai_context_windows: crate::ai::context_windows::AiContextWindowState,
     ai_editor: Option<Entity<crate::ai::text_editor::AiTextEditor>>,
@@ -422,6 +425,9 @@ impl PortableSettingsSurface {
             ai_api_keys: Default::default(),
             ai_api_key_drafts: Default::default(),
             ai_new_model_drafts: Default::default(),
+            ai_custom_headers: Default::default(),
+            ai_header_key_drafts: Default::default(),
+            ai_header_value_drafts: Default::default(),
             ai_tool_policy_expanded: false,
             ai_context_windows: Default::default(),
             ai_editor: None,
@@ -1133,7 +1139,7 @@ impl Render for PortableSettingsSurface {
         );
         let owner = self.state.clone();
         let picker = self.picker.clone();
-        let root = settings_layout(&tokens, has_background, nav, content)
+        let root = settings_layout(&tokens, has_background, &state.navigation, nav, content)
             .id("portable-settings")
             .min_h_0()
             .font_family(ui_font)

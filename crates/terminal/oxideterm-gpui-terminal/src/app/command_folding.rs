@@ -431,7 +431,7 @@ impl TerminalPane {
                 } else {
                     let display_offset = self.snapshot.scrollback_lines.saturating_sub(physical);
                     let skip = physical.saturating_sub(self.snapshot.scrollback_lines);
-                    self.terminal.lock().snapshot_with_display_offset(
+                    self.try_render_session()?.snapshot_with_display_offset(
                         display_offset,
                         skip + count,
                         Some(&self.snapshot),
@@ -473,18 +473,18 @@ impl TerminalPane {
                             .take(count)
                             .any(|row| row.source_id == mapped.source_id)
                     })
-                    .map(|row| oxideterm_terminal::TerminalLogicalContextRow {
-                        source_id: row.source_id,
-                        columns: row.columns.clone(),
-                    })
+                    .cloned()
                     .collect::<Vec<_>>();
                 if !rows.is_empty() {
                     result.logical_context.push(Arc::new(
                         oxideterm_terminal::TerminalLogicalContext {
                             text: context.text.clone(),
                             signature: context.signature,
+                            mapping_signature:
+                                oxideterm_terminal::TerminalLogicalContextRow::mapping_signature(
+                                    &rows,
+                                ),
                             cols: context.cols,
-                            members: context.members.clone(),
                             start_line: map.visible_line(context.start_line),
                             end_line: map.visible_line(context.end_line),
                             active_input: context.active_input,
@@ -497,7 +497,7 @@ impl TerminalPane {
             let before = result.lines.len();
             result
                 .lines
-                .extend(segment.lines.into_iter().skip(skip).take(count));
+                .extend(segment.lines.iter().skip(skip).take(count).cloned());
             let added = result.lines.len() - before;
             if added == 0 {
                 break;
