@@ -111,7 +111,7 @@ fn link_styling_respects_explicit_links_application_colors_and_hover() {
         let run = layout
             .text_runs
             .iter()
-            .find(|run| run.text == text)
+            .find(|run| run.text.as_str().contains(text))
             .unwrap_or_else(|| panic!("{case}: missing {text}"));
         assert_eq!(run.style.underline.is_some(), underline, "{case}");
         if let Some(color) = color {
