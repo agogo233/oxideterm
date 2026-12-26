@@ -1227,7 +1227,7 @@ fn port_failure_shows_exit_code_only_after_opening_details(cx: &mut gpui::TestAp
     });
     let (_, window) = cx.add_window_view(|_, cx| {
         cx.observe(&host, |_, _, cx| cx.notify()).detach();
-        FailedPorts(host)
+        FailedPorts(host.clone())
     });
     window.simulate_resize(gpui::size(px(280.), px(420.)));
     window.update(|w, app| w.draw(app).clear(app));
@@ -1238,6 +1238,21 @@ fn port_failure_shows_exit_code_only_after_opening_details(cx: &mut gpui::TestAp
     let retry = window.debug_bounds("host-tool-failure-refresh").unwrap();
     assert!(toggle.right() <= retry.left());
     window.simulate_click(toggle.center(), gpui::Modifiers::default());
+    window.update(|_, app| {
+        let expanded = host.read(app).host_ports.details.expanded;
+        println!("PROBE expanded_after_click={expanded}");
+    });
+    println!(
+        "PROBE toggle_after_click={:?}",
+        window.debug_bounds("host-tool-failure-toggle")
+    );
+    window.update(|w, app| w.draw(app).clear(app));
+    let expanded_after_draw = host.read_with(cx, |host, _| host.host_ports.details.expanded);
+    println!("PROBE expanded_after_draw={expanded_after_draw}");
+    println!(
+        "PROBE details_after_draw={:?}",
+        window.debug_bounds(details)
+    );
     assert!(window.debug_bounds(details).is_some());
     let collapse = window.debug_bounds("host-tool-failure-toggle").unwrap();
     window.simulate_click(collapse.center(), gpui::Modifiers::default());
