@@ -144,7 +144,7 @@ impl WorkspaceApp {
         let tab_id = if let Some((tab_id, _)) = self
             .sftp_tab_nodes
             .iter()
-            .find(|(_, bound)| bound == node_id)
+            .find(|(existing_tab, existing_node_id)| *existing_node_id == node_id)
         {
             *tab_id
         } else {

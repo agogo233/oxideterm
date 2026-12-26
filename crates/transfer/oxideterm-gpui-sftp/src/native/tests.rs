@@ -506,7 +506,10 @@ mod remote_load_state_tests {
         sftp.remote_load_inflight = false;
         sftp.remote_load_pending = false;
         sftp.activate_view(SftpSurfaceId::Sidebar, remote.clone());
-        assert!(sftp.start_remote_load(SftpSurfaceId::Sidebar, &remote).is_some());
+        assert!(
+            sftp.start_remote_load(SftpSurfaceId::Sidebar, &remote)
+                .is_some()
+        );
     }
 
     #[test]

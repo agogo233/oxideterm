@@ -2250,7 +2250,8 @@ mod session_retention_tests {
                     pre_connect_command: Some("exit 1".into()),
                     ..Default::default()
                 };
-                let node = ws.materialize_ssh_root_node(config.clone(), "SFTP Restore".into(), None);
+                let node =
+                    ws.materialize_ssh_root_node(config.clone(), "SFTP Restore".into(), None);
                 let handle = ws.ssh_registry.acquire(
                     config.clone(),
                     ConnectionConsumer::NodeRouter(node.0.clone()),
@@ -2261,27 +2262,12 @@ mod session_retention_tests {
                 ws.node_router
                     .bind_connection(&node, handle.connection_id())
                     .unwrap();
-                let open_sftp_tab = |ws: &mut WorkspaceApp, cx: &mut Context<WorkspaceApp>| {
+                let mut open_sftp_tab = |ws: &mut WorkspaceApp, cx: &mut Context<WorkspaceApp>| {
                     ws.open_sftp_tab_surface(node.clone(), None, cx);
                     ws.sftp_tab_nodes
                         .iter()
                         .find_map(|(tab_id, bound)| (bound == &node).then_some(*tab_id))
                         .unwrap()
-                };
-                let reconnect = |ws: &mut WorkspaceApp, cx: &mut Context<WorkspaceApp>| {
-                    let handoff = ws
-                        .node_router
-                        .bind_established_connection(&node, handle.connection_id())
-                        .unwrap();
-                    ws.apply_reconnect_worker_effect(
-                        runtime_entity::ReconnectRuntimeEffect::NodeConnected {
-                            node_id: node.clone(),
-                            connection: handoff,
-                            reconnecting: true,
-                        },
-                        window,
-                        cx,
-                    );
                 };
 
                 let sftp_tab = open_sftp_tab(ws, cx);
@@ -2299,7 +2285,19 @@ mod session_retention_tests {
                 assert!(ws.sftp_reconnect_restore.contains_key(&node));
 
                 // The reconnect brings both surfaces back and consumes the snapshot.
-                reconnect(ws, cx);
+                let handoff = ws
+                    .node_router
+                    .bind_established_connection(&node, handle.connection_id())
+                    .unwrap();
+                ws.apply_reconnect_worker_effect(
+                    runtime_entity::ReconnectRuntimeEffect::NodeConnected {
+                        node_id: node.clone(),
+                        connection: handoff,
+                        reconnecting: true,
+                    },
+                    window,
+                    cx,
+                );
                 assert!(ws.sftp_tab_nodes.values().any(|bound| bound == &node));
                 assert_eq!(ws.embedded_sftp_node_id.as_ref(), Some(&node));
                 assert!(!ws.sftp_reconnect_restore.contains_key(&node));
@@ -2308,9 +2306,22 @@ mod session_retention_tests {
                 // the surfaces closed.
                 ws.snapshot_sftp_surfaces_for_reconnect(&node);
                 ws.drop_sftp_reconnect_restore(&node);
-                ws.close_tab_by_id(open_sftp_tab(ws, cx), window, cx);
+                let reopened_tab = open_sftp_tab(ws, cx);
+                ws.close_tab_by_id(reopened_tab, window, cx);
                 ws.close_embedded_sftp_for_node(&node, cx);
-                reconnect(ws, cx);
+                let handoff = ws
+                    .node_router
+                    .bind_established_connection(&node, handle.connection_id())
+                    .unwrap();
+                ws.apply_reconnect_worker_effect(
+                    runtime_entity::ReconnectRuntimeEffect::NodeConnected {
+                        node_id: node.clone(),
+                        connection: handoff,
+                        reconnecting: true,
+                    },
+                    window,
+                    cx,
+                );
                 assert!(ws.sftp_tab_nodes.values().all(|bound| bound != &node));
                 assert_eq!(ws.embedded_sftp_node_id, None);
             })

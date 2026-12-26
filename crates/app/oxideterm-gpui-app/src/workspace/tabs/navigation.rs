@@ -1796,18 +1796,12 @@ mod tests {
                         NodeReadiness::Ready,
                     ),
                 );
-                let register_terminal = |ws: &mut WorkspaceApp| {
+                let mut register_terminal = |ws, cx| {
                     let session_id = ws.alloc_session_id(cx);
                     let pane_id = ws.alloc_pane_id(cx);
                     let pane = cx.new(|cx| {
-                        TerminalPane::new_recording_playback(
-                            80,
-                            24,
-                            Default::default(),
-                            window,
-                            cx,
-                        )
-                        .unwrap()
+                        TerminalPane::new_recording_playback(80, 24, Default::default(), window, cx)
+                            .unwrap()
                     });
                     ws.register_terminal_pane(pane_id, session_id, pane, window, cx);
                     assert!(ws.workspace_runtime.update(cx, |runtime, _| {
@@ -1815,7 +1809,7 @@ mod tests {
                     }));
                     session_id
                 };
-                let session_id = register_terminal(ws);
+                let session_id = register_terminal(ws, cx);
 
                 // A pinned panel is an explicit user choice: closing the last
                 // terminal of the node must not retire it.
@@ -1826,7 +1820,7 @@ mod tests {
                 assert!(ws.embedded_sftp_pinned);
 
                 // An unpinned panel still closes with its last terminal.
-                let follow_session = register_terminal(ws);
+                let follow_session = register_terminal(ws, cx);
                 ws.embedded_sftp_pinned = false;
                 ws.unregister_ssh_terminal_session(follow_session, cx);
                 assert_eq!(ws.embedded_sftp_node_id, None);
