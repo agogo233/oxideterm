@@ -8138,6 +8138,12 @@ impl Window {
                 self.mouse_hit_test.ids,
                 containing
             );
+            for (index, hitbox) in self.rendered_frame.hitboxes.iter().enumerate().take(24) {
+                eprintln!(
+                    "PROBE-ALLBOX[{index}] id={:?} bounds={:?} mask={:?} behavior={:?}",
+                    hitbox.id, hitbox.bounds, hitbox.content_mask.bounds, hitbox.behavior
+                );
+            }
         }
 
         #[cfg(any(feature = "inspector", debug_assertions))]
