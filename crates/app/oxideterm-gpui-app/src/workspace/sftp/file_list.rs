@@ -89,8 +89,8 @@ mod drag_tests {
                 Some(SftpTransferDirection::Download),
                 "/remote/drag.txt",
                 false,
-                21,
-                37.5,
+                16,
+                28.0,
             ),
             (
                 SftpPane::Local,
@@ -98,8 +98,8 @@ mod drag_tests {
                 None,
                 "/local/drag.txt",
                 false,
-                24,
-                42.5,
+                20,
+                35.5,
             ),
             (
                 SftpPane::Local,
@@ -262,7 +262,7 @@ mod drag_tests {
                 .base_handle
                 .bounds();
             assert!(bounds.size.width > px(0.0) && bounds.size.height > px(75.0));
-            Point::new(bounds.center().x, bounds.top() + px(56.25))
+            Point::new(bounds.center().x, bounds.top() + px(53.25))
         });
         cx.simulate_mouse_down(
             child_position,
