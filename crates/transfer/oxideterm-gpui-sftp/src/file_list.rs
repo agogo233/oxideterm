@@ -115,6 +115,10 @@ struct OrderedRows {
     filter: String,
     field: SftpSortField,
     direction: SftpSortDirection,
+    // Cache key must track the file-set size, not just filter/sort: a listing
+    // swap (0 -> N, N -> M) changes the visible rows while filter/field/direction
+    // stay the same, otherwise the stale index list is returned as-is.
+    count: usize,
     indices: Rc<Vec<usize>>,
 }
 
@@ -132,6 +136,7 @@ impl FileOrder {
             && rows.filter == filter
             && rows.field == field
             && rows.direction == direction
+            && rows.count == files.len()
         {
             return rows.indices.clone();
         }
@@ -142,6 +147,7 @@ impl FileOrder {
             filter: filter.to_owned(),
             field,
             direction,
+            count: files.len(),
             indices: indices.clone(),
         });
         indices
