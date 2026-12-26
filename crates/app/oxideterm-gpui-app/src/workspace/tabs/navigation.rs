@@ -1796,7 +1796,8 @@ mod tests {
                         NodeReadiness::Ready,
                     ),
                 );
-                let mut register_terminal = |ws, cx| {
+                let mut register_terminal = |ws: &mut WorkspaceApp,
+                                             cx: &mut Context<WorkspaceApp>| {
                     let session_id = ws.alloc_session_id(cx);
                     let pane_id = ws.alloc_pane_id(cx);
                     let pane = cx.new(|cx| {
