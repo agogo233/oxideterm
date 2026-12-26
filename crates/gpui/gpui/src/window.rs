@@ -8111,6 +8111,34 @@ impl Window {
 
     fn dispatch_mouse_event(&mut self, event: &dyn Any, cx: &mut App) {
         self.mouse_hit_test = self.rendered_frame.hit_test(self.mouse_position());
+        // Temporary CI probe for the host-tools failure-toggle diagnosis.
+        if std::env::var_os("GPUI_HIT_TEST_PROBE").is_some() {
+            let containing: Vec<String> = self
+                .rendered_frame
+                .hitboxes
+                .iter()
+                .rev()
+                .filter(|hitbox| {
+                    hitbox
+                        .bounds
+                        .intersect(&hitbox.content_mask.bounds)
+                        .contains(&self.mouse_position())
+                })
+                .map(|hitbox| {
+                    format!(
+                        "id={:?} bounds={:?} mask={:?} behavior={:?}",
+                        hitbox.id, hitbox.bounds, hitbox.content_mask.bounds, hitbox.behavior
+                    )
+                })
+                .collect();
+            eprintln!(
+                "PROBE-HITTEST pos={:?} hover_count={} hit_ids={:?} containing={:#?}",
+                self.mouse_position(),
+                self.mouse_hit_test.hover_hitbox_count,
+                self.mouse_hit_test.ids,
+                containing
+            );
+        }
 
         #[cfg(any(feature = "inspector", debug_assertions))]
         if self.is_inspector_picking(cx) {
