@@ -576,7 +576,7 @@ impl LocalPtySession {
 
     pub fn write_text(&mut self, text: &str) -> Result<()> {
         let encoded = self.input_encoder.encode_text(text);
-        self.write_input(encoded.as_ref())
+        self.write_transport_bytes(encoded, true)
     }
 
     pub fn set_encoding(&mut self, encoding: TerminalEncoding) {
@@ -624,6 +624,10 @@ impl LocalPtySession {
 
     pub(crate) fn set_output_capture(&mut self, capture: crate::OutputCapture) {
         let _ = self.notifier.0.send(LocalGraphicsMsg::SetOutputCapture(capture));
+    }
+
+    pub(crate) fn set_graphics_limits(&self, limits: crate::GraphicsLimits) {
+        let _ = self.notifier.0.send(LocalGraphicsMsg::SetGraphicsLimits(limits));
     }
 
     pub fn set_palette(&mut self, palette: TerminalPalette) {
@@ -1279,7 +1283,9 @@ impl LocalPtySession {
         let mut term = if allow_defer {
             self.term.try_lock_unfair()?
         } else {
-            self.term.lock()
+            self.term.try_lock_until(
+                std::time::Instant::now() + crate::backpressure::PARSER_TURN_BUDGET,
+            )?
         };
         let snapshot = oxideterm_terminal_emulator::convert::render_snapshot_from_term(
             &mut term,

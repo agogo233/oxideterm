@@ -99,6 +99,10 @@ pub(crate) fn tokens_from_settings(settings: &PersistedSettings, system_dark: bo
         oxideterm_settings::UiDensity::Comfortable => UiDensityProfile::Comfortable,
         oxideterm_settings::UiDensity::Spacious => UiDensityProfile::Spacious,
     });
+    tokens.apply_shell_style(match settings.appearance.ui_style {
+        oxideterm_settings::UiStyle::Classic => oxideterm_theme::UiShellStyle::Classic,
+        oxideterm_settings::UiStyle::Modern => oxideterm_theme::UiShellStyle::Modern,
+    });
     tokens.apply_ui_font_scale(
         settings.appearance.ui_font_size as f32 / oxideterm_settings::DEFAULT_UI_FONT_SIZE as f32,
     );
@@ -1153,20 +1157,27 @@ impl WorkspaceApp {
         false
     }
 
-    pub(in crate::workspace) fn restore_session_tree_snapshot(&mut self) {
+    pub(in crate::workspace) fn load_session_tree_snapshot(
+        store: &ConnectionStore,
+        settings: &oxideterm_settings::PersistedSettings,
+    ) -> Option<oxideterm_ssh::NodeTreeSnapshot> {
         let path = default_session_tree_path();
-        let Ok(bytes) = fs::read(&path) else {
-            return;
-        };
+        let bytes = fs::read(&path).ok()?;
         let Ok(persisted) = serde_json::from_slice::<NodeTreePersistenceSnapshot>(&bytes) else {
-            tracing::warn!(path = %path.display(), "failed to parse session tree snapshot");
-            return;
+            tracing::warn!(path=%path.display(),"failed to parse session tree snapshot");
+            return None;
         };
-        let snapshot = oxideterm_session_adapter::restore::reconstruct_session_tree(
-            persisted,
-            &self.connection_store,
-            self.settings_store.settings(),
-        );
+        Some(
+            oxideterm_session_adapter::restore::reconstruct_session_tree(
+                persisted, store, settings,
+            ),
+        )
+    }
+
+    pub(in crate::workspace) fn restore_session_tree_snapshot(
+        &mut self,
+        snapshot: oxideterm_ssh::NodeTreeSnapshot,
+    ) {
         let restored = match oxideterm_gpui_ssh_runtime::nodes::restore_nodes(
             &self.node_router,
             &self.connection_store,
@@ -1188,11 +1199,39 @@ impl WorkspaceApp {
         }
     }
 
-    pub(in crate::workspace) fn persist_session_tree_snapshot(&self) {
+    pub(in crate::workspace) fn enqueue_session_tree_snapshot(&self) -> bool {
         // Build the disk projection inside the SSH runtime so secret-bearing
         // configs and endpoint tokens are never cloned into an app snapshot.
         let persisted = self.node_router.export_persistence_snapshot();
         let path = default_session_tree_path();
+        self.session_retention
+            .tree_writer
+            .pending
+            .lock()
+            .replace((path, persisted))
+            .is_none()
+    }
+
+    pub(in crate::workspace) fn persist_session_tree_snapshot(&self) {
+        self.enqueue_session_tree_snapshot();
+        self.session_retention.tree_writer.flush();
+    }
+}
+
+#[derive(Default)]
+pub(in crate::workspace) struct SessionTreeWriter {
+    pending: parking_lot::Mutex<Option<(std::path::PathBuf, NodeTreePersistenceSnapshot)>>,
+    serial: parking_lot::Mutex<()>,
+}
+
+impl SessionTreeWriter {
+    pub(in crate::workspace) fn flush(&self) {
+        // Take the latest snapshot only after acquiring the writer. An older
+        // background job must never overwrite a later structural edit or quit.
+        let _guard = self.serial.lock();
+        let Some((path, persisted)) = self.pending.lock().take() else {
+            return;
+        };
         if let Err(error) = write_session_tree_snapshot(&path, &persisted) {
             tracing::warn!(
                 path = %path.display(),

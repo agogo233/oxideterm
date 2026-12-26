@@ -4,6 +4,7 @@ use oxideterm_workspace::session_retention::SessionRetention;
 
 #[derive(Default)]
 pub(super) struct RetentionRuntime {
+    pub(super) tree_writer: Arc<SessionTreeWriter>,
     duration: Option<Duration>,
     // Freshly materialized SSH nodes also start disconnected. Only a close or restore admits one.
     closed_nodes: HashSet<NodeId>,

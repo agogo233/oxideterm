@@ -408,10 +408,15 @@ impl ManagerPanel {
             self.frame.i18n.t("plugin.local_import_confirm")
         };
 
+        let modern = self.frame.tokens.is_modern_shell();
         Some(
             div()
                 .w_full()
-                .rounded(px(self.frame.tokens.radii.lg))
+                .rounded(px(if modern {
+                    self.frame.tokens.radii.lg.max(10.0)
+                } else {
+                    self.frame.tokens.radii.lg
+                }))
                 .border_1()
                 .border_color(rgba((border_color << 8) | 0x66))
                 .bg(rgb(theme.bg_card))

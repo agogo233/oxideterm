@@ -36,6 +36,7 @@ struct Control {
 struct Controls {
     queue: VecDeque<Control>,
     bytes: usize,
+    graphics_limits: Option<crate::GraphicsLimits>,
 }
 
 struct Status {
@@ -72,7 +73,7 @@ struct Shared {
     output_cancel: Mutex<Option<oxideterm_ssh::SshOutputCancellation>>,
     output_boundary: Mutex<Option<oxideterm_ssh::SshOutputBoundary>>,
     report: Mutex<TerminalDrainReport>,
-    events: Mutex<Vec<TerminalEvent>>,
+    events: Mutex<VecDeque<TerminalEvent>>,
     event_bytes: std::sync::atomic::AtomicUsize,
     status: Mutex<Status>,
     shell_readiness: tokio::sync::watch::Sender<SshShellReadiness>,
@@ -448,14 +449,18 @@ fn run_worker(shared: &Shared, state: WorkerState) -> Option<Park> {
                 }
             }
             if control.is_none() {
-                let next = {
+                let (next, limits) = {
                     let mut queue = shared.controls.lock().expect("SSH parser controls");
                     let next = queue.queue.pop_front();
                     if let Some(next) = &next {
                         queue.bytes -= next.bytes;
                     }
-                    next
+                    (next, queue.graphics_limits.take())
                 };
+                if let Some(limits) = limits {
+                    core.set_graphics_limits(limits);
+                    progress = true;
+                }
                 if let Some(next) = next {
                     // A paste can be ordered behind unread output. Disarm the
                     // login sequence before that output can satisfy a step.
@@ -632,6 +637,17 @@ fn run_worker(shared: &Shared, state: WorkerState) -> Option<Park> {
             core.worker_control_pending = control.is_some();
             redraw_pending |= progress || !core.parser_state.pending_events.is_empty();
             let (urgent, mode) = publish(shared, &mut core);
+            let pending_bulk = !urgent
+                && redraw_pending
+                && control.is_none()
+                && drained
+                    .as_ref()
+                    .is_some_and(|r| r.drained_bytes != 0 && r.budget_exhausted)
+                && core.handle.as_ref().is_some_and(|handle| {
+                    handle.output_rx.published_sequence() > core.consumed_sequence
+                })
+                && core.parser_state.can_parse_bulk_output();
+            drop(core);
             let now = Instant::now();
             continue_burst = wait_writer.is_none()
                 && progress
@@ -655,15 +671,8 @@ fn run_worker(shared: &Shared, state: WorkerState) -> Option<Park> {
                 let merge = continue_burst
                     && !urgent
                     && !background
-                    && control.is_none()
-                    && drained.as_ref().is_some_and(|r| r.drained_bytes != 0 && r.budget_exhausted)
-                    // The event budget can also be exhausted by a non-output
-                    // event. Only a newer or partly consumed chunk counts.
-                    && core.handle.as_ref().is_some_and(|handle| {
-                        handle.output_rx.published_sequence() > core.consumed_sequence
-                    })
+                    && pending_bulk
                     && !mode.intersects(TermMode::ALT_SCREEN | TermMode::MOUSE_MODE)
-                    && core.parser_state.can_parse_bulk_output()
                     && now.duration_since(*batch_started.get_or_insert(now))
                         < crate::backpressure::PARSER_TURN_BUDGET;
                 if !remaining.is_zero() {
@@ -833,8 +842,9 @@ fn publish(shared: &Shared, core: &mut SshPtyCore) -> (bool, TermMode) {
     if !core.parser_state.pending_events.is_empty() {
         let mut events = shared.events.lock().expect("SSH parser events");
         let mut prompts = 0u64;
+        let mut retained = 0usize;
         for event in core.take_events() {
-            if crate::output::merge_trim(events.last_mut(), &event) {
+            if crate::output::merge_trim(events.back_mut(), &event) {
                 continue;
             }
             urgent |= !matches!(
@@ -848,15 +858,14 @@ fn publish(shared: &Shared, core: &mut SshPtyCore) -> (bool, TermMode) {
                 prompts += 1;
             }
             if matches!(event, TerminalEvent::Wakeup)
-                && matches!(events.last(), Some(TerminalEvent::Wakeup))
+                && matches!(events.back(), Some(TerminalEvent::Wakeup))
             {
                 continue;
             }
-            shared
-                .event_bytes
-                .fetch_add(event_bytes(&event), Ordering::Release);
-            events.push(event);
+            retained += event_bytes(&event);
+            events.push_back(event);
         }
+        shared.event_bytes.fetch_add(retained, Ordering::Release);
         drop(events);
         if prompts != 0 {
             // A protected writer sees prompt changes even before the UI handles the event.
@@ -1060,7 +1069,10 @@ impl TerminalSessionBackend for SshPtySession {
     fn write_input(&mut self, bytes: &[u8]) -> Result<()> {
         let bytes = Zeroizing::new(bytes.to_vec());
         let cost = bytes.len();
-        self.enqueue_input(cost, Order::Key, move |core| core.write_input(&bytes))
+        self.enqueue_input(cost, Order::Key, move |core| {
+            core.cancel_login();
+            core.parser_state.write_queued_bytes(bytes, false)
+        })
     }
 
     fn queue_device_reply(
@@ -1098,7 +1110,10 @@ impl TerminalSessionBackend for SshPtySession {
         } else {
             Order::ModeDependent
         };
-        self.enqueue_input(cost, order, move |core| core.write_protocol_bytes(&bytes))
+        self.enqueue_input(cost, order, move |core| {
+            core.cancel_login();
+            core.parser_state.write_queued_bytes(bytes, true)
+        })
     }
 
     fn write_observed_input(
@@ -1171,7 +1186,10 @@ impl TerminalSessionBackend for SshPtySession {
     fn write_text(&mut self, text: &str) -> Result<()> {
         let text = Zeroizing::new(text.to_string());
         let cost = text.len();
-        self.enqueue_input(cost, Order::Key, move |core| core.write_text(&text))
+        self.enqueue_input(cost, Order::Key, move |core| {
+            core.cancel_login();
+            core.parser_state.write_queued_text(text)
+        })
     }
 
     fn paste_text(&mut self, text: &str) -> Result<()> {
@@ -1195,6 +1213,16 @@ impl TerminalSessionBackend for SshPtySession {
             core.set_encoding(encoding);
             Ok(())
         });
+    }
+
+    fn set_graphics_limits(&mut self, limits: crate::GraphicsLimits) {
+        // Profile changes must not displace terminal input or fail a full queue.
+        self.shared
+            .controls
+            .lock()
+            .expect("SSH parser controls")
+            .graphics_limits = Some(limits);
+        self.shared.wake.notify();
     }
 
     fn set_palette(&mut self, palette: TerminalPalette) {
@@ -1604,6 +1632,13 @@ impl TerminalSessionBackend for SshPtySession {
         self.activity.clone()
     }
 
+    fn has_pending_display_change(&self) -> bool {
+        self.shared
+            .report
+            .lock()
+            .expect("SSH parser report")
+            .changed
+    }
     fn set_background_output(&self, background: bool) {
         if self.shared.background.swap(background, Ordering::AcqRel) != background {
             self.snapshot_deferred.store(false, Ordering::Release);
@@ -1614,20 +1649,38 @@ impl TerminalSessionBackend for SshPtySession {
     }
 
     fn take_events(&mut self) -> Vec<TerminalEvent> {
+        self.take_frame_events(TerminalDrainBudget::unlimited()).0
+    }
+
+    fn take_frame_events(&mut self, budget: TerminalDrainBudget) -> (Vec<TerminalEvent>, bool) {
         if self.shared.cancelled.load(Ordering::Acquire) {
-            return Vec::new();
+            return (Vec::new(), false);
         }
         let mut queue = self.shared.events.lock().expect("SSH parser events");
-        if queue.is_empty() {
-            return Vec::new();
-        }
-        let events = std::mem::take(&mut *queue);
-        let was_full = self.shared.event_bytes.swap(0, Ordering::AcqRel) >= EVENT_BYTES;
+        let before = self.shared.event_bytes.load(Ordering::Acquire);
+        let mut count = budget.max_events.max(1).min(queue.len());
+        let (events, remaining) = if count == queue.len() && before <= budget.max_bytes {
+            (Vec::from(std::mem::take(&mut *queue)), 0)
+        } else {
+            let mut bytes = 0;
+            for (i, event) in queue.iter().take(count).enumerate() {
+                let cost = event_bytes(event);
+                if i > 0 && bytes + cost > budget.max_bytes {
+                    count = i;
+                    break;
+                }
+                bytes += cost;
+            }
+            let batch = queue.drain(..count).collect();
+            (batch, before.saturating_sub(bytes))
+        };
+        let more = !queue.is_empty();
+        self.shared.event_bytes.store(remaining, Ordering::Release);
         drop(queue);
-        if was_full {
+        if before >= EVENT_BYTES && remaining < EVENT_BYTES {
             self.shared.wake.notify();
         }
-        events
+        (events, more)
     }
 
     fn take_trzsz_transfer(&mut self) -> Option<TrzszTransfer> {
@@ -1664,7 +1717,10 @@ impl TerminalSessionBackend for SshPtySession {
     )> {
         let retry = self.snapshot_deferred.swap(false, Ordering::AcqRel);
         let core = if !allow_defer {
-            self.shared.core.lock()
+            // Reserve the next fair turn, but never make a GPUI frame wait indefinitely.
+            self.shared
+                .core
+                .try_lock_until(Instant::now() + crate::backpressure::PARSER_TURN_BUDGET)?
         } else if let Some(core) = self.shared.core.try_lock_unfair() {
             core
         } else {

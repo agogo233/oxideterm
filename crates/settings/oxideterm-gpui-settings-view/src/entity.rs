@@ -468,6 +468,7 @@ pub struct SettingsWorkspaceEntity {
     pub(crate) command_specs: Option<crate::command_specs::CommandSpecsDraft>,
     pub appearance_edit_dark: Option<bool>,
     pub(crate) slider_drag: Option<SettingsSlider>,
+    pub pending_slider_position: Option<f32>,
     /// The first pointer change owns a rollback snapshot until the drag ends.
     pub slider_baseline: Option<Arc<oxideterm_settings::PersistedSettings>>,
     external_store_watch: Option<ExternalStoreWatch>,
@@ -713,6 +714,7 @@ impl SettingsWorkspaceEntity {
             command_specs: None,
             appearance_edit_dark: None,
             slider_drag: None,
+            pending_slider_position: None,
             slider_baseline: None,
             external_store_watch: None,
             external_store_watch_task: None,
@@ -1510,6 +1512,25 @@ impl SettingsWorkspaceEntity {
             value,
         ));
         cx.notify();
+    }
+
+    pub fn begin_background_gallery(&mut self, images: Vec<String>) -> std::sync::Weak<[String]> {
+        self.initialize_background_gallery(images);
+        Arc::downgrade(&self.background_images)
+    }
+    pub fn finish_background_gallery(
+        &mut self,
+        original: std::sync::Weak<[String]>,
+        images: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        // An import or deletion made while the directory was scanned wins.
+        if original.ptr_eq(&Arc::downgrade(&self.background_images))
+            && self.background_images.as_ref() != images.as_slice()
+        {
+            self.initialize_background_gallery(images);
+            cx.notify();
+        }
     }
 
     pub fn initialize_background_gallery(&mut self, images: Vec<String>) {

@@ -68,14 +68,23 @@ pub struct SettingsComponents<'a> {
 
 impl SettingsComponents<'_> {
     fn settings_card_frame(&self, children: Vec<AnyElement>) -> AnyElement {
+        let modern = self.tokens.is_modern_shell();
         let card = div()
             .w_full()
             .min_w(px(0.0))
-            .rounded(px(self.tokens.radii.lg.max(10.0)))
+            .rounded(px(if modern {
+                self.tokens.radii.lg.max(10.0)
+            } else {
+                self.tokens.radii.lg.max(10.0)
+            }))
             .border_1()
-            .border_color(rgb(self.tokens.ui.border))
+            .border_color(if modern {
+                oxideterm_gpui_ui::control_border_color(self.tokens)
+            } else {
+                rgb(self.tokens.ui.border)
+            })
             .px(px(self.tokens.metrics.settings_card_padding))
-            .py(px(12.0))
+            .py(px(if modern { 14.0 } else { 12.0 }))
             .flex()
             .flex_col()
             .gap(px(self.tokens.metrics.settings_card_gap))

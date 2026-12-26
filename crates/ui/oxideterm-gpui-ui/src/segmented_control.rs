@@ -101,6 +101,27 @@ pub fn segmented_control(
     let previous_left = previous_index as f32 * item_width;
     let animate = should_animate_selection(options, active_index, previous_index);
     let id = id.into();
+    let modern = tokens.is_modern_shell();
+    let sunken_pill_radius = if modern {
+        tokens.radii.sm.max(6.0)
+    } else {
+        tokens.radii.sm
+    };
+    let compact_pill_radius = if modern {
+        tokens.radii.md.max(8.0)
+    } else {
+        tokens.radii.md
+    };
+    let active_pill_border = if modern && !tokens.ui.is_light() {
+        rgba(0xffffff22)
+    } else {
+        crate::surface::control_border_color(tokens)
+    };
+    let active_pill_shadow = if modern {
+        crate::surface::modern_control_shadow(tokens)
+    } else {
+        theme_card_shadow(tokens)
+    };
     // The outer control already supplies its inset. The moving highlight must
     // fill the option cell so its size matches the pre-animation selection.
     let indicator = div()
@@ -108,7 +129,7 @@ pub fn segmented_control(
         .top(px(0.0))
         .bottom(px(0.0))
         .w(relative(item_width))
-        .rounded(px(tokens.radii.md));
+        .rounded(px(compact_pill_radius));
     let indicator = match options.layout {
         SegmentedControlLayout::Underline { .. } => indicator
             .top(gpui::auto())
@@ -122,15 +143,15 @@ pub fn segmented_control(
                 tokens.ui.bg_elevated
             };
             indicator
-                .rounded(px(tokens.radii.sm))
+                .rounded(px(sunken_pill_radius))
                 .child(crate::surface::opaque_control_surface(
                     div()
                         .size_full()
-                        .rounded(px(tokens.radii.sm))
+                        .rounded(px(sunken_pill_radius))
                         .bg(rgb(active_pill_bg))
                         .border_1()
-                        .border_color(crate::surface::control_border_color(tokens))
-                        .shadow(theme_card_shadow(tokens)),
+                        .border_color(active_pill_border)
+                        .shadow(active_pill_shadow),
                 ))
         }
         SegmentedControlLayout::Fill => indicator.bg(rgba((tokens.ui.accent << 8) | 0x26)),
@@ -143,11 +164,11 @@ pub fn segmented_control(
             indicator.child(crate::surface::opaque_control_surface(
                 div()
                     .size_full()
-                    .rounded(px(tokens.radii.md))
+                    .rounded(px(compact_pill_radius))
                     .border_1()
-                    .border_color(crate::surface::control_border_color(tokens))
+                    .border_color(active_pill_border)
                     .bg(rgb(active_pill_bg))
-                    .shadow(theme_card_shadow(tokens)),
+                    .shadow(active_pill_shadow),
             ))
         }
     };
@@ -178,15 +199,23 @@ pub fn segmented_control(
         SegmentedControlLayout::Sunken => sunken_segmented_track(tokens).child(inner.h_full()),
         SegmentedControlLayout::Fill => div()
             .w_full()
-            .rounded(px(tokens.radii.lg))
+            .rounded(px(if modern {
+                tokens.radii.lg.max(10.0)
+            } else {
+                tokens.radii.lg
+            }))
             .border_1()
-            .border_color(rgb(tokens.ui.border))
+            .border_color(if modern {
+                crate::surface::control_border_color(tokens)
+            } else {
+                rgb(tokens.ui.border)
+            })
             .bg(color_for_background(
                 tokens.ui.bg_card,
                 options.has_background_image,
                 theme_glass_card_background_alpha(tokens),
             ))
-            .shadow(theme_card_shadow(tokens))
+            .when(!modern, |card| card.shadow(theme_card_shadow(tokens)))
             .p(px(8.0))
             .child(inner),
         SegmentedControlLayout::Compact { width } | SegmentedControlLayout::Underline { width } => {

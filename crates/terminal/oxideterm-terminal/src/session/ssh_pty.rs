@@ -447,7 +447,7 @@ impl SshPtyCore {
         }
     }
 
-    fn cancel_login(&mut self) {
+    pub(super) fn cancel_login(&mut self) {
         if self.config.login_actions.take().is_some() {
             self.post_connect_input_sent = true;
         }
@@ -858,6 +858,10 @@ impl TerminalSessionBackend for SshPtyCore {
 
     fn set_encoding(&mut self, encoding: TerminalEncoding) {
         self.parser_state.set_encoding(encoding)
+    }
+
+    fn set_graphics_limits(&mut self, limits: crate::GraphicsLimits) {
+        self.parser_state.set_graphics_limits(limits);
     }
 
     fn set_palette(&mut self, palette: TerminalPalette) {

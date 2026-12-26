@@ -3847,11 +3847,24 @@ impl ConnectionFormView {
 
     pub(super) fn render_wsl_graphics_form_branch(&self, _cx: &mut Context<Self>) -> AnyElement {
         let theme = self.tokens.ui;
+        let modern = self.tokens.is_modern_shell();
         div()
-            .rounded(px(self.tokens.radii.md))
+            .rounded(px(if modern {
+                self.tokens.radii.lg.max(12.0)
+            } else {
+                self.tokens.radii.md
+            }))
             .border_1()
-            .border_color(rgb(theme.border))
-            .bg(rgb(theme.bg_panel))
+            .border_color(if modern {
+                oxideterm_gpui_ui::control_border_color(&self.tokens)
+            } else {
+                rgb(theme.border)
+            })
+            .bg(if modern {
+                rgb(theme.bg_card)
+            } else {
+                rgb(theme.bg_panel)
+            })
             .p(px(self.tokens.spacing.three))
             .flex()
             .flex_col()

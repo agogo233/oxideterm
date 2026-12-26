@@ -79,6 +79,7 @@ pub(crate) enum LocalGraphicsMsg {
     ),
     SetEncoding(TerminalEncoding),
     SetPalette(TerminalPalette),
+    SetGraphicsLimits(crate::GraphicsLimits),
     SetOutputProcessor(Option<TerminalOutputProcessor>),
     ManualRecording(Option<oxideterm_terminal_recording::RecordingFeed>),
     SetOutputCapture(crate::OutputCapture),
@@ -258,6 +259,7 @@ where
             (decoded, valid)
         });
         let guard;
+        let mut manual_outputs = Vec::new();
         let mut parsed_bytes = 0usize;
         let mut graphics_events = Vec::new();
         let mut priority_writes = Vec::new();
@@ -318,8 +320,7 @@ where
                                 state.manual.output(&recordable);
                                 delivery.emit(TerminalEvent::Output(recordable));
                             } else {
-                                shell_integration
-                                    .recycle_capture(state.manual.output_owned(recordable));
+                                manual_outputs.push(recordable);
                             }
                         }
                         if delivery.prompt_changes != 0 {
@@ -368,6 +369,13 @@ where
         self.published_mode
             .store(guard.mode().bits(), std::sync::atomic::Ordering::Release);
         drop(guard);
+        // The parser is the sole producer. A recorder waiting on its own queue
+        // must not prevent a renderer from reading the committed grid.
+        for bytes in manual_outputs {
+            state
+                .shell_integration
+                .recycle_capture(state.manual.output_owned(bytes));
+        }
         delivery.finish();
         state.push_priority_writes(priority_writes);
         (parsed_bytes, graphics_changed)
@@ -766,6 +774,22 @@ where
                 }
                 LocalGraphicsMsg::SetEncoding(encoding) => {
                     state.set_encoding(encoding);
+                }
+                LocalGraphicsMsg::SetGraphicsLimits(limits) => {
+                    self.graphics_options.set_limits(limits);
+                    let mut events = Vec::new();
+                    let mut changed = state
+                        .engine
+                        .set_graphics_limits(limits, GraphicsTarget::Deferred(&mut events));
+                    for event in events {
+                        let _ = self.graphics_tx.send(event);
+                    }
+                    if let Some(controller) = &mut state.tmux_controller {
+                        changed |= controller.set_graphics_limits(limits);
+                    }
+                    if changed {
+                        self.event_proxy.send_event(Event::Wakeup);
+                    }
                 }
                 LocalGraphicsMsg::SetPalette(palette) => {
                     state.protocol.palette = palette;

@@ -18,7 +18,10 @@ const PORTABLE_PLUGIN_PACKAGE_TARGET: &str = "any";
 #[derive(Clone, Debug, Default)]
 pub struct NativePluginRegistry {
     plugins: Vec<NativePluginInfo>,
+    // Discovery fixes the order; activation and permission changes update entries in place.
+    security_key_index: Option<usize>,
     diagnostics: Vec<NativePluginDiagnostic>,
+    manager_diagnostics: usize,
     contributions: NativePluginContributionStore,
     config: NativePluginGlobalConfig,
     config_path: PathBuf,
@@ -56,6 +59,9 @@ impl NativePluginRegistry {
             ),
         };
         let mut registry = Self {
+            security_key_index: plugins
+                .iter()
+                .position(|plugin| plugin.manifest.id == "com.oxideterm.auth.fido2"),
             plugins,
             diagnostics,
             config,
@@ -390,26 +396,30 @@ impl NativePluginRegistry {
 
     /// Only the approved FIDO provider may receive private SSH key handles.
     pub fn security_key_executable(&self) -> Option<PathBuf> {
-        self.plugins.iter().find_map(|plugin| {
-            if plugin.manifest.id != "com.oxideterm.auth.fido2"
-                || !native_plugin_state_is_active_like(plugin.state)
-                || native_plugin_requires_permission_review(
-                    &plugin.manifest,
-                    &plugin.runtime_plan,
-                    &plugin.config,
-                )
-            {
-                return None;
-            }
-            let entry = plugin.runtime_plan.helper_entry(
-                "ssh-authentication",
-                "oxideterm-security-key",
-                1,
-            )?;
-            let root = plugin.install_dir.canonicalize().ok()?;
-            let command = root.join(entry).canonicalize().ok()?;
-            (command.starts_with(&root) && command.is_file()).then_some(command)
-        })
+        self.security_key_paths().map(|(_, executable)| executable)
+    }
+
+    /// Retain the configured path as well as the approved target so the signing
+    /// worker can detect a redirected helper immediately before launch.
+    pub fn security_key_paths(&self) -> Option<(PathBuf, PathBuf)> {
+        let plugin = self.plugins.get(self.security_key_index?)?;
+        if !native_plugin_state_is_active_like(plugin.state)
+            || native_plugin_requires_permission_review(
+                &plugin.manifest,
+                &plugin.runtime_plan,
+                &plugin.config,
+            )
+        {
+            return None;
+        }
+        let entry =
+            plugin
+                .runtime_plan
+                .helper_entry("ssh-authentication", "oxideterm-security-key", 1)?;
+        let root = plugin.install_dir.canonicalize().ok()?;
+        let source = plugin.install_dir.join(entry);
+        let command = source.canonicalize().ok()?;
+        (command.starts_with(&root) && command.is_file()).then_some((source, command))
     }
 
     pub fn file_preview_provider(&self, mime_type: &str) -> Option<(NativePluginInfo, String)> {
@@ -1044,7 +1054,19 @@ impl NativePluginRegistry {
         }
     }
 
-    pub fn record_manager_error(&mut self, plugin_id: String, message: String) {
+    pub fn record_manager_error(&mut self, plugin_id: String, mut message: String) {
+        // Discovery diagnostics precede the rolling runtime suffix and must survive it.
+        const MAX_RUNTIME_DIAGNOSTICS: usize = 128;
+        const MAX_DIAGNOSTIC_BYTES: usize = 4096;
+        if message.len() > MAX_DIAGNOSTIC_BYTES {
+            message = message[..message.floor_char_boundary(MAX_DIAGNOSTIC_BYTES)].to_owned();
+        }
+        if self.manager_diagnostics == MAX_RUNTIME_DIAGNOSTICS {
+            self.diagnostics
+                .remove(self.diagnostics.len() - self.manager_diagnostics);
+        } else {
+            self.manager_diagnostics += 1;
+        }
         // Manager-side persistence failures should be visible in the same
         // diagnostics stream as manifest validation failures instead of being
         // lost in stdout/stderr.

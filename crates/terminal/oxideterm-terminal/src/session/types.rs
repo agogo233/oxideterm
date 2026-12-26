@@ -212,7 +212,13 @@ pub trait TerminalSessionBackend: Send {
     fn activity_receiver(&self) -> TerminalActivityReceiver;
     /// Only independently draining backends can defer redraws without stalling I/O.
     fn set_background_output(&self, _background: bool) {}
+    fn has_pending_display_change(&self) -> bool {
+        true
+    }
     fn take_events(&mut self) -> Vec<TerminalEvent>;
+    fn take_frame_events(&mut self, _budget: TerminalDrainBudget) -> (Vec<TerminalEvent>, bool) {
+        (self.take_events(), false)
+    }
     fn shell_channel_owned(&self) -> bool {
         false
     }
@@ -288,6 +294,7 @@ pub trait TerminalSessionBackend: Send {
     fn set_encoding(&mut self, encoding: TerminalEncoding);
     /// Replaces the colors used for ANSI/default cells and color-query replies.
     fn set_palette(&mut self, palette: TerminalPalette);
+    fn set_graphics_limits(&mut self, limits: crate::GraphicsLimits);
     /// Updates how Unicode grapheme clustering interacts with DEC Mode 2027.
     fn function_key(
         &self,
