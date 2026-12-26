@@ -554,7 +554,7 @@ mod remote_load_state_tests {
         );
 
         // An empty pane still asks for a fresh load when the surface switches.
-        sftp.remote_files.clear();
+        sftp.remote_files = std::sync::Arc::new(Vec::new());
         sftp.remote_load_inflight = false;
         sftp.remote_load_pending = false;
         sftp.activate_view(SftpSurfaceId::Sidebar, remote.clone());
