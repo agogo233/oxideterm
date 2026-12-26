@@ -527,8 +527,8 @@ mod remote_load_state_tests {
         let remote = SftpRemoteId::Node(NodeId::new("switch-server"));
         let tab = SftpSurfaceId::Tab(TabId(1));
         sftp.activate_view(SftpSurfaceId::Sidebar, remote.clone());
-        sftp.remote_files = vec![file_entry("kept.txt")];
-        sftp.local_files = vec![file_entry("local.txt")];
+        sftp.remote_files = std::sync::Arc::new(vec![file_entry("kept.txt")]);
+        sftp.local_files = std::sync::Arc::new(vec![file_entry("local.txt")]);
         sftp.remote_load_pending = false;
         sftp.remote_load_inflight = false;
         let generation = sftp.view_generation;

@@ -234,7 +234,9 @@ impl Render for WorkspaceShell {
                     .relative()
                     .flex_row()
                     .overflow_hidden()
-                    .when(use_sheet && solid_chrome, |row| row.bg(env.chrome_background))
+                    .when(use_sheet && solid_chrome, |row| {
+                        row.bg(env.chrome_background)
+                    })
                     .children(chrome(left_rail))
                     .children(chrome(left.drawer))
                     .child(center)

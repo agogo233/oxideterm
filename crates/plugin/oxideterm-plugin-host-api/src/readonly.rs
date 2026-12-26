@@ -1102,7 +1102,8 @@ mod tests {
                 "byKind": { "security": 2 },
                 "bySeverity": { "critical": 1, "info": 1 },
                 "byStatus": { "read": 1, "unread": 1 },
-            }).into(),
+            })
+            .into(),
             notifications: json!([]).into(),
             quick_command_metadata: json!({
                 "categories": [{ "id": "ops", "name": "Operations", "icon": "server" }],

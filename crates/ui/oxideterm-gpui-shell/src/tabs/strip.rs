@@ -736,25 +736,22 @@ impl Render for MeasuredTabStrip {
                     title_leave(ShellTabRequest::HideTitle(tab_id), window, cx)
                 }
             })
-            .when(
-                show_reconnect_progress || (!modern && active),
-                |tab| {
-                    tab.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left(px(if modern { tokens.radii.sm } else { 0.0 }))
-                            .right(px(if modern { tokens.radii.sm } else { 0.0 }))
-                            .h(px(tokens.metrics.tab_active_accent_height))
-                            .when(modern, |bar| bar.rounded_full())
-                            .bg(rgb(if show_reconnect_progress {
-                                theme.warning
-                            } else {
-                                theme.accent
-                            })),
-                    )
-                },
-            )
+            .when(show_reconnect_progress || (!modern && active), |tab| {
+                tab.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left(px(if modern { tokens.radii.sm } else { 0.0 }))
+                        .right(px(if modern { tokens.radii.sm } else { 0.0 }))
+                        .h(px(tokens.metrics.tab_active_accent_height))
+                        .when(modern, |bar| bar.rounded_full())
+                        .bg(rgb(if show_reconnect_progress {
+                            theme.warning
+                        } else {
+                            theme.accent
+                        })),
+                )
+            })
             .when_some(
                 visual.progress.filter(|_| !show_reconnect_progress),
                 |tab, (percent, color)| {

@@ -109,49 +109,48 @@ pub fn segmented_control(
         .bottom(px(0.0))
         .w(relative(item_width))
         .rounded(px(tokens.radii.md));
-    let indicator =
-        match options.layout {
-            SegmentedControlLayout::Underline { .. } => indicator
-                .top(gpui::auto())
-                .h(px(2.0))
-                .rounded_none()
-                .bg(rgb(tokens.ui.accent)),
-            SegmentedControlLayout::Sunken => {
-                let active_pill_bg = if tokens.ui.is_light() {
-                    tokens.ui.bg_card
-                } else {
-                    tokens.ui.bg_elevated
-                };
-                indicator.rounded(px(tokens.radii.sm)).child(
-                    crate::surface::opaque_control_surface(
-                        div()
-                            .size_full()
-                            .rounded(px(tokens.radii.sm))
-                            .bg(rgb(active_pill_bg))
-                            .border_1()
-                            .border_color(crate::surface::control_border_color(tokens))
-                            .shadow(theme_card_shadow(tokens)),
-                    ),
-                )
-            }
-            SegmentedControlLayout::Fill => indicator.bg(rgba((tokens.ui.accent << 8) | 0x26)),
-            SegmentedControlLayout::Compact { .. } => {
-                let active_pill_bg = if tokens.ui.is_light() {
-                    tokens.ui.bg_card
-                } else {
-                    tokens.ui.bg_elevated
-                };
-                indicator.child(crate::surface::opaque_control_surface(
+    let indicator = match options.layout {
+        SegmentedControlLayout::Underline { .. } => indicator
+            .top(gpui::auto())
+            .h(px(2.0))
+            .rounded_none()
+            .bg(rgb(tokens.ui.accent)),
+        SegmentedControlLayout::Sunken => {
+            let active_pill_bg = if tokens.ui.is_light() {
+                tokens.ui.bg_card
+            } else {
+                tokens.ui.bg_elevated
+            };
+            indicator
+                .rounded(px(tokens.radii.sm))
+                .child(crate::surface::opaque_control_surface(
                     div()
                         .size_full()
-                        .rounded(px(tokens.radii.md))
+                        .rounded(px(tokens.radii.sm))
+                        .bg(rgb(active_pill_bg))
                         .border_1()
                         .border_color(crate::surface::control_border_color(tokens))
-                        .bg(rgb(active_pill_bg))
                         .shadow(theme_card_shadow(tokens)),
                 ))
-            }
-        };
+        }
+        SegmentedControlLayout::Fill => indicator.bg(rgba((tokens.ui.accent << 8) | 0x26)),
+        SegmentedControlLayout::Compact { .. } => {
+            let active_pill_bg = if tokens.ui.is_light() {
+                tokens.ui.bg_card
+            } else {
+                tokens.ui.bg_elevated
+            };
+            indicator.child(crate::surface::opaque_control_surface(
+                div()
+                    .size_full()
+                    .rounded(px(tokens.radii.md))
+                    .border_1()
+                    .border_color(crate::surface::control_border_color(tokens))
+                    .bg(rgb(active_pill_bg))
+                    .shadow(theme_card_shadow(tokens)),
+            ))
+        }
+    };
     let indicator_id = ElementId::NamedChild(std::sync::Arc::new(id.clone()), "indicator".into());
     let tablist_id = ElementId::NamedChild(std::sync::Arc::new(id), "tablist".into());
     let indicator = selection_indicator(

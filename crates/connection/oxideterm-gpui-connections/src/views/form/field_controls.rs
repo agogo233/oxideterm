@@ -9629,49 +9629,50 @@ impl ConnectionFormView {
                         ),
                 );
 
-        let keep_alive_count_max_row =
-            div()
-                .w_full()
-                .min_h(px(44.0))
-                .py(px(6.0))
-                .px(px(2.0))
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(self.tokens.metrics.ui_text_sm))
-                        .text_color(rgb(theme.text))
-                        .child(self.render_connection_label_with_help(
-                            "new-connection-keep-alive-count-max-help",
-                            "new-connection-keep-alive-count-max",
-                            "ssh.form.keep_alive_count_max",
-                            "ssh.form.keep_alive_count_max_hint",
-                            cx,
-                        )),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(div().w(px(84.0)).child(
-                            self.render_connection_centered_mono_input(
+        let keep_alive_count_max_row = div()
+            .w_full()
+            .min_h(px(44.0))
+            .py(px(6.0))
+            .px(px(2.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(self.tokens.metrics.ui_text_sm))
+                    .text_color(rgb(theme.text))
+                    .child(self.render_connection_label_with_help(
+                        "new-connection-keep-alive-count-max-help",
+                        "new-connection-keep-alive-count-max",
+                        "ssh.form.keep_alive_count_max",
+                        "ssh.form.keep_alive_count_max_hint",
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .w(px(84.0))
+                            .child(self.render_connection_centered_mono_input(
                                 &keep_alive_count_max_text,
                                 crate::form_model::DEFAULT_SSH_KEEP_ALIVE_COUNT_MAX.to_string(),
                                 NewConnectionField::KeepAliveCountMax,
                                 cx,
-                            ),
-                        ))
-                        // Reserve the same trailing unit slot as the timeout/interval rows above.
-                        .child(div().w(px(12.0))),
-                );
+                            )),
+                    )
+                    // Reserve the same trailing unit slot as the timeout/interval rows above.
+                    .child(div().w(px(12.0))),
+            );
 
         let algorithms_summary = if ssh_algorithms_custom_count > 0 {
             self.i18n

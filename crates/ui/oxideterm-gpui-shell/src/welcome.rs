@@ -749,47 +749,47 @@ impl<H: WelcomeHost> WelcomePage<'_, H> {
         } else {
             oxideterm_gpui_ui::theme_card_surface_shadow(base_card, &self.tokens)
         }
-            .cursor_pointer()
-            .child(
-                div()
-                    .size(px(28.0))
-                    .flex_none()
-                    .rounded(px(self.tokens.radii.sm))
-                    .when(!primary, |badge| {
-                        badge
-                            .border_1()
-                            .border_color(rgba((theme.border << 8) | 0x66))
-                            .bg(oxideterm_gpui_ui::color_for_background(
-                                theme.bg_sunken,
-                                has_background,
-                                card_alpha,
-                            ))
-                    })
-                    .when(primary, |badge| badge.bg(rgb(theme.accent)))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(render_lucide_icon(
-                        icon,
-                        15.0,
-                        rgb(if primary {
-                            theme.accent_text
-                        } else {
-                            theme.text
-                        }),
-                    )),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .truncate()
-                    .text_size(px(self.tokens.metrics.ui_text_sm))
-                    .line_height(px(metrics.sm_line_height))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(rgb(theme.text))
-                    .child(self.i18n.t(title_key)),
-            );
+        .cursor_pointer()
+        .child(
+            div()
+                .size(px(28.0))
+                .flex_none()
+                .rounded(px(self.tokens.radii.sm))
+                .when(!primary, |badge| {
+                    badge
+                        .border_1()
+                        .border_color(rgba((theme.border << 8) | 0x66))
+                        .bg(oxideterm_gpui_ui::color_for_background(
+                            theme.bg_sunken,
+                            has_background,
+                            card_alpha,
+                        ))
+                })
+                .when(primary, |badge| badge.bg(rgb(theme.accent)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(render_lucide_icon(
+                    icon,
+                    15.0,
+                    rgb(if primary {
+                        theme.accent_text
+                    } else {
+                        theme.text
+                    }),
+                )),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .truncate()
+                .text_size(px(self.tokens.metrics.ui_text_sm))
+                .line_height(px(metrics.sm_line_height))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(rgb(theme.text))
+                .child(self.i18n.t(title_key)),
+        );
 
         self.host
             .bind_welcome_action(card, title_key, self.i18n.t(description_key), action, cx)
