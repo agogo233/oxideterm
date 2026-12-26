@@ -1191,7 +1191,8 @@ fn host_port_filter_chip(active: bool, tokens: &ThemeTokens) -> Div {
 #[gpui::test]
 fn port_failure_shows_exit_code_only_after_opening_details(cx: &mut gpui::TestAppContext) {
     // Temporary CI probe: enable the vendored gpui hit-test diagnostics.
-    std::env::set_var("GPUI_HIT_TEST_PROBE", "1");
+    // Safety: test process startup is single-threaded here; no concurrent env reads.
+    unsafe { std::env::set_var("GPUI_HIT_TEST_PROBE", "1") };
     struct FailedPorts(gpui::Entity<HostToolsEntity>);
     impl gpui::Render for FailedPorts {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
