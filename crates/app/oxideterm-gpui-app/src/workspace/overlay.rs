@@ -207,6 +207,8 @@ pub(in crate::workspace) fn select_anchor_tracks_while_closed(anchor_id: SelectA
             | SelectAnchorId::TerminalProjectMenu
             | SelectAnchorId::TerminalCastSeekbar
             | SelectAnchorId::RemoteDesktopResizeMenu(_)
+            | SelectAnchorId::RemoteDesktopSpiceUsbMenu(_)
+            | SelectAnchorId::RemoteDesktopSpiceDisplayMenu(_)
             // Session Manager toolbar menus use window-anchored overlays, so
             // their trigger bounds must be cached before pointer-down.
             | SelectAnchorId::SessionManagerViewMode
@@ -276,6 +278,10 @@ pub(in crate::workspace) enum WorkspaceOverlayIntent {
     ClearTooltip {
         id: String,
     },
+    SuppressTooltip {
+        id: String,
+    },
+    SuppressActiveTooltip,
     ClearAllTooltips,
     ShowZenHint {
         ttl: Duration,
@@ -537,6 +543,10 @@ impl WorkspaceOverlayEntity {
             WorkspaceOverlayIntent::ClearTooltip { id } => self
                 .transients
                 .clear_tooltip(&id, cx.background_executor().now()),
+            WorkspaceOverlayIntent::SuppressTooltip { id } => self.transients.suppress_tooltip(id),
+            WorkspaceOverlayIntent::SuppressActiveTooltip => {
+                self.transients.suppress_active_tooltip()
+            }
             WorkspaceOverlayIntent::ClearAllTooltips => self.transients.clear_all_tooltips(),
             WorkspaceOverlayIntent::ShowZenHint { ttl, label } => {
                 self.zen_hint = Some(ZenHint {
@@ -987,7 +997,7 @@ fn render_zen_hint(tokens: &ThemeTokens, label: &str) -> AnyElement {
         .text_size(px(14.0))
         .line_height(px(20.0))
         .text_color(rgb(tokens.ui.text_muted))
-        .shadow_lg()
+        .shadow(oxideterm_gpui_ui::surface::theme_overlay_shadow(tokens))
         .child(label.to_owned());
     div()
         .absolute()
@@ -1025,7 +1035,7 @@ fn render_terminal_font_size_hud(
         .flex()
         .items_baseline()
         .font_family(mono_font_family)
-        .shadow_lg()
+        .shadow(oxideterm_gpui_ui::surface::theme_overlay_shadow(tokens))
         .child(
             div()
                 .text_size(px(TERMINAL_FONT_SIZE_HUD_VALUE_TEXT_SIZE))

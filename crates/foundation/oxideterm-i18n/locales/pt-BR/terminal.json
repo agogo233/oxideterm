@@ -1,5 +1,17 @@
 {
   "terminal": {
+    "toolbar_customize": {
+      "restore_defaults": "Restaurar padrões",
+      "sender_toggle": "Barra de comandos",
+      "sender_expand": "Painel de envio de comandos",
+      "directory": "Diretório de trabalho",
+      "git": "Status do Git",
+      "project": "Tarefas do projeto",
+      "latency": "Latência SSH",
+      "search": "Pesquisar"
+    },
+    "function_key_confirm": "Enviar a sequência definida pelo programa para esta tecla de função? Ela pode executar comandos imediatamente.",
+    "function_key_send": "Enviar uma vez",
     "demo_shell_welcome": "Terminal de demonstração no navegador. Digite help para listar os comandos.",
     "ssh_latency": {
       "measured": "Tempo de ida e volta SSH: {{millis}} ms, incluindo rede e resposta do servidor. Atualizado há {{seconds}} s.",
@@ -672,7 +684,9 @@
       "ssh": "SSH",
       "agent_choice_hint": "Shell puro não instala agentes. O agente é instalado ou reutilizado em ~/.oxideterm/oxideterm-agent no ambiente selecionado.",
       "sftp_unavailable": "SFTP indisponível. Escolha SSH.",
-      "ssh_unavailable": "Falha no acesso a arquivos SSH. Verifique o ambiente. Se for necessário login interativo, conclua-o no terminal e depois clique nele com o botão direito e escolha Converter para IDE.",
+      "ssh_unavailable": "Falha no acesso a arquivos por SSH",
+      "ssh_probe_failed": "O canal de comandos SSH não está disponível. Reconecte-se ao servidor.",
+      "ssh_login_hint": "Se for necessário login interativo, entre pelo terminal, clique nele com o botão direito e escolha Converter para IDE.",
       "ssh_shell": "SSH (canal Shell)",
       "agent_installing": "Instalando agente: {{percent}}% ({{transferred}} / {{total}} KiB)",
       "agent_starting": "Iniciando agente…"
@@ -749,7 +763,11 @@
       "section_rules": "Regras",
       "timestamps": "Carimbo de hora por linha",
       "long_line": "Modo linha longa",
-      "back": "Voltar"
+      "back": "Voltar",
+      "emulation_submenu": "Modo do terminal",
+      "emulation_live_section": "Emulação local (imediata)",
+      "term_reconnect_section": "TERM (na próxima reconexão)",
+      "term_reconnect_apply": "Reconectar para aplicar TERM"
     },
     "encoding_hint": {
       "detected": "Saída não UTF-8 detectada"

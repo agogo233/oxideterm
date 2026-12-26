@@ -51,6 +51,12 @@ through the production ANSI processor and screen. Each case keeps the original
 expected grids from the implementation being checked. The integration test
 requires the default `serde` feature.
 
+The upstream `selective_erasure` grid preserves ABC because the original
+emulator ignored DECSED/DECSEL. The test first checks the original A/B/C
+cells in both rows, then expects blanks on either side of a protected B.
+The recordings and reference grids remain unchanged; the full-grid
+comparison still covers every other cell.
+
 [history](core/benches/history.rs) is OxideTerm's benchmark driver. Its inputs,
 sample loops, allocation counters and output are unchanged. In the workspace
 bench profile, moving the **driver** from the old package to Engine Core
@@ -189,6 +195,46 @@ Paths below are relative to [Engine Core](core/).
   Plain ASCII records need only the ASCII prompt delimiter check.
 - A complete SGR record reaches observers as borrowed spans. Empty graphics
   event queues skip locking while preserving the order of committed changes.
+- Cursor addressing and reports share origin-relative coordinates. LF, VT
+  and FF respect LNM, SUB emits a replacement, and DECST8C resets stops.
+  DEC 47/1047/1048/1049 distinguish buffer selection, erasure and cursor
+  state. Graphics consumers receive the clear decision with the screen change.
+- DA, DSR, DECRQM and XTVERSION use the peer reply channel. DCS status and
+  capability requests commit only on ST; raw unhook timing is unchanged.
+  Only recognized queries allocate a bounded payload, outside the text path.
+- OxideTerm implements DECSTR, DECLRMM and DECSLRM in the screen handler.
+  A partial-width scroll moves cells and graphics inside the margins without
+  pushing unrelated columns into history. Full-width output keeps the batch path.
+- OSC 22 keeps a bounded pointer stack per screen. DECNKM shares the
+  application keypad flag with DECKPAM. The terminal view maps host keys.
+- SGR 5/6/25, 51/54 and 53/55 use shared cell extras. The view owns
+  blink clocks, not the parser. OSC 9/99/777 requests carry no remote text
+  to the desktop; permission is checked by the owning workspace.
+  See [CONTROL_SEQUENCES.md](CONTROL_SEQUENCES.md) for the supported subsets.
+- OxideTerm owns the program/context state, in-band resize reports, pixel
+  mouse mode, sized text and MIME clipboard framing. Host permissions, local
+  resume verification, and native clipboard operations stay outside the grid.
+  New sensitive OSC frames bypass recording; the text-size payload remains
+  display content. The byte parser waits for a complete terminator before
+  applying these controls.
+- OSC 66 reports only committed text to observers and REP. Partial edits repair
+  multiline spans across the erase boundary. Clipboard uploads decode complete
+  Base64 quartets incrementally and share the engine's deadline scheduling, not
+  its synchronized frame buffer. SSH replies use ordered write receipts and
+  the originating session lifetime, without becoming user input.
+- VT52 addressing, DEC protection, row geometry, rectangular editing and
+  selected xterm private modes are implemented in OxideTerm. The optional
+  [terminfo entry](terminfo/oxideterm.terminfo) is independently authored.
+  [vttest](https://invisible-island.net/vttest/) was used as an external
+  interoperability probe; its source and binary are not redistributed.
+- The byte parser distinguishes standalone C1 controls from UTF-8 continuations.
+  The screen owns volatile [soft glyphs](https://vt100.net/docs/vt510-rm/DECDLD.html),
+  [function keys](https://vt100.net/docs/vt510-rm/DECUDK.html), [status display](https://vt100.net/docs/vt510-rm/DECSSDT.html)
+  and [page addressing](https://vt100.net/docs/vt510-rm/PPA.html). The desktop
+  host alone can authorize a key definition for one input. The renderer
+  uses the existing text and clipping APIs, with no system font installation.
+  National sets and locking shifts follow the [xterm control sequence reference](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html).
+  See [the support matrix](CONTROL_SEQUENCES.md) for limits and observed behavior.
 - Damage reset establishes the cursor baseline even after a full capture
   without a preceding damage query, so the next edit includes its first cell.
 - Kitty keyboard mode pushes evict the oldest keyboard mode at the depth limit,

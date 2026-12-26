@@ -100,6 +100,7 @@ pub struct AiPendingChatStream {
     pub rag_system_prompt: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum AiWorkspaceEvent {
     AcpAgentProbeDeliveryReady,
     AcpModelDiscoveryDeliveryReady,
@@ -756,10 +757,6 @@ impl AiWorkspaceEntity {
 
     pub fn pop_message_edit(&mut self) -> bool {
         self.chat_ui.editing_message_draft.pop().is_some()
-    }
-
-    pub fn push_message_edit_newline(&mut self) {
-        self.chat_ui.editing_message_draft.push('\n');
     }
 
     pub fn blur_message_edit(&mut self) {

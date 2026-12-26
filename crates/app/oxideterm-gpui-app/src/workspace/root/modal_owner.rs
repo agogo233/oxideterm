@@ -1286,7 +1286,7 @@ impl WorkspaceApp {
                 ActiveWindowModalOwner::ArchiveCommand => self
                     .archive_command
                     .as_ref()
-                    .is_some_and(|p| p.editor.focus_handle(cx).contains_focused(window, cx)),
+                    .is_some_and(|p| p.editor.read(cx).contains_focus(window, cx)),
                 ActiveWindowModalOwner::ActiveTabWindowModal {
                     kind: ActiveTabWindowModalKind::SftpEditor,
                     ..
@@ -1295,9 +1295,7 @@ impl WorkspaceApp {
                     .unwrap_or_else(|| self.sftp_view().read(cx))
                     .preview_editor
                     .as_ref()
-                    // Search inputs sit outside the editor focus subtree, so
-                    // ownership must include them or their keys get dropped.
-                    .is_some_and(|e| e.read(cx).owns_focus(window, cx)),
+                    .is_some_and(|e| e.read(cx).contains_focus(window, cx)),
                 _ => false,
             };
         };

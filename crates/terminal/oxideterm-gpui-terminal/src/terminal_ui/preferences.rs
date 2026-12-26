@@ -63,6 +63,11 @@ impl TerminalUiPreferences {
         let session_log_settings = &terminal.session_log;
         TerminalUiPreferences {
             processing_failed_message: i18n.t("terminal.processing_failed"),
+            function_key_prompt: [
+                i18n.t("terminal.function_key_confirm"),
+                i18n.t("common.cancel"),
+                i18n.t("terminal.function_key_send"),
+            ],
             reconnect_label: i18n.t("sessions.actions.reconnect"),
             reconnect_hint: i18n.t("terminal.reconnect_hint"),
             archive_link_hint: i18n.t("terminal.archive.open_hint"),
@@ -105,6 +110,9 @@ impl TerminalUiPreferences {
             smart_copy: terminal.smart_copy,
             osc52_clipboard: terminal.osc52_clipboard,
             osc52_clipboard_read: terminal.osc52_clipboard_read,
+            osc_png_read: terminal.osc_png_read,
+            osc_png_write: terminal.osc_png_write,
+            local_resume: terminal.local_resume,
             copy_on_select: terminal.copy_on_select,
             middle_click_paste: terminal.middle_click_paste,
             right_click_action: terminal.right_click_action(),
@@ -144,7 +152,9 @@ impl TerminalUiPreferences {
             command_marks_heuristic_detection: terminal.command_marks.heuristic_detection,
             command_marks_show_hover_actions: terminal.command_marks.show_hover_actions,
             command_history: SharedTerminalCommandHistory::default(),
-            terminal_encoding: terminal_encoding,
+            terminal_encoding,
+            emulation_mode: oxideterm_terminal::TerminalEmulationMode::Auto,
+            term_type: None,
             show_performance_overlay: terminal.show_fps_overlay,
             performance_overlay_labels: TerminalPerformanceOverlayLabels {
                 tier_boost: i18n.t("terminal.performance_overlay.tier_boost"),

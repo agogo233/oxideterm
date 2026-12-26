@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement,
+    AnyElement, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, ParentElement, StatefulInteractiveElement, Styled, Subscription,
     Window, div, px, rgb,
 };
@@ -26,6 +26,7 @@ pub struct EditorSearchLabels {
     pub find_next: String,
     pub find_previous: String,
     pub match_case: String,
+    pub whole_word: String,
     pub toggle_replace: String,
     pub close_search: String,
     pub replace_btn: String,
@@ -48,6 +49,7 @@ mod tests {
             find_next: "Next".into(),
             find_previous: "Previous".into(),
             match_case: "Match case".into(),
+            whole_word: "Whole word".into(),
             toggle_replace: "Replace".into(),
             close_search: "Close".into(),
             replace_btn: "Replace".into(),
@@ -356,58 +358,41 @@ mod tests {
     }
 
     #[gpui::test]
-    fn owns_focus_counts_focused_search_inputs_as_editor_owned(cx: &mut TestAppContext) {
-        let (editor, cx) = cx.add_window_view(|window, cx| {
-            let mut editor =
-                TextEditorView::new("alpha\nbeta\nalpha", &oxideterm_theme::default_tokens(), cx);
-            editor.set_search_labels(labels());
-            window.focus(&editor.focus_handle, cx);
-            editor
+    fn contains_focus_includes_sibling_find_and_replace_inputs(cx: &mut TestAppContext) {
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut view =
+                TextEditorView::new("alpha\nbeta", &oxideterm_theme::default_tokens(), cx);
+            view.set_search_labels(labels());
+            view
         });
-        cx.simulate_resize(size(px(600.0), px(300.0)));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-
-        // Document focus still counts as editor-owned focus.
         cx.update(|window, cx| {
-            let editor = editor.read(cx);
-            assert!(editor.focus_handle.contains_focused(window, cx));
-            assert!(editor.owns_focus(window, cx));
-        });
-
-        let modifier = if cfg!(target_os = "macos") {
-            "cmd"
-        } else {
-            "ctrl"
-        };
-        cx.simulate_keystrokes(&format!("{modifier}-f"));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-
-        // The find input is a sibling of the document focus node, so the
-        // document handle no longer contains the focused element; the
-        // editor must still report focus ownership.
-        cx.update(|window, cx| {
-            let editor = editor.read(cx);
-            let bar = editor.search_bar.as_ref().unwrap();
-            assert!(bar.query.read(cx).focus_handle.is_focused(window));
-            assert!(!editor.focus_handle.contains_focused(window, cx));
-            assert!(editor.owns_focus(window, cx));
-        });
-
-        let toggle = cx.debug_bounds("toggle-replace").unwrap();
-        cx.simulate_click(toggle.center(), Modifiers::default());
-        cx.simulate_keystrokes("tab");
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.update(|window, cx| {
-            let editor = editor.read(cx);
-            let bar = editor.search_bar.as_ref().unwrap();
-            assert!(bar.replacement.read(cx).focus_handle.is_focused(window));
-            assert!(editor.owns_focus(window, cx));
-        });
-
-        // An editor with no focused subtree and no open search owns no focus.
-        let plain = cx.new(|cx| TextEditorView::new("x", &oxideterm_theme::default_tokens(), cx));
-        cx.update(|window, cx| {
-            assert!(!plain.read(cx).owns_focus(window, cx));
+            let open = editor.update(cx, |editor, cx| editor.open_search(cx));
+            assert!(open);
+            window.draw(cx).clear(cx);
+            let query_focus = editor
+                .read(cx)
+                .search_bar
+                .as_ref()
+                .unwrap()
+                .query
+                .focus_handle(cx);
+            let replace_focus = editor
+                .read(cx)
+                .search_bar
+                .as_ref()
+                .unwrap()
+                .replacement
+                .focus_handle(cx);
+            window.focus(&query_focus, cx);
+            assert!(
+                !editor.focus_handle(cx).contains_focused(window, cx),
+                "sibling search input must remain outside the document focus subtree"
+            );
+            assert!(editor.read(cx).contains_focus(window, cx));
+            window.focus(&replace_focus, cx);
+            assert!(editor.read(cx).contains_focus(window, cx));
+            window.blur(cx);
+            assert!(!editor.read(cx).contains_focus(window, cx));
         });
     }
 }
@@ -431,18 +416,17 @@ impl TextEditorView {
         self.search_bar.is_some()
     }
 
-    // Search inputs render as siblings of the document focus node so their
-    // edits cannot bubble into the buffer. Hosts that decide which key
-    // events belong to this editor must treat focused search inputs as
-    // editor-owned focus even though `focus_handle` does not contain them.
-    pub fn owns_focus(&self, window: &Window, cx: &App) -> bool {
-        if self.focus_handle.contains_focused(window, cx) {
-            return true;
-        }
-        self.search_bar.as_ref().is_some_and(|bar| {
-            bar.query.read(cx).focus_handle.is_focused(window)
-                || bar.replacement.read(cx).focus_handle.is_focused(window)
-        })
+    /// Returns true when the document buffer or its sibling find/replace input
+    /// holds window focus, allowing modal key routing to yield document keys.
+    pub fn contains_focus(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.focus_handle.contains_focused(window, cx)
+            || self.search_bar.as_ref().is_some_and(|bar| {
+                bar.query.focus_handle(cx).contains_focused(window, cx)
+                    || bar
+                        .replacement
+                        .focus_handle(cx)
+                        .contains_focused(window, cx)
+            })
     }
 
     pub(super) fn sync_search_input(&mut self, cx: &mut Context<Self>) {
@@ -710,10 +694,12 @@ impl TextEditorView {
     fn render_search_input(
         &self,
         replacement: bool,
-        _window: &Window,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let input = self.search_input(replacement).unwrap();
+        let focused = input.read(cx).focus_handle(cx).is_focused(window);
+        let tokens = self.language_notice_tokens;
         let height = search_input_height(
             input.read(cx).buffer.line_count(),
             input.read(cx).line_height(),
@@ -744,6 +730,16 @@ impl TextEditorView {
             .flex()
             .items_center()
             .gap(px(4.0))
+            .pl(px(6.0))
+            .pr(px(2.0))
+            .rounded(px(tokens.radii.sm))
+            .border_1()
+            .border_color(if focused {
+                rgb(tokens.ui.accent)
+            } else {
+                rgb(tokens.ui.border)
+            })
+            .bg(rgb(tokens.ui.bg_sunken))
             .child(div().flex_1().min_w_0().h(px(height)).child(input))
             .child(
                 self.search_icon_button(
@@ -853,6 +849,22 @@ impl TextEditorView {
                                         !this.find_options().case_sensitive,
                                         cx,
                                     );
+                                    cx.stop_propagation();
+                                }),
+                            ),
+                    )
+                    .child(
+                        search_mode_button(&tokens, "Ab", self.find_options().whole_word)
+                            .id("find-whole-word")
+                            .debug_selector(|| "find-whole-word".into())
+                            .aria_label(labels.whole_word.clone())
+                            .tooltip(move |_, cx| {
+                                tooltip_view(tokens, labels.whole_word.clone(), None, cx)
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.set_find_whole_word(!this.find_options().whole_word, cx);
                                     cx.stop_propagation();
                                 }),
                             ),

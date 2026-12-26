@@ -322,6 +322,28 @@ pub enum SessionSortOrder {
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
+pub enum CatalogSortField {
+    Custom,
+    Name,
+    Host,
+    Port,
+    Username,
+    AuthType,
+    Group,
+    #[default]
+    LastUsed,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CatalogSortDirection {
+    Asc,
+    #[default]
+    Desc,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PluginMarketplaceSort {
     #[default]
     Name,
@@ -329,9 +351,20 @@ pub enum PluginMarketplaceSort {
     NewestListings,
 }
 
+/// Only user-hidden entries are stored, so new tools appear by default.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct HiddenToolbarItems {
+    pub navigation: std::collections::BTreeSet<String>,
+    pub tools: std::collections::BTreeSet<String>,
+    pub terminal: std::collections::BTreeSet<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SidebarUiState {
+    #[serde(default)]
+    pub hidden_toolbar_items: HiddenToolbarItems,
     #[serde(default)]
     pub swap_sidebars: bool,
     #[serde(default)]
@@ -340,6 +373,14 @@ pub struct SidebarUiState {
     pub closed_session_retention_secs: i64,
     #[serde(default)]
     pub session_manual_order: Vec<String>,
+    #[serde(default)]
+    pub catalog_sort_field: CatalogSortField,
+    #[serde(default)]
+    pub catalog_sort_direction: CatalogSortDirection,
+    #[serde(default)]
+    pub catalog_manual_order: Vec<String>,
+    #[serde(default)]
+    pub catalog_group_manual_order: Vec<String>,
     #[serde(default)]
     pub hidden_local_terminal_profile_ids: Vec<String>,
     #[serde(default)]
@@ -375,6 +416,7 @@ pub struct SidebarUiState {
 impl Default for SidebarUiState {
     fn default() -> Self {
         Self {
+            hidden_toolbar_items: Default::default(),
             swap_sidebars: false,
             navigation_hidden: Default::default(),
             tools_hidden: Default::default(),
@@ -387,6 +429,10 @@ impl Default for SidebarUiState {
             session_sort_order: SessionSortOrder::Default,
             closed_session_retention_secs: NO_TIMEOUT_SECS,
             session_manual_order: Vec::new(),
+            catalog_sort_field: CatalogSortField::LastUsed,
+            catalog_sort_direction: CatalogSortDirection::Desc,
+            catalog_manual_order: Vec::new(),
+            catalog_group_manual_order: Vec::new(),
             hidden_local_terminal_profile_ids: Vec::new(),
             width: 300,
             ai_sidebar_collapsed: true,

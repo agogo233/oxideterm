@@ -123,11 +123,6 @@ const FILE_MANAGER_SELECTED_BG_ALPHA: u32 = 0x33; // Tauri bg-theme-accent/20.
 const FILE_MANAGER_BREADCRUMB_ACTIVE_ALPHA: u32 = 0x4d; // Tauri bg-theme-bg-hover/30.
 const FILE_MANAGER_BREADCRUMB_HOVER_ALPHA: u32 = 0x80; // Tauri hover:bg-theme-bg-hover/50.
 const FILE_MANAGER_DIALOG_BORDER_ALPHA: u32 = 0x99;
-const FILE_MANAGER_RED: u32 = 0xf87171; // Tauri text-red-400.
-const FILE_MANAGER_BLUE: u32 = 0x60a5fa; // Tauri text-blue-400.
-const FILE_MANAGER_GREEN: u32 = 0x22c55e; // Tauri text-green-500.
-const FILE_MANAGER_ORANGE: u32 = 0xfb923c; // Tauri text-orange-400.
-const FILE_MANAGER_PURPLE: u32 = 0xc084fc; // Tauri preview/file accent family.
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct FileManagerSidebarItemGeometry {
@@ -790,6 +785,7 @@ impl FileManagerState {
         let normalized = normalize_local_path(&path);
         if self.path != normalized {
             self.clear_files();
+            self.filter.clear();
         }
         self.path = normalized.clone();
         self.path_input = normalized;
@@ -1207,6 +1203,46 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["beta", "beta-2"]
         );
+    }
+
+    #[gpui::test]
+    fn set_path_clears_filter_on_directory_change_but_refresh_keeps_it(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("logs");
+        std::fs::create_dir(&sub).unwrap();
+        std::fs::write(sub.join("app.txt"), b"").unwrap();
+        std::fs::write(sub.join("error.txt"), b"").unwrap();
+        std::fs::write(dir.path().join("readme.md"), b"").unwrap();
+
+        let views = cx.update(|cx| test_views(&dir.path().join("settings.json"), |_, _| {}, cx));
+        views.body.update(cx, |view, cx| {
+            view.set_file_manager_path(dir.path().to_string_lossy().into_owned(), cx);
+        });
+        cx.run_until_parked();
+
+        views.update(cx, |state, _| state.filter = "logs".into());
+        views
+            .body
+            .update(cx, |view, cx| view.refresh_file_manager(cx));
+        cx.run_until_parked();
+        let target = views.read_with(cx, |state, _| {
+            let files = state.sorted_files();
+            let names: Vec<_> = files.iter().map(|entry| entry.name.as_str()).collect();
+            assert_eq!(names, ["logs"]);
+            files[0].clone()
+        });
+
+        views
+            .body
+            .update(cx, |view, cx| view.open_file_manager_entry(target, cx));
+        cx.run_until_parked();
+        views.read_with(cx, |state, _| {
+            assert!(state.filter.is_empty());
+            assert_eq!(state.path, sub.to_string_lossy());
+            let files = state.sorted_files();
+            let names: Vec<_> = files.iter().map(|entry| entry.name.as_str()).collect();
+            assert_eq!(names, ["app.txt", "error.txt"]);
+        });
     }
 
     #[gpui::test]

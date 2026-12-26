@@ -124,7 +124,11 @@ fn update_snapshot<T: EventListener>(
         scrollback_lines: previous.scrollback_lines,
     };
     let reuse = previous.row_reuse.as_deref().filter(|source| {
-        source.palette == *palette
+        source.reverse_video
+            == term
+                .mode()
+                .contains(oxideterm_terminal_engine::screen::TermMode::REVERSE_VIDEO)
+            && source.palette == *palette
             && source
                 .overrides
                 .iter()
@@ -215,6 +219,7 @@ fn update_snapshot<T: EventListener>(
         rows: size.rows,
         cursor_row: previous.cursor_row,
         cursor_col: previous.cursor_col,
+        mouse_cursor: term.mouse_cursor(),
         cursor_shape: previous.cursor_shape,
         lines,
         display_offset,
@@ -334,6 +339,11 @@ fn update_snapshot<T: EventListener>(
         let left = damage.left.saturating_sub(2);
         let end = damage.right.saturating_add(3).min(size.cols);
         if target.source_id != 0
+            && source.rendition() == 0
+            && target.hints.rendition() == 0
+            && !term
+                .mode()
+                .contains(oxideterm_terminal_engine::screen::TermMode::REVERSE_VIDEO)
             && target.source_id == source.identity()
             && target.absolute_line == row as i64 - display_offset as i64
             && left < end
@@ -381,6 +391,7 @@ fn update_snapshot<T: EventListener>(
             };
         }
         snapshot.row_reuse = Some(Arc::new(crate::snapshot::TerminalSnapshotRowReuse {
+            reverse_video: old.reverse_video,
             history,
             revisions,
             prefix: old.prefix,
@@ -446,6 +457,7 @@ fn snapshot_from_term_after_scroll_up<T: EventListener>(
         lines: lines.into(),
         cursor_row: previous.cursor_row,
         cursor_col: previous.cursor_col,
+        mouse_cursor: term.mouse_cursor(),
         cursor_shape: previous.cursor_shape,
         images: Vec::new(),
         logical_context: Vec::new(),
@@ -501,6 +513,7 @@ fn viewport_snapshot<T: EventListener>(
         rows: size.rows,
         cursor_col: previous.cursor_col,
         cursor_row: previous.cursor_row,
+        mouse_cursor: term.mouse_cursor(),
         cursor_shape: previous.cursor_shape,
         display_offset,
         scrollback_lines,
@@ -535,7 +548,11 @@ pub fn snapshot_from_term_with_display_offset<T: EventListener>(
         .filter(|previous| previous.cols == size.cols)
         .and_then(|previous| Some((previous, previous.row_reuse.as_ref()?)))
         .filter(|(_, source)| {
-            source.palette == *palette
+            source.reverse_video
+                == term
+                    .mode()
+                    .contains(oxideterm_terminal_engine::screen::TermMode::REVERSE_VIDEO)
+                && source.palette == *palette
                 && source
                     .overrides
                     .iter()
@@ -576,6 +593,7 @@ pub fn snapshot_from_term_with_display_offset<T: EventListener>(
         rows: size.rows,
         cursor_col: 0,
         cursor_row: usize::MAX,
+        mouse_cursor: term.mouse_cursor(),
         cursor_shape: TerminalCursorShape::Hidden,
         display_offset,
         scrollback_lines,
@@ -661,6 +679,7 @@ fn snapshot_row_from_term<T: EventListener>(
             });
             (Arc::clone(cells), false)
         };
+    let rendition = source.map_or(0, |line| line.rendition());
     let mut row = TerminalRow {
         line_id: 0,
         source_id: source.map_or(0, |line| line.identity()),
@@ -672,7 +691,20 @@ fn snapshot_row_from_term<T: EventListener>(
         hints: Default::default(),
         cells,
     };
-    row.finish_scan(scan);
+    row.hints = row.hints.with_rendition(rendition);
+    if term
+        .mode()
+        .contains(oxideterm_terminal_engine::screen::TermMode::REVERSE_VIDEO)
+    {
+        for cell in row.cells_mut() {
+            let fg = cell.fg;
+            cell.fg = cell.bg;
+            cell.bg = fg;
+        }
+        row.refresh_signature();
+    } else {
+        row.finish_scan(scan);
+    }
     row
 }
 
@@ -741,7 +773,8 @@ fn visit_styled_cells<'a>(
         } else {
             style_origin
         };
-        let mut snapshot_cell = TerminalCell::new(ch, fg, bg, attrs, style_origin);
+        let mut snapshot_cell =
+            TerminalCell::new(ch, fg, bg, attrs, style_origin.with_effects(cell.effects()));
         snapshot_cell.wide = !spacer && cell.flags.contains(Flags::WIDE_CHAR);
         if spacer {
             emit(snapshot_cell);
@@ -773,6 +806,27 @@ fn visit_styled_cells<'a>(
                     snapshot_cell.extra().unwrap().clone(),
                 ));
             }
+        }
+        if let Some(sized) = cell.sized()
+            && !cell.flags.contains(Flags::HIDDEN)
+        {
+            snapshot_cell.set_sized(sized.clone());
+        } else if let Some(glyph) = cell.raster()
+            && !cell.flags.contains(Flags::HIDDEN)
+        {
+            snapshot_cell.set_sized(crate::SizedCell {
+                raster: Some(glyph.clone()),
+                stretch: false,
+                text: Arc::from(ch.to_string()),
+                x: 0,
+                y: 0,
+                cols: 1,
+                scale: 1,
+                numerator: 0,
+                denominator: 0,
+                horizontal: 0,
+                vertical: 0,
+            });
         }
         emit(snapshot_cell);
     }
@@ -859,6 +913,9 @@ fn refresh_snapshot_metadata<T: EventListener>(
         .visible_images(display_offset, snapshot.lines.len());
     resolve_sixel_backgrounds(&mut snapshot.images, palette, term.colors());
     snapshot.row_reuse = Some(Arc::new(crate::snapshot::TerminalSnapshotRowReuse {
+        reverse_video: term
+            .mode()
+            .contains(oxideterm_terminal_engine::screen::TermMode::REVERSE_VIDEO),
         history: history_stamp(term),
         prefix: term.grid().history_prefix_stamp(),
         history_len: term.grid().history_size(),

@@ -1,5 +1,17 @@
 {
   "terminal": {
+    "toolbar_customize": {
+      "restore_defaults": "Ripristina predefiniti",
+      "sender_toggle": "Barra comandi",
+      "sender_expand": "Pannello invio comandi",
+      "directory": "Directory di lavoro",
+      "git": "Stato Git",
+      "project": "Attività progetto",
+      "latency": "Latenza SSH",
+      "search": "Cerca"
+    },
+    "function_key_confirm": "Inviare la sequenza definita dal programma per questo tasto funzione? Potrebbe eseguire subito dei comandi.",
+    "function_key_send": "Invia una volta",
     "demo_shell_welcome": "Terminale dimostrativo nel browser. Digita help per elencare i comandi.",
     "ssh_latency": {
       "measured": "Tempo di andata e ritorno SSH: {{millis}} ms, inclusi rete e risposta del server. Aggiornato {{seconds}} s fa.",
@@ -672,7 +684,9 @@
       "ssh": "SSH",
       "agent_choice_hint": "La Shell pura non installa agenti. L’agente viene installato o riutilizzato in ~/.oxideterm/oxideterm-agent nell’ambiente selezionato.",
       "sftp_unavailable": "SFTP non è disponibile. Scegli SSH.",
-      "ssh_unavailable": "Accesso ai file SSH non riuscito. Controlla l’ambiente. Se serve un accesso interattivo, completalo nel terminale, quindi fai clic destro sul terminale e scegli «Converti in IDE».",
+      "ssh_unavailable": "Accesso ai file SSH non riuscito",
+      "ssh_probe_failed": "Il canale dei comandi SSH non è disponibile. Riconnettiti al server.",
+      "ssh_login_hint": "Se è necessario un accesso interattivo, accedi dal terminale, quindi fai clic destro sul terminale e scegli «Converti in IDE».",
       "ssh_shell": "SSH (canale Shell)",
       "agent_installing": "Installazione agente: {{percent}}% ({{transferred}} / {{total}} KiB)",
       "agent_starting": "Avvio dell’agente…"
@@ -749,7 +763,11 @@
       "section_rules": "Regole",
       "timestamps": "Timestamp per riga",
       "long_line": "Vista righe lunghe",
-      "back": "Indietro"
+      "back": "Indietro",
+      "emulation_submenu": "Modalità terminale",
+      "emulation_live_section": "Emulazione locale (immediata)",
+      "term_reconnect_section": "TERM (alla riconnessione)",
+      "term_reconnect_apply": "Riconnetti per applicare TERM"
     },
     "encoding_hint": {
       "detected": "Output non UTF-8 rilevato"

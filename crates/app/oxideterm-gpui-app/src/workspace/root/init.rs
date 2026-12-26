@@ -510,11 +510,8 @@ impl WorkspaceApp {
                 ssh_registry.clone(),
                 cx,
             );
-            host_tools.set_ssh_consumer_context(
-                node_router.clone(),
-                ssh_consumer_prompt_handler.clone(),
-                ssh_consumer_managed_key_resolver.clone(),
-            );
+            host_tools
+                .set_ssh_consumer_context(node_router.clone(), ssh_consumer_prompt_handler.clone());
             host_tools.set_messages(host_tools_messages);
             host_tools.select_tool(
                 ContextSidebarTool::from_preference(&settings.sidebar_ui.host_tool),
@@ -1538,7 +1535,7 @@ impl WorkspaceApp {
             return TerminalUiPreferenceOverrides::default();
         };
         let mut overrides = terminal_preference_overrides(
-            connection.options.terminal.clone(),
+            connection.options.ssh_terminal(),
             &self.settings_store.settings().terminal,
         );
         overrides.session_log_context = Some(TerminalSessionLogContext {

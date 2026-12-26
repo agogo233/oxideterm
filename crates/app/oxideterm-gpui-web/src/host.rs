@@ -679,8 +679,15 @@ impl Workspace {
             crate::files::file_editor_settings(self.settings.read(cx).settings(cx)),
             cx,
         );
+        let has_wallpaper = self.window_wallpaper().is_some();
         self.assistant.update(cx, |a, cx| {
-            a.environment(self.tokens, self.i18n.clone(), self.ui_font.clone(), cx)
+            a.environment(
+                self.tokens,
+                self.i18n.clone(),
+                self.ui_font.clone(),
+                has_wallpaper,
+                cx,
+            )
         });
         if let Some(m) = &self.tools.monitor {
             m.update(cx, |m, cx| {
@@ -1347,6 +1354,16 @@ impl Workspace {
             overlays.at(1);
             overlays.extend([target.preview(w, &t)]);
         }
+        if let Some(menu) = &self.rails.toolbar_menu {
+            overlays.at(60);
+            overlays.extend([menu.render(
+                &self.settings.read(cx).settings(cx).sidebar_ui,
+                &self.tokens,
+                &self.i18n,
+                w,
+                cx,
+            )]);
+        }
         if let Some(menu) = self.render_context_tools_menu(w, cx) {
             overlays.at(60);
             overlays.extend([menu]);
@@ -1666,6 +1683,15 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
+        if let Some(menu) = &mut self.rails.toolbar_menu {
+            if let Some(choice) = menu.key(&e.keystroke.key) {
+                self.request(ShellRequest::ToolbarChoice(choice), w, cx);
+            }
+            w.prevent_default();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if self.context_tools_key(&e.keystroke.key, w, cx) {
             w.prevent_default();
             cx.stop_propagation();
@@ -1790,6 +1816,24 @@ impl Workspace {
         cx.stop_propagation();
     }
     fn strip_frame(&self, s: &TabStripState, w: &Window, cx: &Context<Self>) -> TabStripFrame {
+        let program = |tab: &Tab| {
+            if self.privacy_mode {
+                return None;
+            }
+            let id = tab
+                .root_pane
+                .as_ref()?
+                .session_id_for_pane(tab.active_pane_id?)?;
+            let state = &self.sessions.get(&id)?.view.read(cx).program_activity;
+            (!state.records.is_empty() || !state.contexts.is_empty()).then_some(state)
+        };
+        let label = |tab: &Tab| {
+            let mut title = self.display_title(&tab.title);
+            if let Some(state) = program(tab) {
+                title.insert_str(0, &oxideterm_gpui_terminal_view::activity::badge(state));
+            }
+            title
+        };
         let t = self.tokens;
         let tabs = self.layout.main_tabs().map(|(_, t)| t).collect::<Vec<_>>();
         let layout = s.layout(
@@ -1797,7 +1841,7 @@ impl Workspace {
                 (
                     tab.id,
                     s.natural_width(
-                        &tab.title,
+                        &label(tab),
                         t.metrics.tab_close_button_size,
                         self.ui_font.clone(),
                         &t,
@@ -1821,6 +1865,7 @@ impl Workspace {
                     if let TabStripItemKind::Exiting(i) = item.kind {
                         let exit = &s.exiting_tabs[i];
                         return TabVisual {
+                            progress: None,
                             title: self.display_title(&exit.title),
                             tooltip: None,
                             icon: svg()
@@ -1849,14 +1894,26 @@ impl Workspace {
                         oxideterm_gpui_shell::chrome::tab_icon(&tab.kind)
                     };
                     TabVisual {
-                        title: self.display_title(&tab.title),
-                        tooltip: (tab.kind == TabKind::Sftp).then(|| {
-                            format!(
-                                "{} · {}",
-                                self.i18n.t("sidebar.panels.sftp"),
-                                self.display_title(&tab.title)
-                            )
-                        }),
+                        progress: program(tab)
+                            .and_then(|a| oxideterm_gpui_terminal_view::activity::progress(a, &t)),
+                        title: label(tab),
+                        tooltip: program(tab)
+                            .map(|a| {
+                                format!(
+                                    "{}\n{}",
+                                    self.display_title(&tab.title),
+                                    oxideterm_gpui_terminal_view::activity::details(a, &self.i18n)
+                                )
+                            })
+                            .or_else(|| {
+                                (tab.kind == TabKind::Sftp).then(|| {
+                                    format!(
+                                        "{} · {}",
+                                        self.i18n.t("sidebar.panels.sftp"),
+                                        self.display_title(&tab.title)
+                                    )
+                                })
+                            }),
                         icon: svg()
                             .path(icon.path())
                             .text_color(TabVisual::color(
@@ -1982,7 +2039,59 @@ fn dark(w: &Window) -> bool {
 }
 impl ShellHost for Workspace {
     fn request(&mut self, r: ShellRequest, w: &mut Window, cx: &mut Context<Self>) {
+        use oxideterm_gpui_shell::toolbar_menu::{Area, Choice, ToolbarMenu};
         match r {
+            ShellRequest::CustomizeToolbar(area, position) => {
+                self.context_tools_menu = None;
+                self.session_sort_menu_open = false;
+                let mut menu = ToolbarMenu::new(area, position);
+                match area {
+                    Area::Navigation => menu.navigation(|section| {
+                        self.navigation_label(section, cx)
+                            .map(|key| self.i18n.t(key))
+                    }),
+                    Area::Tools => oxideterm_gpui_host_tools::rail::menu_items(
+                        |entry| match entry {
+                            Some((id, label)) => menu.add(id, label),
+                            None => menu.separator(),
+                        },
+                        &self.i18n,
+                        self.tools.monitor.is_some(),
+                        false,
+                    ),
+                    Area::Terminal => {
+                        use oxideterm_gpui_command_sender::toolbar::BarButton::*;
+                        for (group_index, group) in [
+                            &[Directory][..],
+                            &[Sender, Expand, Horizontal, Vertical][..],
+                            &[Quick, Search][..],
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            if group_index > 0 {
+                                menu.separator();
+                            }
+                            for &button in group {
+                                if button != Quick || self.demo {
+                                    menu.add(button.id(), button.label(&self.i18n));
+                                }
+                            }
+                        }
+                    }
+                }
+                self.rails.toolbar_menu = Some(menu);
+            }
+            ShellRequest::ToolbarChoice(choice) => {
+                if matches!(choice, Choice::Dismiss) {
+                    self.rails.toolbar_menu = None;
+                } else if let Some(menu) = &self.rails.toolbar_menu {
+                    self.settings.update(cx, |s, cx| {
+                        s.edit_preferences(cx, |prefs| menu.apply(choice, &mut prefs.sidebar_ui))
+                    });
+                    App::notify(cx, self.sender.entity_id());
+                }
+            }
             ShellRequest::ExitZen => self.toggle_zen(cx),
             ShellRequest::HoverZenStrip(hovered) => {
                 self.zen_exit.set_hot_zone_hovered(hovered);

@@ -7418,7 +7418,7 @@ dependencies = [
 
 [[package]]
 name = "oxideterm-cli"
-version = "2.5.7"
+version = "2.6.0"
 dependencies = [
  "chrono",
  "clap",
@@ -7698,6 +7698,7 @@ dependencies = [
  "oxideterm-atomic-file",
  "oxideterm-audit",
  "oxideterm-backend-classification",
+ "oxideterm-connection-monitor",
  "oxideterm-connections",
  "oxideterm-ssh",
  "oxideterm-workspace",
@@ -7784,7 +7785,7 @@ dependencies = [
 
 [[package]]
 name = "oxideterm-gpui-app"
-version = "2.5.7"
+version = "2.6.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -8489,6 +8490,7 @@ dependencies = [
  "gpui_platform",
  "gpui_platform_apple",
  "image",
+ "indexmap 2.14.0",
  "oxideterm-audit",
  "oxideterm-background-media",
  "oxideterm-ble",
@@ -8563,6 +8565,8 @@ version = "0.1.0"
 dependencies = [
  "foldhash 0.2.0",
  "gpui",
+ "objc2 0.6.4",
+ "objc2-app-kit 0.3.2",
  "oxideterm-gpui-editor",
  "oxideterm-gpui-ui",
  "oxideterm-i18n",
@@ -8589,7 +8593,7 @@ dependencies = [
 
 [[package]]
 name = "oxideterm-gpui-web"
-version = "2.5.7"
+version = "2.6.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -9124,6 +9128,7 @@ dependencies = [
  "oxideterm-sftp",
  "oxideterm-ssh",
  "oxideterm-terminal",
+ "zeroize",
 ]
 
 [[package]]
@@ -9256,10 +9261,14 @@ dependencies = [
  "oxideterm-security-key",
  "oxideterm-settings",
  "oxideterm-sftp",
+ "oxideterm-terminal-encoding",
+ "oxideterm-terminal-engine-core",
+ "oxideterm-terminal-triggers",
  "oxideterm-topology",
  "oxideterm-x11-forwarding",
  "parking_lot",
  "rand 0.10.2",
+ "regex",
  "russh",
  "russh-sftp",
  "serde",
@@ -9298,6 +9307,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-channel",
+ "base64 0.22.1",
  "btleplug",
  "criterion 0.5.1",
  "crossbeam-channel",
@@ -9319,6 +9329,7 @@ dependencies = [
  "oxideterm-mosh",
  "oxideterm-network-proxy",
  "oxideterm-pty",
+ "oxideterm-secret-store",
  "oxideterm-ssh",
  "oxideterm-terminal-emulator",
  "oxideterm-terminal-encoding",
@@ -9337,6 +9348,8 @@ dependencies = [
  "serde",
  "serde_json",
  "serialport",
+ "sha2 0.10.9",
+ "subtle",
  "tempfile",
  "tokio",
  "tokio-util",
@@ -9433,6 +9446,7 @@ name = "oxideterm-terminal-model"
 version = "0.1.0"
 dependencies = [
  "foldhash 0.2.0",
+ "oxideterm-terminal-attributes",
 ]
 
 [[package]]

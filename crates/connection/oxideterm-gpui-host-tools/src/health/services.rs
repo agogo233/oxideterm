@@ -99,19 +99,15 @@ impl HostToolsEntity {
         let follow_opened_notice = i18n
             .t("sidebar.host_services.toast.follow_opened")
             .replace("{{name}}", &follow_description);
-        let follow_missing_notice = i18n.t("sidebar.host_services.toast.exec_terminal_missing");
+        let follow_missing_notice = i18n.t("sidebar.host_tools_polling.terminal_failed");
         let content = if dialog.loading {
             div()
                 .p_4()
                 .text_color(rgb(theme.text_muted))
                 .child(i18n.t("sidebar.host_services.logs.loading"))
                 .into_any_element()
-        } else if let Some(error) = dialog.error.as_ref() {
-            div()
-                .p_4()
-                .text_color(rgb(MONITOR_RED))
-                .child(error.clone())
-                .into_any_element()
+        } else if let Some(error) = dialog.error {
+            self.render_dialog_failure(error, tokens, i18n, cx)
         } else {
             let output = dialog.output.clone().unwrap_or_default();
             // The zeroizing Arc remains Entity-owned while rows borrow its text.
@@ -528,11 +524,11 @@ impl HostToolsEntity {
                 );
             }
             ResourceServiceStatus::Error { message } => {
-                return host_tools_center_state(
-                    "lucide/alert-triangle.svg",
-                    MONITOR_RED,
-                    i18n.t("sidebar.host_services.error")
-                        .replace("{{error}}", &message),
+                return self.render_inventory_failure(
+                    selected_id,
+                    message,
+                    tokens,
+                    i18n,
                     selectable_text,
                     cx,
                 );
@@ -674,7 +670,7 @@ impl HostToolsEntity {
         let state_label = i18n.t(service_state_label_key(&service.active_state));
         let enabled_label = i18n.t(service_enabled_label_key(&service.enabled_state));
         let main_pid = service.main_pid.clone().unwrap_or_else(|| "—".to_string());
-        let state_color = service_state_color(&service.active_state, theme.text_muted);
+        let state_color = service_state_color(&service.active_state, &theme);
 
         div()
             .id(host_tools_row_id(
@@ -951,7 +947,7 @@ impl HostToolsEntity {
         let unsupported =
             !self.service_action_supported(connection_id, &service.id, action.clone());
         let disabled = disabled || unsupported;
-        let icon_color = if danger { MONITOR_RED } else { theme.text };
+        let icon_color = if danger { theme.error } else { theme.text };
         host_tools_tooltip_icon_button(
             tokens,
             icon,
@@ -962,12 +958,12 @@ impl HostToolsEntity {
                 disabled,
                 has_background: true,
                 background: Some(if danger {
-                    rgba((MONITOR_RED << 8) | MONITOR_TINT_ALPHA)
+                    rgba((theme.error << 8) | MONITOR_TINT_ALPHA)
                 } else {
                     rgb(theme.bg_hover)
                 }),
                 hover_background: Some(if danger {
-                    rgba((MONITOR_RED << 8) | 0x30)
+                    rgba((theme.error << 8) | 0x30)
                 } else {
                     rgb(theme.bg_panel)
                 }),
@@ -1062,7 +1058,7 @@ impl HostToolsEntity {
         let opened_notice = i18n
             .t("sidebar.host_services.toast.follow_opened")
             .replace("{{name}}", &service.description);
-        let missing_notice = i18n.t("sidebar.host_services.toast.exec_terminal_missing");
+        let missing_notice = i18n.t("sidebar.host_tools_polling.terminal_failed");
         host_tools_tooltip_icon_button(
             tokens,
             "lucide/activity.svg",
@@ -1189,11 +1185,11 @@ fn host_service_confirm_label_key(action: &ServiceActionKind) -> &'static str {
     }
 }
 
-fn service_state_color(state: &str, muted_color: u32) -> u32 {
+fn service_state_color(state: &str, theme: &AppUiColors) -> u32 {
     match state.trim().to_lowercase().as_str() {
-        "active" | "running" => MONITOR_EMERALD,
-        "activating" | "deactivating" | "reloading" => MONITOR_AMBER,
-        "failed" => MONITOR_RED,
-        _ => muted_color,
+        "active" | "running" => theme.success,
+        "activating" | "deactivating" | "reloading" => theme.warning,
+        "failed" => theme.error,
+        _ => theme.text_muted,
     }
 }

@@ -140,6 +140,9 @@ pub struct TerminalUiPreferences {
     pub smart_copy: bool,
     pub osc52_clipboard: bool,
     pub osc52_clipboard_read: bool,
+    pub osc_png_read: bool,
+    pub osc_png_write: bool,
+    pub local_resume: bool,
     pub copy_on_select: bool,
     pub middle_click_paste: bool,
     pub right_click_action: TerminalRightClickAction,
@@ -167,6 +170,8 @@ pub struct TerminalUiPreferences {
     pub command_marks_show_hover_actions: bool,
     pub command_history: SharedTerminalCommandHistory,
     pub terminal_encoding: TerminalEncoding,
+    pub emulation_mode: oxideterm_terminal::TerminalEmulationMode,
+    pub term_type: Option<String>,
     pub show_performance_overlay: bool,
     pub performance_overlay_labels: TerminalPerformanceOverlayLabels,
     pub theme: TerminalUiTheme,
@@ -174,6 +179,7 @@ pub struct TerminalUiPreferences {
     pub background: Option<TerminalBackgroundPreferences>,
     pub transparent_background: bool,
     pub processing_failed_message: String,
+    pub function_key_prompt: [String; 3],
     pub reconnect_label: String,
     pub reconnect_hint: String,
     pub archive_link_hint: String,
@@ -203,6 +209,8 @@ pub struct TerminalUiPreferences {
 #[derive(Clone, Default)]
 pub struct TerminalUiPreferenceOverrides {
     pub terminal_encoding: Option<TerminalEncoding>,
+    pub emulation_mode: Option<oxideterm_terminal::TerminalEmulationMode>,
+    pub term_type: Option<String>,
     pub backspace_sequence: Option<TerminalBackspaceSequence>,
     pub delete_sequence: Option<TerminalDeleteSequence>,
     pub semantic_scheme: Option<TerminalSemanticSchemeSource>,
@@ -225,6 +233,12 @@ impl TerminalUiPreferenceOverrides {
         // erase a saved host's explicit behavior.
         if let Some(terminal_encoding) = self.terminal_encoding {
             preferences.terminal_encoding = terminal_encoding;
+        }
+        if let Some(emulation_mode) = self.emulation_mode {
+            preferences.emulation_mode = emulation_mode;
+        }
+        if let Some(term_type) = &self.term_type {
+            preferences.term_type = Some(term_type.clone());
         }
         if let Some(backspace_sequence) = self.backspace_sequence {
             preferences.backspace_sequence = backspace_sequence;
@@ -298,6 +312,9 @@ impl Default for TerminalUiPreferences {
             smart_copy: TERMINAL_SMART_COPY,
             osc52_clipboard: TERMINAL_OSC52_CLIPBOARD,
             osc52_clipboard_read: TERMINAL_OSC52_CLIPBOARD_READ,
+            osc_png_read: false,
+            osc_png_write: false,
+            local_resume: false,
             copy_on_select: TERMINAL_COPY_ON_SELECT,
             middle_click_paste: TERMINAL_MIDDLE_CLICK_PASTE,
             right_click_action: TerminalRightClickAction::default(),
@@ -326,12 +343,15 @@ impl Default for TerminalUiPreferences {
             command_marks_show_hover_actions: TERMINAL_COMMAND_MARKS_SHOW_HOVER_ACTIONS,
             command_history: SharedTerminalCommandHistory::default(),
             terminal_encoding: TerminalEncoding::Utf8,
+            emulation_mode: oxideterm_terminal::TerminalEmulationMode::Auto,
+            term_type: None,
             show_performance_overlay: false,
             performance_overlay_labels: TerminalPerformanceOverlayLabels::default(),
             theme: TerminalUiTheme::default(),
             render_policy: EffectiveRenderPolicy::quality(),
             background: None,
             transparent_background: false,
+            function_key_prompt: Default::default(),
             processing_failed_message:
                 "Terminal processing stopped. Reconnect this session to continue.".into(),
             reconnect_label: String::new(),
@@ -1033,6 +1053,8 @@ pub(crate) struct TerminalUiSettings {
     pub(crate) smart_copy: bool,
     pub(crate) osc52_clipboard: bool,
     pub(crate) osc52_clipboard_read: bool,
+    pub(crate) osc_png_read: bool,
+    pub(crate) osc_png_write: bool,
     pub(crate) copy_on_select: bool,
     pub(crate) middle_click_paste: bool,
     pub(crate) right_click_action: TerminalRightClickAction,
@@ -1064,6 +1086,8 @@ impl TerminalUiSettings {
             smart_copy: preferences.smart_copy,
             osc52_clipboard: preferences.osc52_clipboard,
             osc52_clipboard_read: preferences.osc52_clipboard_read,
+            osc_png_read: preferences.osc_png_read,
+            osc_png_write: preferences.osc_png_write,
             copy_on_select: preferences.copy_on_select,
             middle_click_paste: preferences.middle_click_paste,
             right_click_action: preferences.right_click_action,

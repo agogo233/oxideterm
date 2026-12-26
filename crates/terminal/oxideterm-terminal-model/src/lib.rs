@@ -63,6 +63,7 @@ impl std::ops::DerefMut for TerminalCell {
 /// Heap-backed metadata omitted from the common single-codepoint, non-hyperlink cell.
 #[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
 pub struct TerminalCellExtra {
+    pub sized: Option<oxideterm_terminal_attributes::SizedCell>,
     zerowidth: String,
     hyperlink: Option<String>,
     underline_color: Option<TerminalColor>,
@@ -123,6 +124,7 @@ impl TerminalCell {
             self.0 = CellStorage::Inline(**self);
         } else {
             self.set_shared_extra(Arc::new(TerminalCellExtra {
+                sized: None,
                 zerowidth,
                 hyperlink,
                 underline_color,
@@ -148,6 +150,10 @@ impl TerminalCell {
         }
     }
 
+    pub fn set_sized(&mut self, sized: oxideterm_terminal_attributes::SizedCell) {
+        self.update_extra(|extra| extra.sized = Some(sized));
+    }
+
     pub fn set_zerowidth(&mut self, zerowidth: String) {
         self.update_extra(|extra| extra.zerowidth = zerowidth);
     }
@@ -171,6 +177,15 @@ impl TerminalStyleOrigin {
     const BACKGROUND_EXPLICIT: u8 = 1 << 1;
     const FOREGROUND_DEFAULT_BACKGROUND: u8 = 1 << 2;
     const LEADING_WIDE_SPACER: u8 = 1 << 3;
+
+    /// The upper nibble holds slow/rapid blink, overline and frame, in that order.
+    pub const fn with_effects(self, effects: u8) -> Self {
+        Self((self.0 & 15) | (effects << 4))
+    }
+
+    pub const fn effects(self) -> u8 {
+        self.0 >> 4
+    }
 
     pub const fn new(foreground_explicit: bool, background_explicit: bool) -> Self {
         Self(
@@ -356,6 +371,15 @@ pub struct RowContentSignature {
 pub struct RowHints(u8);
 
 impl RowHints {
+    pub fn rendition(self) -> u8 {
+        self.0 >> 6
+    }
+    pub fn with_rendition(self, kind: u8) -> Self {
+        Self((self.0 & 63) | (kind << 6))
+    }
+    pub fn column_scale(self) -> usize {
+        1 + usize::from(self.rendition() != 0)
+    }
     const KNOWN: u8 = 1;
     const BIDI: u8 = 2;
     const COLON: u8 = 4;
@@ -405,6 +429,8 @@ fn has_content(cell: &TerminalCell) -> bool {
         || !cell.zerowidth().is_empty()
         || cell.style_origin.foreground_explicit()
         || cell.style_origin.background_explicit()
+        || cell.style_origin.effects() != 0
+        || cell.extra().is_some_and(|e| e.sized.is_some())
         || cell.attrs != Default::default()
         || cell.hyperlink().is_some()
 }
@@ -481,7 +507,7 @@ impl TerminalRow {
     pub fn cells_mut(&mut self) -> &mut Vec<TerminalCell> {
         // Snapshot rows can share unchanged cell buffers across frames. Writers
         // use copy-on-write so older snapshots remain stable.
-        self.hints = RowHints::default();
+        self.hints = RowHints::default().with_rendition(self.hints.rendition());
         Arc::make_mut(&mut self.cells)
     }
 
@@ -490,7 +516,8 @@ impl TerminalRow {
     }
 
     pub fn finish_scan(&mut self, scan: RowScan) {
-        self.hints = RowHints(scan.hints.0 | RowHints::KNOWN);
+        self.hints =
+            RowHints(scan.hints.0 | RowHints::KNOWN).with_rendition(self.hints.rendition());
         (self.signature, self.timestamp_signature) = self.signatures(&scan);
     }
 
@@ -504,6 +531,9 @@ impl TerminalRow {
         let (paint, content) = self.cell_digest(0..self.cells.len(), end, uniform);
         let mut header = ROW_SIGNATURE_HASHER.build_hasher();
         self.wrapped.hash(&mut header);
+        if self.hints.rendition() != 0 {
+            self.hints.rendition().hash(&mut header);
+        }
         let timestamp = std::num::NonZeroUsize::new(end).map(|end| RowContentSignature {
             digest: content ^ header.finish(),
             end,

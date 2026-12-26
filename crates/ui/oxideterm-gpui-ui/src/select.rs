@@ -2,8 +2,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, Bounds, CursorStyle, Div, Element, ElementId, GlobalElementId,
     InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton, MouseDownEvent,
-    ParentElement, Pixels, Stateful, StatefulInteractiveElement, Styled, Window, div, px, rgb,
-    rgba, svg,
+    ParentElement, Pixels, Styled, Window, div, px, rgb, rgba, svg,
 };
 use oxideterm_theme::ThemeTokens;
 
@@ -302,7 +301,9 @@ pub enum SelectAnchorId {
     NewConnectionSerialStopBits,
     NewConnectionSerialParity,
     NewConnectionSerialFlowControl,
+    NewConnectionSshTerm,
     NewConnectionTerminalEncoding,
+    NewConnectionTerminalEmulationMode,
     NewConnectionTerminalBackspaceSequence,
     NewConnectionTerminalDeleteSequence,
     NewConnectionTelnetInputLineEnding,
@@ -338,6 +339,8 @@ pub enum SelectAnchorId {
     TerminalCastSeekbar,
     RemoteDesktopResizeMenu(u64),
     RemoteDesktopKeysMenu(u64),
+    RemoteDesktopSpiceUsbMenu(u64),
+    RemoteDesktopSpiceDisplayMenu(u64),
     SessionManagerViewMode,
     SessionManagerSort,
     SessionManagerSidebarSort,
@@ -479,7 +482,9 @@ impl SelectAnchorId {
                 | Self::NewConnectionSerialStopBits
                 | Self::NewConnectionSerialParity
                 | Self::NewConnectionSerialFlowControl
+                | Self::NewConnectionSshTerm
                 | Self::NewConnectionTerminalEncoding
+                | Self::NewConnectionTerminalEmulationMode
                 | Self::NewConnectionTerminalBackspaceSequence
                 | Self::NewConnectionTerminalDeleteSequence
                 | Self::NewConnectionTelnetInputLineEnding
@@ -773,6 +778,11 @@ fn select_trigger_chrome(
         // Native select-like controls share the same chrome. The caller owns
         // whether this is an interactive select cursor or a read-only display.
         .cursor(cursor)
+        .when(cursor == CursorStyle::PointingHand, |trigger| {
+            let hover_bg = rgb(tokens.ui.bg_hover);
+            let hover_border = rgb(tokens.ui.border_strong);
+            trigger.hover(move |style| style.bg(hover_bg).border_color(hover_border))
+        })
         .child(div().flex_1().min_w(px(0.0)).truncate().child(value))
         .when(show_chevron, |trigger| {
             trigger.child(
@@ -807,7 +817,7 @@ pub fn select_trigger_focus_visible(tokens: &ThemeTokens, trigger: Div, focused:
     trigger.shadow(tauri_focus_visible_ring(tokens))
 }
 
-pub fn select_popup(tokens: &ThemeTokens, width: f32) -> Stateful<Div> {
+pub fn select_popup(tokens: &ThemeTokens, width: f32) -> crate::scroll::Scrollable<Div> {
     select_popup_with_max_height(tokens, width, tokens.metrics.ui_select_max_height)
 }
 
@@ -815,14 +825,13 @@ pub fn select_popup_with_max_height(
     tokens: &ThemeTokens,
     width: f32,
     max_height: f32,
-) -> Stateful<Div> {
+) -> crate::scroll::Scrollable<Div> {
+    use crate::scroll::ScrollableElement;
     // Radix SelectContent is portal-hosted and pointer/wheel input inside it
     // does not bubble to the trigger row, scroll container, or terminal behind.
     menu_surface_chrome(tokens)
-        .id("select-popup-scroll")
         .min_w(px(width.max(tokens.metrics.ui_select_min_width)))
         .max_h(px(max_height))
-        .overflow_y_scroll()
         .p(px(tokens.metrics.ui_menu_padding))
         .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
             cx.stop_propagation();
@@ -830,7 +839,9 @@ pub fn select_popup_with_max_height(
         .on_mouse_down(MouseButton::Right, |_event, _window, cx| {
             cx.stop_propagation();
         })
-        .on_scroll(|_, _, cx| cx.stop_propagation())
+        .overflow_y_scrollbar()
+        .id("select-popup-scroll")
+        .stop_scroll_propagation()
 }
 
 pub fn select_event_boundary(menu: Div) -> Div {
@@ -849,11 +860,11 @@ pub fn select_panel_popup_with_max_height(
     tokens: &ThemeTokens,
     width: f32,
     max_height: f32,
-) -> Stateful<Div> {
+) -> crate::scroll::Scrollable<Div> {
     select_popup_with_max_height(tokens, width, max_height)
 }
 
-pub fn select_overlay_popup(tokens: &ThemeTokens, width: f32) -> Stateful<Div> {
+pub fn select_overlay_popup(tokens: &ThemeTokens, width: f32) -> crate::scroll::Scrollable<Div> {
     select_popup(tokens, width)
 }
 
@@ -861,7 +872,7 @@ pub fn select_overlay_popup_with_max_height(
     tokens: &ThemeTokens,
     width: f32,
     max_height: f32,
-) -> Stateful<Div> {
+) -> crate::scroll::Scrollable<Div> {
     select_popup_with_max_height(tokens, width, max_height)
 }
 
@@ -869,7 +880,7 @@ pub fn select_panel_overlay_popup_with_max_height(
     tokens: &ThemeTokens,
     width: f32,
     max_height: f32,
-) -> Stateful<Div> {
+) -> crate::scroll::Scrollable<Div> {
     select_panel_popup_with_max_height(tokens, width, max_height)
 }
 

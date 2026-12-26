@@ -82,6 +82,7 @@ fn saved_node_matches_transport_policy(
     if saved_node_can_refresh_credentials(node_router, node_id) {
         // This logical node will run a fresh handshake under the user's current trust policy.
         copy_host_key_policy(&mut node.config, requested);
+        node.config.shell_login.clone_from(&requested.shell_login);
     }
     // ProxyExpansion applies the upstream proxy only to the root transport.
     // Restored routes may also carry it on descendants.
@@ -220,12 +221,14 @@ fn refresh_saved_node_credentials(
     // An offline hop owns its own credentials; refresh them before the worker clones its config.
     config.auth = requested.auth.clone();
     config.totp = requested.totp.clone();
+    config.shell_login.clone_from(&requested.shell_login);
     config
         .post_connect_command
         .clone_from(&requested.post_connect_command);
     config
         .pre_connect_command
         .clone_from(&requested.pre_connect_command);
+    config.disable_remote_env_detection = requested.disable_remote_env_detection;
     config.pre_connect_completed = requested.pre_connect_completed;
     copy_host_key_policy(&mut config, requested);
     let action_config = config.clone();
@@ -291,6 +294,7 @@ pub fn ssh_config_from_proxy_hop(hop: ProxyHopConfig, target: &SshConfig) -> Ssh
         strict_host_key_checking,
         trust_host_key,
         expected_host_key_fingerprint,
+        disable_remote_env_detection: target.disable_remote_env_detection,
         ..SshConfig::default()
     }
 }

@@ -25,10 +25,12 @@ impl<H: 'static> TerminalElement<H> {
             .flat_map(|row| row.text_runs.iter())
             .peekable();
         let mut spare = String::new();
+        let mut blink = 0;
         let mut emit_run = |run: PendingTerminalRowTextRun, spare: &mut String| {
             while previous_runs.peek().is_some_and(|old| old.col < run.col) {
                 previous_runs.next();
             }
+            blink |= run.effects & 3;
             text_runs.push(run.finish(previous_runs.peek().copied(), spare, cold));
         };
         let mut remaining_links = link_ranges;
@@ -40,14 +42,21 @@ impl<H: 'static> TerminalElement<H> {
         let visual_line = visual_line_for_row_with_bidi(row, self.bidi_enabled);
         let transition_colors = self.transition_colors.as_ref();
 
-        for (col_index, cell) in row.cells.iter().enumerate() {
+        let factor = row.hints.column_scale();
+        for (col_index, cell) in row
+            .cells
+            .iter()
+            .take((row.cells.len() / factor).max(1))
+            .enumerate()
+        {
             let paint_col = visual_line
                 .as_ref()
                 .map(|line| line.visual_col_for_logical_col(col_index))
-                .unwrap_or(col_index);
+                .unwrap_or(col_index)
+                * factor;
             let (bg, bg_key) =
                 resolve_cell_background(cell, &self.theme, terminal_background, transition_colors);
-            let cell_width = if cell.wide { 2 } else { 1 };
+            let cell_width = if cell.wide { 2 } else { 1 } * factor;
 
             let foreground = highlight_layout.foreground_for_cell(row_index, col_index);
             let cutout = powerline_background_cutout(
@@ -88,6 +97,78 @@ impl<H: 'static> TerminalElement<H> {
                 backgrounds.push(rect);
             }
 
+            // DEC halves occupy separate grid rows; only OSC 66 owns cells below its anchor.
+            if factor == 2 {
+                if cell.ch != ' ' && cell.ch != '\0' {
+                    let (fg, fg_key) = resolve_cell_foreground(cell, foreground, transition_colors);
+                    let style = CellTextRunStyleKey::for_cell(cell, fg, false, &self.metrics.font);
+                    let text = cell_text(cell, &mut spare);
+                    let half = row.hints.rendition() > 1;
+                    let block = oxideterm_terminal_emulator::SizedCell {
+                        raster: cell
+                            .extra()
+                            .and_then(|e| e.sized.as_ref())
+                            .and_then(|s| s.raster.clone()),
+                        stretch: !half,
+                        text: std::sync::Arc::from(text.as_str()),
+                        x: 0,
+                        y: u8::from(row.hints.rendition() == 3),
+                        cols: cell_width as u8,
+                        scale: if half { 2 } else { 1 },
+                        numerator: 0,
+                        denominator: 0,
+                        horizontal: 2,
+                        vertical: 0,
+                    };
+                    emit_run(
+                        PendingTerminalRowTextRun {
+                            sized: Some(Box::new(block)),
+                            effects: cell.style_origin.effects(),
+                            simple_han: false,
+                            col: paint_col,
+                            cells: cell_width,
+                            style: style.into_text_run(
+                                text.len(),
+                                &self.metrics.font,
+                                self.metrics.letter_spacing,
+                            ),
+                            text,
+                            custom_underline: None,
+                            transition_key: fg_key,
+                        },
+                        &mut spare,
+                    );
+                }
+                continue;
+            }
+            if let Some(block) = cell.extra().and_then(|extra| extra.sized.as_ref()) {
+                if let Some(run) = current_run.take() {
+                    emit_run(run, &mut spare);
+                }
+                if block.x == 0 {
+                    let (fg, fg_key) = resolve_cell_foreground(cell, foreground, transition_colors);
+                    let style = CellTextRunStyleKey::for_cell(cell, fg, false, &self.metrics.font);
+                    emit_run(
+                        PendingTerminalRowTextRun {
+                            sized: Some(Box::new(block.clone())),
+                            effects: cell.style_origin.effects(),
+                            simple_han: false,
+                            col: paint_col,
+                            cells: block.cols as usize,
+                            text: block.text.to_string(),
+                            style: style.into_text_run(
+                                block.text.len(),
+                                &self.metrics.font,
+                                self.metrics.letter_spacing,
+                            ),
+                            custom_underline: None,
+                            transition_key: fg_key,
+                        },
+                        &mut spare,
+                    );
+                }
+                continue;
+            }
             if visual_line.is_some() {
                 continue;
             }
@@ -108,7 +189,10 @@ impl<H: 'static> TerminalElement<H> {
                 }
                 continue;
             }
-            if cell.ch != ' ' || !cell.zerowidth().is_empty() {
+            if cell.ch != ' '
+                || !cell.zerowidth().is_empty()
+                || cell.style_origin.effects() & 12 != 0
+            {
                 let (fg, fg_key) = resolve_cell_foreground(cell, foreground, transition_colors);
                 // Cached ranges are non-overlapping and ordered by logical column.
                 // Pointer-only overrides in standalone layouts keep explicit-link precedence.
@@ -136,6 +220,8 @@ impl<H: 'static> TerminalElement<H> {
                     }
                     emit_run(
                         PendingTerminalRowTextRun {
+                            sized: None,
+                            effects: cell.style_origin.effects(),
                             col: col_index,
                             simple_han: false,
                             text: cell_text(cell, &mut spare),
@@ -154,6 +240,7 @@ impl<H: 'static> TerminalElement<H> {
                 }
                 let simple_han = is_simple_han(cell);
                 if let Some(run) = &mut current_run
+                    && run.effects == cell.style_origin.effects()
                     && run.simple_han == simple_han
                     && current_run_style_key == Some(style_key)
                     && run.custom_underline == custom_underline
@@ -197,9 +284,12 @@ impl<H: 'static> TerminalElement<H> {
                     && !link
                     && plain_ascii(cell)
                     && !cell.attrs.underline()
-                    && !cell.attrs.strikeout();
+                    && !cell.attrs.strikeout()
+                    && cell.style_origin.effects() == 0;
                 current_run_style_key = Some(style_key);
                 current_run = Some(PendingTerminalRowTextRun {
+                    sized: None,
+                    effects: cell.style_origin.effects(),
                     col: col_index,
                     simple_han,
                     text: cell_text(cell, &mut spare),
@@ -217,7 +307,9 @@ impl<H: 'static> TerminalElement<H> {
             }
         }
 
-        if let Some(visual_line) = visual_line {
+        if factor == 1
+            && let Some(visual_line) = visual_line
+        {
             push_visual_text_runs(
                 row_index,
                 row,
@@ -240,6 +332,7 @@ impl<H: 'static> TerminalElement<H> {
         }
 
         TerminalRowLayout {
+            blink,
             backgrounds,
             text_runs,
         }
@@ -583,7 +676,12 @@ fn push_visual_text_runs(
         let Some(cell) = row.cells.get(cluster.logical_col) else {
             continue;
         };
-        if (cell.ch == ' ' && cell.zerowidth().is_empty()) || cell.ch == '\u{10eeee}' {
+        if cell.extra().is_some_and(|e| e.sized.is_some()) {
+            continue;
+        }
+        if (cell.ch == ' ' && cell.zerowidth().is_empty() && cell.style_origin.effects() & 12 == 0)
+            || cell.ch == '\u{10eeee}'
+        {
             if let Some(run) = current_run.take() {
                 emit_run(run);
             }
@@ -623,6 +721,8 @@ fn push_visual_text_runs(
                 emit_run(run);
             }
             emit_run(PendingTerminalRowTextRun {
+                sized: None,
+                effects: cell.style_origin.effects(),
                 col: cluster.visual_col,
                 simple_han: false,
                 text: cluster.text,
@@ -641,6 +741,7 @@ fn push_visual_text_runs(
             && cluster.text.len() == cell.ch.len_utf8();
         if (!wide || simple_han)
             && let Some(run) = &mut current_run
+            && run.effects == cell.style_origin.effects()
             && run.simple_han == simple_han
             && run.col + run.cells == cluster.visual_col
             && current_run_style_key == Some(style_key)
@@ -658,6 +759,8 @@ fn push_visual_text_runs(
             emit_run(run);
         }
         let run = PendingTerminalRowTextRun {
+            sized: None,
+            effects: cell.style_origin.effects(),
             col: cluster.visual_col,
             simple_han,
             text: cluster.text,
@@ -718,7 +821,15 @@ pub(super) fn visit_visual_rects<K: Copy>(
             mapped_row = Some(rect.row);
         }
         let Some(visual_line) = &visual_line else {
-            push(key, rect);
+            let s = row.hints.column_scale();
+            push(
+                key,
+                TerminalRect {
+                    col: rect.col * s,
+                    cells: rect.cells * s,
+                    ..rect
+                },
+            );
             continue;
         };
 
@@ -727,8 +838,8 @@ pub(super) fn visit_visual_rects<K: Copy>(
                 key,
                 TerminalRect {
                     row: rect.row,
-                    col: range.start,
-                    cells: range.end.saturating_sub(range.start),
+                    col: range.start * row.hints.column_scale(),
+                    cells: range.end.saturating_sub(range.start) * row.hints.column_scale(),
                     color: rect.color,
                     powerline_cutout: rect.powerline_cutout,
                 },

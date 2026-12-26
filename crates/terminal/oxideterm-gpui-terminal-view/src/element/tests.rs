@@ -47,6 +47,7 @@ fn snapshot(display_offset: usize, lines: Vec<TerminalRow>) -> TerminalSnapshot 
         rows: lines.len(),
         cursor_col: 0,
         cursor_row: 0,
+        mouse_cursor: None,
         cursor_shape: TerminalCursorShape::Block,
         display_offset,
         scrollback_lines: display_offset,
@@ -717,6 +718,26 @@ fn stable_row_reuses_text_cache_but_style_changes_replace_it() {
         .expect("retained row cache");
     assert!(Arc::ptr_eq(first_cache, second_cache));
 
+    let mut animated = row.clone();
+    for (cell, effect) in Arc::make_mut(&mut animated.cells)
+        .iter_mut()
+        .zip([1, 1, 2, 4])
+    {
+        cell.style_origin = cell.style_origin.with_effects(effect);
+    }
+    animated.refresh_signature();
+    let animated = element(snapshot(0, vec![animated])).layout_for_rows(0..1, Some(&mut cache));
+    assert_eq!(animated.blinking_rows, [1, 1]);
+    assert_eq!(
+        animated.cached_rows[0]
+            .layout
+            .text_runs
+            .iter()
+            .map(|r| (r.text.as_ref(), r.effects))
+            .collect::<Vec<_>>(),
+        [("ca", 1), ("c", 2), ("h", 4), ("ed", 0)]
+    );
+
     let mut changed_row = row;
     let cells = Arc::make_mut(&mut changed_row.cells);
     cells[0].fg = TerminalColor::rgb(0xff, 0x00, 0x00);
@@ -1242,4 +1263,21 @@ fn timestamp_runs_share_text_run_cache_across_matching_labels_and_frames() {
         cache0,
         restyled.timestamp_runs[0].cache.as_ref().unwrap()
     ));
+}
+
+#[test]
+fn snap_pixels_to_device_aligns_fractional_scroll_offsets() {
+    for (input, scale, expected) in [
+        (3.37_f32, 1.0_f32, 3.0_f32),
+        (3.6_f32, 1.0_f32, 4.0_f32),
+        (3.37_f32, 1.25_f32, 3.2_f32),
+        (-2.3_f32, 2.0_f32, -2.5_f32),
+        (1.25_f32, 0.0_f32, 1.25_f32),
+    ] {
+        let actual = f32::from(snap_pixels_to_device(px(input), scale));
+        assert!(
+            (actual - expected).abs() < 1e-5,
+            "input={input} scale={scale}: expected {expected}, got {actual}"
+        );
+    }
 }

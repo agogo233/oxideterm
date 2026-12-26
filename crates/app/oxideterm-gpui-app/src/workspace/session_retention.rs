@@ -73,7 +73,7 @@ impl WorkspaceApp {
                 .read(cx)
                 .tabs()
                 .iter()
-                .flat_map(|tab| self.tab_affinities(tab.id, cx))
+                .flat_map(|tab| self.tab_affinities(tab, cx))
                 .collect::<HashSet<_>>();
             let runtime = self.workspace_runtime.read(cx);
             let leases = self.dedicated_sftp_connections.lock();
@@ -684,6 +684,7 @@ mod tests {
                             port: 0,
                             pre_connect_command: None,
                             line_endings: Default::default(),
+                            term_type: None,
                         },
                         Default::default(),
                         Default::default(),

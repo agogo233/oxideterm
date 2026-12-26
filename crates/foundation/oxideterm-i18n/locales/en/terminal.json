@@ -1,5 +1,17 @@
 {
   "terminal": {
+    "toolbar_customize": {
+      "restore_defaults": "Restore defaults",
+      "sender_toggle": "Command bar toggle",
+      "sender_expand": "Command sender panel",
+      "directory": "Working directory",
+      "git": "Git status",
+      "project": "Project tasks",
+      "latency": "SSH latency",
+      "search": "Search"
+    },
+    "function_key_confirm": "Send the program’s definition for this function key? It may run commands immediately.",
+    "function_key_send": "Send once",
     "demo_shell_welcome": "Browser demo shell. Type help to list commands.",
     "ssh_latency": {
       "measured": "SSH round-trip time: {{millis}} ms, including network and server response. Updated {{seconds}} s ago.",
@@ -672,7 +684,9 @@
       "ssh": "SSH",
       "agent_choice_hint": "Pure Shell installs no agent. Using an agent installs or reuses ~/.oxideterm/oxideterm-agent in the selected environment.",
       "sftp_unavailable": "SFTP is unavailable. Choose SSH.",
-      "ssh_unavailable": "SSH file access failed. Check the environment; if interactive login is required, complete it in a terminal, then right-click that terminal and choose Convert to IDE.",
+      "ssh_unavailable": "SSH file access failed",
+      "ssh_probe_failed": "SSH command channel unavailable. Reconnect to the server.",
+      "ssh_login_hint": "If interactive login is required, sign in using a terminal, then right-click that terminal and choose Convert to IDE.",
       "ssh_shell": "SSH (shell channel)",
       "agent_installing": "Installing agent: {{percent}}% ({{transferred}} / {{total}} KiB)",
       "agent_starting": "Starting agent…"
@@ -749,7 +763,11 @@
       "section_rules": "Rules",
       "timestamps": "Line timestamps",
       "long_line": "Long-line view",
-      "back": "Back"
+      "back": "Back",
+      "emulation_submenu": "Terminal mode",
+      "emulation_live_section": "Local emulation (live)",
+      "term_reconnect_section": "TERM (next reconnect)",
+      "term_reconnect_apply": "Reconnect to apply TERM"
     },
     "encoding_hint": {
       "detected": "Non-UTF-8 output detected"

@@ -175,6 +175,7 @@ pub struct TerminalElementLayout {
     pub scrollbar: Option<TerminalScrollbar>,
     cached_rows: Vec<CachedTerminalRowLayout>,
     cached_background_rows: usize,
+    blinking_rows: [usize; 2],
     frame_key: Option<u64>,
     patch: Option<(u64, Arc<[Range<usize>]>)>,
 }
@@ -332,7 +333,10 @@ pub fn terminal_visual_cursor_cell(
         .get(logical_col)
         .filter(|cell| cell.wide)
         .map_or(1, |_| 2);
-    (visual_col, cell_span)
+    (
+        visual_col * row.hints.column_scale(),
+        cell_span * row.hints.column_scale(),
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -350,6 +354,7 @@ pub struct TerminalHorizontalScrollbar {
 
 #[derive(Clone)]
 struct TerminalRowLayout {
+    blink: u8,
     backgrounds: Vec<TerminalRowRect>,
     text_runs: Vec<TerminalRowTextRun>,
 }
@@ -371,6 +376,8 @@ struct TerminalRowRect {
 
 #[derive(Clone)]
 struct TerminalRowTextRun {
+    sized: Option<Box<oxideterm_terminal_emulator::SizedCell>>,
+    effects: u8,
     col: usize,
     text: SharedString,
     cells: usize,
@@ -382,6 +389,8 @@ struct TerminalRowTextRun {
 }
 
 struct PendingTerminalRowTextRun {
+    sized: Option<Box<oxideterm_terminal_emulator::SizedCell>>,
+    effects: u8,
     simple_han: bool,
     col: usize,
     text: String,
@@ -443,6 +452,8 @@ impl PendingTerminalRowTextRun {
             SharedString::from(self.text)
         };
         TerminalRowTextRun {
+            sized: self.sized,
+            effects: self.effects,
             col: self.col,
             text,
             cells: self.cells,
@@ -662,8 +673,8 @@ impl TerminalLayoutCache {
         logical: usize,
         bidi: bool,
     ) -> (usize, usize) {
-        if !bidi {
-            return terminal_visual_cursor_cell(row, logical, false);
+        if !bidi || row.hints.rendition() != 0 {
+            return terminal_visual_cursor_cell(row, logical, bidi);
         }
         if self.cursor_row.as_ptr() != Arc::as_ptr(&row.cells) {
             self.cursor_row = Arc::downgrade(&row.cells);
@@ -1365,6 +1376,13 @@ impl<H: crate::TerminalCanvasHost> Element for TerminalElement<H> {
         let same_frame = std::ptr::eq(layers.base.as_ptr(), Arc::as_ptr(layout));
         if !same_frame {
             layers.base = Arc::downgrade(layout);
+            for (index, slot) in layers.blink.iter_mut().enumerate() {
+                if layout.blinking_rows[index] == 0 {
+                    *slot = None;
+                } else if slot.is_none() {
+                    *slot = Some(interaction::TextBlink::new(window, cx, [500, 250][index]));
+                }
+            }
         }
         let interaction = &mut layers.interaction;
         let previous_hover = interaction.hover.as_ref().map(|link| link.row);
@@ -1406,7 +1424,10 @@ impl<H: crate::TerminalCanvasHost> Element for TerminalElement<H> {
             terminal_timestamp_gutter_width(&self.metrics, self.row_timestamps.is_some());
         let viewport_timestamp_origin =
             bounds.origin + point(px(TERMINAL_CONTENT_PADDING), px(TERMINAL_CONTENT_PADDING));
-        let timestamp_origin = viewport_timestamp_origin + point(px(0.0), self.scroll_y_offset);
+        // Snap sub-pixel animation offsets to integer device pixels so text
+        // baselines and row fills stay crisp at fractional DPI scaling.
+        let scroll_y_offset = snap_pixels_to_device(self.scroll_y_offset, window.scale_factor());
+        let timestamp_origin = viewport_timestamp_origin + point(px(0.0), scroll_y_offset);
         // The timestamp gutter and the terminal grid use separate origins so
         // timestamps remain a paint-only overlay and never affect text runs.
         let grid_gutter_width = timestamp_gutter_width + self.command_mark_gutter_width;
@@ -1682,7 +1703,7 @@ impl<H: crate::TerminalCanvasHost> Element for TerminalElement<H> {
                 for overlay in &layout.command_mark_overlays {
                     paint_command_mark_overlay(
                         overlay,
-                        viewport_origin + point(px(0.0), self.scroll_y_offset),
+                        viewport_origin + point(px(0.0), scroll_y_offset),
                         grid_viewport_width,
                         &self.metrics,
                         self.command_mark_decorations,
@@ -1733,6 +1754,7 @@ impl<H: crate::TerminalCanvasHost> Element for TerminalElement<H> {
                                     .filter(|link| link.row == cached_row.row)
                                     .map_or(&[][..], |_| interaction.link_spans.as_slice());
                                 paint_cached_text_runs_in_layer(
+                                    &layers.blink,
                                     cached_row.row,
                                     &cached_row.layout.text_runs,
                                     &mut scratch,
@@ -1915,6 +1937,13 @@ impl<H: crate::TerminalCanvasHost> Element for TerminalElement<H> {
             }
         }
     }
+}
+
+fn snap_pixels_to_device(value: Pixels, scale_factor: f32) -> Pixels {
+    if !scale_factor.is_finite() || scale_factor <= 0.0 {
+        return value;
+    }
+    px((f32::from(value) * scale_factor).round() / scale_factor)
 }
 
 #[cfg(test)]

@@ -1,5 +1,17 @@
 {
   "terminal": {
+    "toolbar_customize": {
+      "restore_defaults": "Standard wiederherstellen",
+      "sender_toggle": "Befehlszeilen-Schalter",
+      "sender_expand": "Befehlssender-Panel",
+      "directory": "Arbeitsverzeichnis",
+      "git": "Git-Status",
+      "project": "Projektaufgaben",
+      "latency": "SSH-Latenz",
+      "search": "Suche"
+    },
+    "function_key_confirm": "Die vom Programm für diese Funktionstaste festgelegte Eingabe senden? Befehle können sofort ausgeführt werden.",
+    "function_key_send": "Einmal senden",
     "demo_shell_welcome": "Demo-Shell im Browser. Mit help werden die Befehle angezeigt.",
     "ssh_latency": {
       "measured": "SSH-Rundlaufzeit: {{millis}} ms, einschließlich Netzwerk und Serverantwort. Vor {{seconds}} s aktualisiert.",
@@ -672,7 +684,9 @@
       "ssh": "SSH",
       "agent_choice_hint": "Reine Shell installiert keinen Agenten. Der Agent wird unter ~/.oxideterm/oxideterm-agent in der gewählten Umgebung installiert oder wiederverwendet.",
       "sftp_unavailable": "SFTP ist nicht verfügbar. Wählen Sie SSH.",
-      "ssh_unavailable": "SSH-Dateizugriff fehlgeschlagen. Prüfen Sie die Umgebung. Falls eine interaktive Anmeldung nötig ist, schließen Sie diese im Terminal ab und wählen Sie dort per Rechtsklick „In IDE umwandeln“.",
+      "ssh_unavailable": "SSH-Dateizugriff fehlgeschlagen",
+      "ssh_probe_failed": "Der SSH-Befehlskanal ist nicht verfügbar. Verbinden Sie sich erneut mit dem Server.",
+      "ssh_login_hint": "Falls eine interaktive Anmeldung nötig ist, melden Sie sich im Terminal an und wählen Sie dort per Rechtsklick „In IDE umwandeln“.",
       "ssh_shell": "SSH (Shell-Kanal)",
       "agent_installing": "Agent wird installiert: {{percent}}% ({{transferred}} / {{total}} KiB)",
       "agent_starting": "Agent wird gestartet…"
@@ -749,7 +763,11 @@
       "section_rules": "Regeln",
       "timestamps": "Zeilenzeitstempel",
       "long_line": "Langzeilenansicht",
-      "back": "Zurück"
+      "back": "Zurück",
+      "emulation_submenu": "Terminalmodus",
+      "emulation_live_section": "Lokale Emulation (sofort)",
+      "term_reconnect_section": "TERM (beim nächsten Verbinden)",
+      "term_reconnect_apply": "Neu verbinden, um TERM anzuwenden"
     },
     "encoding_hint": {
       "detected": "Nicht-UTF-8-Ausgabe erkannt"

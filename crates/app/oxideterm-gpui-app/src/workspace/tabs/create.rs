@@ -195,9 +195,93 @@ impl WorkspaceApp {
         if self.onboarding_disclaimer_locked() {
             return Ok(());
         }
-        let terminal_config = self.local_terminal_config();
+        let mut terminal_config = self.local_terminal_config();
+        terminal_config.program_resume = self.settings_store.settings().terminal.local_resume;
         let title = self.local_terminal_tab_title();
-        self.create_local_terminal_tab_with_config(terminal_config, title, window, cx)
+        self.create_local_terminal_tab_with_config(terminal_config, title, window, cx)?;
+        self.offer_previous_program(window, cx);
+        Ok(())
+    }
+
+    fn offer_previous_program(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static CHECKED: AtomicBool = AtomicBool::new(false);
+        if !self.settings_store.settings().terminal.local_resume
+            || self.app_lock.locked
+            || self.privacy_mode
+            || CHECKED.swap(true, Ordering::Relaxed)
+        {
+            return;
+        }
+        let launch_config = self.local_terminal_config();
+        let load = cx
+            .background_executor()
+            .spawn(async move { oxideterm_terminal::resume::take_previous(&launch_config) });
+        cx.spawn_in(window, async move |workspace, cx| {
+            let candidate = match load.await {
+                Ok(Some(candidate)) => candidate,
+                Ok(None) => return,
+                Err(_) => {
+                    tracing::warn!("Could not read protected program resume data");
+                    return;
+                }
+            };
+            let Ok(Some(prompt)) = workspace.update_in(cx, |this, window, cx| {
+                if this.app_lock.locked
+                    || this.privacy_mode
+                    || !this.settings_store.settings().terminal.local_resume
+                {
+                    return None;
+                }
+                let title = this.i18n.t("settings_view.terminal.resume_confirm");
+                let cancel = this.i18n.t("common.actions.cancel");
+                let action = this.i18n.t("settings_view.terminal.resume_action");
+                Some(window.prompt(
+                    gpui::PromptLevel::Warning,
+                    &title,
+                    Some(&candidate.preview()),
+                    &[cancel.as_str(), action.as_str()],
+                    cx,
+                ))
+            }) else {
+                return;
+            };
+            if let Ok(1) = prompt.await {
+                let _ = workspace.update_in(cx, |this, window, cx| {
+                    if this.app_lock.locked
+                        || this.privacy_mode
+                        || this.onboarding_disclaimer_locked()
+                        || !this.settings_store.settings().terminal.local_resume
+                    {
+                        return;
+                    }
+                    let mut config = this.local_terminal_config();
+                    config.program_resume = true;
+                    config.command = Some(candidate.command);
+                    if candidate.cwd.is_some() {
+                        config.cwd = candidate.cwd;
+                    }
+                    if this
+                        .create_local_terminal_tab_with_config(
+                            config,
+                            this.local_terminal_tab_title(),
+                            window,
+                            cx,
+                        )
+                        .is_err()
+                    {
+                        let _ = window.prompt(
+                            gpui::PromptLevel::Warning,
+                            &this.i18n.t("settings_view.terminal.resume_failed"),
+                            None,
+                            &[this.i18n.t("common.actions.cancel").as_str()],
+                            cx,
+                        );
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     pub(in crate::workspace) fn create_local_terminal_tab_with_config(
@@ -237,9 +321,33 @@ impl WorkspaceApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(TerminalSessionId, SharedTerminalSession)> {
+        self.create_local_terminal_tab_with_terminal_options(
+            terminal_config,
+            title,
+            None,
+            window,
+            cx,
+        )
+    }
+
+    pub(in crate::workspace) fn create_local_terminal_tab_with_terminal_options(
+        &mut self,
+        terminal_config: LocalPtyConfig,
+        title: String,
+        terminal_options: Option<oxideterm_connections::ConnectionTerminalOptions>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(TerminalSessionId, SharedTerminalSession)> {
         let instance =
             super::super::local_sessions::LocalTerminalInstance::new(&terminal_config, title);
-        self.create_terminal_tab_for_pty(terminal_config, instance, None, window, cx)
+        self.create_terminal_tab_for_pty_with_options(
+            terminal_config,
+            instance,
+            terminal_options,
+            None,
+            window,
+            cx,
+        )
     }
 
     pub(in crate::workspace) fn create_discovery_terminal_tab(
@@ -281,13 +389,17 @@ impl WorkspaceApp {
         if self.onboarding_disclaimer_locked() {
             return;
         }
-        let config = self.local_terminal_config();
+        let mut config = self.local_terminal_config();
+        config.program_resume = self.settings_store.settings().terminal.local_resume;
         let instance = super::super::local_sessions::LocalTerminalInstance::new(
             &config,
             self.local_terminal_tab_title(),
         );
         match self.create_terminal_tab_for_pty(config, instance, Some(right), window, cx) {
-            Ok((id, _)) => self.mark_manual_terminal_created(id, cx),
+            Ok((id, _)) => {
+                self.mark_manual_terminal_created(id, cx);
+                self.offer_previous_program(window, cx);
+            }
             Err(_) => tracing::warn!("Could not start local terminal in tab group"),
         }
     }
@@ -497,13 +609,48 @@ impl WorkspaceApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(TerminalSessionId, SharedTerminalSession)> {
+        self.create_terminal_tab_for_pty_with_options(
+            terminal_config,
+            instance,
+            None,
+            group,
+            window,
+            cx,
+        )
+    }
+
+    fn create_terminal_tab_for_pty_with_options(
+        &mut self,
+        terminal_config: LocalPtyConfig,
+        instance: super::super::local_sessions::LocalTerminalInstance,
+        terminal_options: Option<oxideterm_connections::ConnectionTerminalOptions>,
+        group: Option<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(TerminalSessionId, SharedTerminalSession)> {
         // Shell Launcher selections must use the same tab and pane lifecycle as
         // the default-shell shortcut; only the PTY configuration differs.
         let tab_id = self.alloc_tab_id(cx);
         let pane_id = self.alloc_pane_id(cx);
         let session_id = self.alloc_session_id(cx);
-        let preference_overrides =
+        let shell_overrides =
             self.terminal_preference_overrides_for_local_shell(terminal_config.shell.as_ref());
+        let preference_overrides = if let Some(options) = terminal_options {
+            let mut overrides =
+                oxideterm_gpui_terminal_tools::launch::terminal_preference_overrides(
+                    options,
+                    &self.settings_store.settings().terminal,
+                );
+            overrides.semantic_shell = shell_overrides.semantic_shell;
+            overrides.local_shell_id = shell_overrides.local_shell_id;
+            if overrides.semantic_scheme.is_none() {
+                overrides.semantic_scheme = shell_overrides.semantic_scheme;
+                overrides.semantic_scheme_id = shell_overrides.semantic_scheme_id;
+            }
+            overrides
+        } else {
+            shell_overrides
+        };
         let mut preferences =
             self.prepare_terminal_preferences_for_tab_kind(&TabKind::LocalTerminal, cx);
         preference_overrides.apply_to(&mut preferences);
@@ -1429,6 +1576,7 @@ impl WorkspaceApp {
             line_endings: Default::default(),
             host: launch.host,
             port: launch.port,
+            term_type: None,
         };
         let login = launch.username.map(|username| {
             // URI user information is consumed by the Telnet worker and never enters the store.
@@ -1700,6 +1848,14 @@ impl WorkspaceApp {
                 &self.i18n,
                 session_id,
             )?
+            .with_terminal_type(self.ssh_nodes.get(node_id).and_then(|node| {
+                // Restored and expanded routes can precede loading the node's UI policy.
+                node.terminal_options.term_type.clone().or_else(|| {
+                    self.connection_store
+                        .get(node.saved_connection_id.as_deref()?)
+                        .and_then(|saved| saved.options.term_type.clone())
+                })
+            }))
             .with_post_connect_command(post_connect_command)
             .with_default_project_directory(
                 working_directory_override

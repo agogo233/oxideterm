@@ -30,6 +30,7 @@ mod local_shell;
 mod local_shell_integration;
 mod output;
 mod privilege_prompt;
+pub mod resume;
 pub use output::OutputCapture;
 pub mod login;
 mod process;
@@ -97,7 +98,11 @@ pub use oxideterm_terminal_encoding::{
     EncodingHint, EncodingMismatchDetector, TERMINAL_ENCODINGS, TerminalEncoding,
     TerminalInputEncoder as RawTerminalInputEncoder, TerminalOutputDecoder,
 };
-pub use oxideterm_terminal_engine::screen::{TermMode, UnicodeWidthPolicy};
+pub use oxideterm_terminal_engine::clipboard as mime_clipboard;
+pub use oxideterm_terminal_engine::screen::{
+    TERMINAL_EMULATION_MODES, TermMode, TerminalEmulationMode, UnicodeWidthPolicy,
+};
+pub use oxideterm_terminal_engine::signals;
 pub use oxideterm_trzsz::{TrzszTransferDirection, TrzszTransferPolicy, TrzszTransferSelection};
 pub use privilege_prompt::{
     TerminalPrivilegePrompt, TerminalPrivilegePromptEvent, detect_terminal_privilege_prompt,
@@ -184,6 +189,7 @@ fn interactive_terminal_config(scrollback_lines: usize) -> Config {
     let mut config = Config::default();
     config.scrolling_history = scrollback_lines;
     config.kitty_keyboard = true;
+    config.program_version = Some(oxideterm_environment::app_version());
     // Parse OSC 52 queries for interactive sessions; the GPUI permission gate decides whether
     // local clipboard contents are returned to the requesting process.
     config.osc52 = Osc52::CopyPaste;

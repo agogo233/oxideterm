@@ -1,8 +1,9 @@
 pub struct LocalPtySession {
+    resume: Option<crate::resume::Verifier>,
     pub(crate) audit: Option<oxideterm_audit::AuditContext>,
     term: Arc<FairMutex<Term<LocalEventListener>>>,
     notifier: LocalGraphicsNotifier,
-    published_mode: Arc<std::sync::atomic::AtomicU32>,
+    published_mode: Arc<std::sync::atomic::AtomicU64>,
     prompt_changes: Arc<std::sync::atomic::AtomicU64>,
     shell_release: Option<tokio::sync::watch::Receiver<bool>>,
     event_rx: LocalEventReceiver,
@@ -164,8 +165,20 @@ impl LocalPtySession {
             anyhow::bail!("local terminal shell executable is unavailable");
         }
 
-        let terminal_env = oxideterm_terminal_env(&local_config, &shell);
-        let (shell_program, launch) = if let Some(command) = local_config.command.as_ref() {
+        let mut terminal_env = oxideterm_terminal_env(&local_config, &shell);
+        terminal_env.retain(|key, _| !key.eq_ignore_ascii_case(crate::resume::TOKEN));
+        let mut resume = (local_config.program_resume
+            && crate::resume::allowed()
+            && !shell.id.starts_with("wsl"))
+        .then(crate::resume::Verifier::new);
+        if resume.is_none() {
+            local_config.remove_env.push(crate::resume::TOKEN.into());
+        } else {
+            local_config
+                .remove_env
+                .retain(|key| !key.eq_ignore_ascii_case(crate::resume::TOKEN));
+        }
+        let (shell_program, mut launch) = if let Some(command) = local_config.command.as_ref() {
             if !command.program.is_absolute() || !crate::is_shell_executable(&command.program) {
                 anyhow::bail!("local terminal program is unavailable");
             }
@@ -203,6 +216,7 @@ impl LocalPtySession {
         let (stats_tx, stats_rx) = unbounded();
 
         let mut terminal_config = interactive_terminal_config(scrollback_lines);
+        terminal_config.local_resume = resume.is_some();
         terminal_config.unicode_width_policy = local_config.unicode_width_policy;
 
         let term = Arc::new(FairMutex::new(Term::new(
@@ -210,6 +224,7 @@ impl LocalPtySession {
             &size,
             listener.clone(),
         )));
+        term.lock().set_terminal_name(launch.env.get("TERM").map(String::as_str));
         let cwd = local_config
             .cwd
             .filter(|path| !path.as_os_str().is_empty())
@@ -226,9 +241,9 @@ impl LocalPtySession {
         };
         #[cfg(not(target_os = "windows"))]
         let working_directory = cwd.clone();
-        let shell_program_for_log = shell_program.clone();
-        let pty = tty::new(
-            &tty::Options {
+        let shell_program_for_log = if resume.is_some() && direct_command {String::new()} else {shell_program.clone()};
+        if let Some(verifier)=&resume {verifier.install(&mut launch.env);}
+        let mut options=tty::Options {
                 shell: Some(Shell::new(shell_program, shell_args)),
                 working_directory,
                 drain_on_exit: true,
@@ -236,10 +251,12 @@ impl LocalPtySession {
                 env_remove: local_config.remove_env,
                 #[cfg(target_os = "windows")]
                 escape_args: direct_command || shell.id.starts_with("wsl"),
-            },
-            window_size(size),
-            0,
-        )
+            };
+        let result=tty::new(&options,window_size(size),0);
+        if let Some(mut token)=options.env.remove(crate::resume::TOKEN) {
+            zeroize::Zeroize::zeroize(&mut token);
+        }
+        let pty=result
         .map_err(|error| {
             tracing::warn!(
                 shell_id = %shell.id,
@@ -259,6 +276,9 @@ impl LocalPtySession {
         let shell_pid = windows_shell_pid(&pty);
         #[cfg(not(target_os = "windows"))]
         let shell_pid = Some(pty.child().id());
+        if let Some(verifier) = resume.as_mut() {
+            verifier.shell_pid = shell_pid;
+        }
         tracing::info!(
             shell_id = %shell.id,
             program = %shell_program_for_log,
@@ -320,6 +340,7 @@ impl LocalPtySession {
         let io_thread = event_loop.spawn();
 
         Ok(Self {
+            resume,
             audit,
             term,
             notifier,
@@ -422,6 +443,10 @@ impl LocalPtySession {
                 changed = true;
             }
             if !crate::output::merge_trim(self.pending_events.last_mut(), &event) {
+                if matches!(&event,TerminalEvent::ShellIntegration(hook) if hook.kind==crate::shell_integration::ShellIntegrationEventKind::PromptStart)
+                {
+                    self.retire_program(false);
+                }
                 self.pending_events.push(event);
             }
         }
@@ -436,6 +461,13 @@ impl LocalPtySession {
                 || !self.stats_rx.is_empty());
         report.drain_duration = started.elapsed();
         report
+    }
+
+    fn retire_program(&mut self, exited: bool) {
+        if let Some(update) = self.resume.as_mut().and_then(|s| s.retire(exited)) {
+            self.pending_events
+                .push(TerminalEvent::SaveResume(Arc::new(update)));
+        }
     }
 
     pub fn take_events(&mut self) -> Vec<TerminalEvent> {
@@ -590,6 +622,15 @@ impl LocalPtySession {
         }
     }
 
+    pub(crate) fn apply_legacy_keys(&mut self,keys:oxideterm_terminal_engine::attributes::LegacyKeys){
+        self.term.lock().set_legacy_keys(keys);
+        self.tmux_display.set_legacy_keys(keys);
+    }
+
+    pub fn set_emulation_mode(&mut self, mode: crate::TerminalEmulationMode) {
+        self.term.lock().set_emulation_mode(mode);
+    }
+
     pub fn set_unicode_width_policy(&mut self, policy: crate::UnicodeWidthPolicy) {
         self.term.lock().set_unicode_width_policy(policy);
         self.tmux_display.set_unicode_width_policy(policy);
@@ -662,6 +703,7 @@ impl LocalPtySession {
     }
 
     pub fn apply_process_info(&mut self, info: TerminalProcessInfo) -> bool {
+        self.retire_program(false);
         self.process.apply_probe_result(info)
     }
 
@@ -767,7 +809,7 @@ impl LocalPtySession {
         Ok(true)
     }
 
-    fn display_term(&self) -> Arc<FairMutex<Term<LocalEventListener>>> {
+    pub(crate) fn display_term(&self) -> Arc<FairMutex<Term<LocalEventListener>>> {
         self.tmux_display
             .term()
             .unwrap_or_else(|| self.term.clone())
@@ -800,6 +842,28 @@ impl LocalPtySession {
                 self.pending_events.push(TerminalEvent::TitleReset);
                 false
             }
+            AlacEvent::MimeClipboard(request) => {
+                self.pending_events
+                    .push(TerminalEvent::MimeClipboard(request));
+                false
+            }
+            AlacEvent::ProgramResume(body) => {
+                if let Some(resume) = self.resume.as_mut()
+                    && let Some(update) = resume.receive(&body)
+                {
+                    self.pending_events
+                        .push(TerminalEvent::SaveResume(Arc::new(update)));
+                }
+                false
+            }
+            AlacEvent::Activity(signals) => {
+                self.pending_events.push(TerminalEvent::Activity(signals));
+                false
+            }
+            AlacEvent::Notification(when) => {
+                self.pending_events.push(TerminalEvent::Notification(when));
+                false
+            }
             AlacEvent::Bell => {
                 self.pending_events.push(TerminalEvent::Bell);
                 false
@@ -818,6 +882,10 @@ impl LocalPtySession {
                 self.pending_events
                     .push(TerminalEvent::BlinkChanged(blinking));
                 true
+            }
+            AlacEvent::PtyWriteC1(bytes) => {
+                let _ = self.write_protocol_bytes(&bytes);
+                false
             }
             AlacEvent::PtyWrite(text) => {
                 let _ = self.write_protocol_bytes(text.as_bytes());
@@ -867,12 +935,17 @@ impl LocalPtySession {
                 // Startup files are session-owned and can be removed as soon
                 // as the shell exits, even if its closed pane remains mounted.
                 self.shell_integration.take();
+                self.retire_program(true);
                 self.pending_events.push(TerminalEvent::ChildExited(code));
                 self.join_io_thread_if_finished();
                 true
             }
             AlacEvent::Exit => false,
         }
+    }
+
+    pub(crate) fn forget_resume(&mut self)->Option<crate::resume::Update>{
+        self.resume.take()?.retire(true)
     }
 
     pub fn shutdown(&mut self) {
@@ -1004,6 +1077,7 @@ impl LocalPtySession {
             .0
             .send(crate::local_graphics_event_loop::LocalGraphicsMsg::Resize(
                 window_size(next),
+                Some(resize),
                 Some((sequence, self.resize_completed.clone())),
             ))?;
         self.resize_requested = sequence;

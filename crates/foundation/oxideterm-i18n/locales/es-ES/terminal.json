@@ -1,5 +1,17 @@
 {
   "terminal": {
+    "toolbar_customize": {
+      "restore_defaults": "Restaurar valores predeterminados",
+      "sender_toggle": "Interruptor de barra de comandos",
+      "sender_expand": "Panel de envío de comandos",
+      "directory": "Directorio de trabajo",
+      "git": "Estado de Git",
+      "project": "Tareas del proyecto",
+      "latency": "Latencia SSH",
+      "search": "Buscar"
+    },
+    "function_key_confirm": "¿Enviar la secuencia definida por el programa para esta tecla de función? Puede ejecutar comandos de inmediato.",
+    "function_key_send": "Enviar una vez",
     "demo_shell_welcome": "Terminal de demostración en el navegador. Escribe help para ver los comandos.",
     "ssh_latency": {
       "measured": "Tiempo de ida y vuelta SSH: {{millis}} ms, incluida la red y la respuesta del servidor. Actualizado hace {{seconds}} s.",
@@ -672,7 +684,9 @@
       "ssh": "SSH",
       "agent_choice_hint": "Shell puro no instala agentes. El agente se instala o reutiliza en ~/.oxideterm/oxideterm-agent del entorno seleccionado.",
       "sftp_unavailable": "SFTP no está disponible. Elige SSH.",
-      "ssh_unavailable": "Falló el acceso a archivos SSH. Comprueba el entorno. Si se requiere un inicio de sesión interactivo, complétalo en la terminal y después haz clic derecho en ella y elige Convertir a IDE.",
+      "ssh_unavailable": "Falló el acceso a archivos por SSH",
+      "ssh_probe_failed": "El canal de comandos SSH no está disponible. Vuelve a conectarte al servidor.",
+      "ssh_login_hint": "Si se requiere un inicio de sesión interactivo, inicia sesión en una terminal, haz clic derecho en ella y elige «Convertir a IDE».",
       "ssh_shell": "SSH (canal Shell)",
       "agent_installing": "Instalando agente: {{percent}}% ({{transferred}} / {{total}} KiB)",
       "agent_starting": "Iniciando agente…"
@@ -749,7 +763,11 @@
       "section_rules": "Reglas",
       "timestamps": "Marcas de tiempo",
       "long_line": "Vista de líneas largas",
-      "back": "Volver"
+      "back": "Volver",
+      "emulation_submenu": "Modo de terminal",
+      "emulation_live_section": "Emulación local (en vivo)",
+      "term_reconnect_section": "TERM (al reconectar)",
+      "term_reconnect_apply": "Reconectar para aplicar TERM"
     },
     "encoding_hint": {
       "detected": "Salida no UTF-8 detectada"

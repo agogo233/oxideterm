@@ -90,7 +90,7 @@ use oxideterm_gpui_terminal_view::context_menu::{
 const TERMINAL_CONTROL_ROW_HEIGHT: f32 = 34.0;
 const SERIAL_CONTROL_BUTTON_RADIUS: f32 = 999.0;
 // Keep diagnostic chrome away from the prompt and command text at the left edge.
-const TERMINAL_PERFORMANCE_OVERLAY_INSET: f32 = 8.0;
+const TERMINAL_HUD_TOP_RIGHT_INSET: f32 = 12.0;
 const TERMINAL_AUTOSUGGEST_MAX_WIDTH: f32 = 440.0;
 
 fn terminal_autosuggest_hints(labels: &TerminalAutosuggestLabels, macos: bool) -> (String, String) {
@@ -308,8 +308,13 @@ impl TerminalSurfaceHost for TerminalPane {
             TerminalPointer::Scroll(event) => self.handle_scroll(event, cx),
         }
     }
-    fn terminal_key_down(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) -> bool {
-        self.handle_key(event, cx)
+    fn terminal_key_down(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.handle_surface_key(event, Some(window), cx)
     }
     fn terminal_key_up(
         &mut self,
@@ -726,6 +731,11 @@ impl Render for TerminalPane {
             }
             _ => None,
         });
+        let autosuggest_overlay = {
+            let candidates = self.popup_candidates(cx);
+            (!candidates.is_empty())
+                .then(|| self.render_terminal_autosuggest_overlay(candidates, terminal_top, cx))
+        };
         let cursor_cell = std::cell::LazyCell::new(|| {
             snapshot
                 .lines
@@ -823,11 +833,6 @@ impl Render for TerminalPane {
         #[cfg(feature = "bench")]
         let performance_metrics_enabled =
             performance_metrics_enabled || self.benchmark_performance_metrics_enabled;
-        let autosuggest_overlay = {
-            let candidates = self.autosuggest_candidates_for(true);
-            (!candidates.is_empty())
-                .then(|| self.render_terminal_autosuggest_overlay(candidates, terminal_top, cx))
-        };
         let scrollbar_active = self.scrollbar_hovered || self.scrollbar_drag.is_some();
         let scrollbar_animated = self.theme.tokens.motion.enabled && !cx.reduce_motion();
         let (scrollbar_opacity, scrollbar_emphasis, scrollbar_animating) =
@@ -1013,6 +1018,7 @@ impl Render for TerminalPane {
             crt_collapse,
         );
         let pane = TerminalSurface {
+            mouse_cursor: self.displayed_snapshot().mouse_cursor,
             theme: &self.theme,
             metrics: &self.metrics,
             font_family: SharedString::from(self.preferences.font_family.clone()),
@@ -1170,15 +1176,6 @@ impl Render for TerminalPane {
             .when_some(tmux_message.clone(), |pane, message| {
                 pane.child(self.render_tmux_message(message, cx))
             })
-            .when_some(
-                self.encoding_hint.clone().filter(|_| {
-                    tmux_message.is_none()
-                        && self.paste_editor.is_none()
-                        && self.kitty_file_transmission_prompt.is_none()
-                        && self.drop_fallback_prompt.is_none()
-                }),
-                |pane, hint| pane.child(self.render_encoding_hint_banner(hint, cx)),
-            )
             .when_some(self.tmux_prompt.clone(), |pane, prompt| {
                 pane.child(self.render_tmux_prompt_overlay(&prompt, cx))
             })
@@ -1197,9 +1194,6 @@ impl Render for TerminalPane {
                 }),
                 |pane, prompt| pane.child(self.render_drop_fallback_confirm(prompt, cx)),
             )
-            .when_some(self.login_notice.as_deref(), |pane, notice| {
-                pane.child(self.render_login_progress(notice, cx))
-            })
             .when_some(self.modem_progress.clone(), |pane, transfer| {
                 pane.child(self.render_modem_progress_overlay(transfer, cx))
             })
@@ -1207,8 +1201,44 @@ impl Render for TerminalPane {
                 pane.child(self.render_terminal_context_menu(menu, window, cx))
             })
             .when_some(autosuggest_overlay, |pane, overlay| pane.child(overlay))
-            .when(self.preferences.show_performance_overlay, |pane| {
-                pane.child(self.render_terminal_performance_overlay(cx))
+            .child({
+                // Stack all pane-level top-right HUDs in one vertical column so
+                // concurrent notices never collide at the same corner offset.
+                let mut huds: Vec<AnyElement> = Vec::new();
+                if self.preferences.show_performance_overlay {
+                    huds.push(self.render_terminal_performance_overlay(cx));
+                }
+                if let Some(pill) = self.render_paste_stop_pill(cx) {
+                    huds.push(pill);
+                }
+                if let Some(notice) = self.login_notice.as_deref() {
+                    huds.push(self.render_login_progress(notice, cx));
+                }
+                if let Some(hint) = self.encoding_hint.clone().filter(|_| {
+                    tmux_message.is_none()
+                        && self.paste_editor.is_none()
+                        && self.kitty_file_transmission_prompt.is_none()
+                        && self.drop_fallback_prompt.is_none()
+                }) {
+                    huds.push(self.render_encoding_hint_banner(hint, cx));
+                }
+                if huds.is_empty() {
+                    div().into_any_element()
+                } else {
+                    div()
+                        .absolute()
+                        .top(px(
+                            self.terminal_chrome_height() + TERMINAL_HUD_TOP_RIGHT_INSET
+                        ))
+                        .right(px(TERMINAL_HUD_TOP_RIGHT_INSET))
+                        .max_w(relative(0.95))
+                        .flex()
+                        .flex_col()
+                        .items_end()
+                        .gap(px(6.0))
+                        .children(huds)
+                        .into_any_element()
+                }
             })
             .when(
                 self.command_actions_available(terminal_mode)
@@ -1309,7 +1339,7 @@ impl TerminalPane {
         let labels = &self.preferences.autosuggest_labels;
         let (navigation_hint, dismiss_hint) =
             terminal_autosuggest_hints(labels, cfg!(target_os = "macos"));
-        let query = zeroize::Zeroizing::new(self.input_tracker.state().value);
+        let query = self.input_tracker.value.as_str();
         let row_height = tokens.metrics.ui_text_sm + tokens.metrics.ui_menu_item_padding_y * 2.0;
         let header_height = 28.0;
         let footer_height = 44.0;
@@ -1356,7 +1386,7 @@ impl TerminalPane {
             let active = selected == Some(index);
             let fill_command = zeroize::Zeroizing::new(candidate.command.clone());
             let remove_command = zeroize::Zeroizing::new(candidate.command.clone());
-            let highlights = terminal_autosuggest_highlight_ranges(&candidate.command, &query)
+            let highlights = terminal_autosuggest_highlight_ranges(&candidate.command, query)
                 .into_iter()
                 .map(|range| {
                     (
@@ -1478,15 +1508,19 @@ impl TerminalPane {
                             .replace("{{count}}", &candidates.len().to_string()),
                     ),
             )
-            .child(rows)
+            .child(
+                div().relative().w_full().flex_none().child(rows).child(
+                    oxideterm_gpui_ui::scroll::Scrollbar::new(&self.autosuggest_scroll)
+                        .id("terminal-autosuggest-scrollbar"),
+                ),
+            )
             .when_some(preview, |menu, command| {
+                use oxideterm_gpui_ui::scroll::ScrollableElement;
                 menu.child(
                     div()
-                        .id(("terminal-autosuggest-preview", selected.unwrap_or(0)))
                         .h(px(preview_height))
                         .flex_none()
                         .w_full()
-                        .overflow_y_scroll()
                         .border_t_1()
                         .border_color(rgb(tokens.ui.border))
                         .px(px(12.0))
@@ -1494,6 +1528,8 @@ impl TerminalPane {
                         .font_family(mono_font.clone())
                         .text_size(px(tokens.metrics.ui_text_xs))
                         .whitespace_normal()
+                        .overflow_y_scrollbar()
+                        .id(("terminal-autosuggest-preview", selected.unwrap_or(0)))
                         .child(div().w_full().child(command)),
                 )
             })
@@ -1845,7 +1881,9 @@ impl TerminalPane {
                     .border_1()
                     .border_color(rgba(serial_color_alpha(self.theme.foreground, 0x44)))
                     .bg(rgba(serial_color_alpha(self.theme.background, 0xfa)))
-                    .shadow_lg()
+                    .shadow(oxideterm_gpui_ui::surface::theme_overlay_shadow(
+                        &self.theme.tokens,
+                    ))
                     .p(px(16.0))
                     .child(
                         div()
@@ -1921,7 +1959,9 @@ impl TerminalPane {
             .border_1()
             .border_color(rgba(serial_color_alpha(self.theme.foreground, 0x44)))
             .bg(rgba(serial_color_alpha(self.theme.background, 0xf5)))
-            .shadow_lg()
+            .shadow(oxideterm_gpui_ui::surface::theme_overlay_shadow(
+                &self.theme.tokens,
+            ))
             .px(px(12.0))
             .py(px(8.0))
             .flex()
@@ -1961,15 +2001,14 @@ impl TerminalPane {
 
         div()
             .id("terminal-encoding-hint-banner")
-            .absolute()
-            .top(px(self.terminal_chrome_height() + 8.0))
-            .right(px(8.0))
             .max_w(px(520.0))
             .rounded(px(6.0))
             .border_1()
             .border_color(rgba(serial_color_alpha(self.theme.foreground, 0x44)))
             .bg(rgba(serial_color_alpha(self.theme.background, 0xf5)))
-            .shadow_lg()
+            .shadow(oxideterm_gpui_ui::surface::theme_overlay_shadow(
+                &self.theme.tokens,
+            ))
             .px(px(10.0))
             .py(px(6.0))
             .flex()
@@ -3772,10 +3811,7 @@ edit:Some(self.render_terminal_context_submenu_trigger(
         let tokens = &self.theme.tokens;
         let id = notice.id;
         let mut bar = div()
-            .absolute()
-            .right(px(tokens.spacing.three))
-            .top(px(tokens.spacing.three))
-            .max_w(relative(0.95))
+            .max_w(relative(1.0))
             .flex()
             .flex_wrap()
             .items_center()
@@ -3784,7 +3820,7 @@ edit:Some(self.render_terminal_context_submenu_trigger(
             .border_1()
             .border_color(rgb(tokens.ui.border))
             .bg(rgb(tokens.ui.bg_elevated))
-            .shadow_lg()
+            .shadow(oxideterm_gpui_ui::surface::theme_overlay_shadow(tokens))
             .p_2()
             .text_size(px(tokens.metrics.ui_text_sm))
             .text_color(rgb(tokens.ui.text))
@@ -3851,7 +3887,7 @@ edit:Some(self.render_terminal_context_submenu_trigger(
             .border_color(rgb(tokens.ui.border))
             .bg(rgba((tokens.ui.bg_elevated << 8) | 0xf2))
             .p(px(tokens.spacing.three))
-            .shadow_lg()
+            .shadow(oxideterm_gpui_ui::surface::theme_overlay_shadow(tokens))
             .child(
                 div()
                     .flex()
@@ -4097,7 +4133,6 @@ edit:Some(self.render_terminal_context_submenu_trigger(
         let tier_color = stats.tier.semantic_color(&tokens);
         let tier_label = stats.tier.localized_label(labels).to_string();
         let backend_label = performance_backend_label(self.session_kind(), labels).to_string();
-        let top_offset = TERMINAL_PERFORMANCE_OVERLAY_INSET + self.terminal_chrome_height();
         let frame_color = performance_frame_color(frame_micros, &tokens);
         let cache_color = performance_cache_color(
             stats.layout_cache_hit_percent,
@@ -4116,9 +4151,6 @@ edit:Some(self.render_terminal_context_submenu_trigger(
             let expand_label = labels.expand.clone();
             return div()
                 .id("terminal-perf-overlay-pill")
-                .absolute()
-                .top(px(top_offset))
-                .right(px(TERMINAL_PERFORMANCE_OVERLAY_INSET))
                 .flex()
                 .items_center()
                 .gap(px(8.0))
@@ -4129,7 +4161,7 @@ edit:Some(self.render_terminal_context_submenu_trigger(
                 .border_color(rgb(tokens.ui.border))
                 .bg(rgba((tokens.ui.bg_elevated << 8) | 0xeb))
                 .hover(|pill| pill.bg(rgba((tokens.ui.bg_hover << 8) | 0xf2)))
-                .shadow_md()
+                .shadow(oxideterm_gpui_ui::surface::theme_overlay_shadow(&tokens))
                 .cursor_pointer()
                 .text_size(px(11.0))
                 .line_height(px(15.0))
@@ -4315,9 +4347,6 @@ edit:Some(self.render_terminal_context_submenu_trigger(
 
         div()
             .id("terminal-perf-overlay-card")
-            .absolute()
-            .top(px(top_offset))
-            .right(px(TERMINAL_PERFORMANCE_OVERLAY_INSET))
             .w(px(284.0))
             .flex()
             .flex_col()
@@ -4327,7 +4356,7 @@ edit:Some(self.render_terminal_context_submenu_trigger(
             .border_1()
             .border_color(rgb(tokens.ui.border))
             .bg(rgba((tokens.ui.bg_elevated << 8) | 0xf2))
-            .shadow_lg()
+            .shadow(oxideterm_gpui_ui::surface::theme_overlay_shadow(&tokens))
             .text_size(px(11.0))
             .line_height(px(15.0))
             .font_features(oxideterm_gpui_ui::tabular_nums_features())

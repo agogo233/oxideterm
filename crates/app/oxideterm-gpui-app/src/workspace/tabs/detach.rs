@@ -1150,7 +1150,9 @@ impl WorkspaceApp {
             .bg(rgb(theme.bg_panel))
             .border_1()
             .border_color(rgba((accent << 8) | 0xaa))
-            .shadow_lg()
+            .shadow(oxideterm_gpui_ui::surface::theme_overlay_shadow(
+                &self.tokens,
+            ))
             .child(Self::render_lucide_icon(icon, 16.0, rgb(accent)))
             .child(
                 div()
@@ -1276,7 +1278,9 @@ impl WorkspaceApp {
             .bg(rgb(theme.bg_panel))
             .border_1()
             .border_color(rgba((accent << 8) | 0xaa))
-            .shadow_lg()
+            .shadow(oxideterm_gpui_ui::surface::theme_overlay_shadow(
+                &self.tokens,
+            ))
             .child(Self::render_lucide_icon(
                 LucideIcon::ExternalLink,
                 16.0,
@@ -1357,7 +1361,9 @@ impl WorkspaceApp {
             .bg(rgb(theme.bg_panel))
             .border_1()
             .border_color(rgba((accent << 8) | 0xaa))
-            .shadow_lg()
+            .shadow(oxideterm_gpui_ui::surface::theme_overlay_shadow(
+                &self.tokens,
+            ))
             .child(Self::render_lucide_icon(
                 LucideIcon::PanelLeft,
                 16.0,
@@ -2274,7 +2280,20 @@ mod tests {
                     cx,
                 ));
                 let recombined_id = workspace.active_tab_id(cx).unwrap();
+                workspace.refresh_tab_affinities(cx);
+                let (_, before) = workspace.tab_scope_counts(cx);
+                assert_eq!(
+                    before.get(&TabAffinity::Ssh(NodeId::new("ciallo-node"))),
+                    Some(&1)
+                );
                 workspace.close_terminal_pane_in_tab(recombined_id, ciallo_pane, window, cx);
+                workspace.refresh_tab_affinities(cx);
+                let (_, after) = workspace.tab_scope_counts(cx);
+                assert!(!after.contains_key(&TabAffinity::Ssh(NodeId::new("ciallo-node"))));
+                assert_eq!(
+                    after.get(&TabAffinity::Ssh(NodeId::new("dero-node"))),
+                    Some(&1)
+                );
                 recombined_id
             })
         });
@@ -2479,6 +2498,7 @@ mod tests {
                         post_connect_command: None,
                         default_project_directory: None,
                         pre_connect_command: None,
+                        disable_remote_env_detection: false,
                         terminal: Default::default(),
                     })
                     .expect("saved SSH connection fixture");
@@ -2495,6 +2515,7 @@ mod tests {
                             shell_id: None,
                             cwd: None,
                             pre_connect_command: None,
+                            terminal: Default::default(),
                         },
                     )
                     .expect("saved local profile fixture");

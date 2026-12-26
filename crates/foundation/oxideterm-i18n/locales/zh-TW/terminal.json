@@ -1,5 +1,17 @@
 {
   "terminal": {
+    "toolbar_customize": {
+      "restore_defaults": "恢復預設顯示",
+      "sender_toggle": "命令輸入列開關",
+      "sender_expand": "命令傳送面板",
+      "directory": "工作目錄",
+      "git": "Git 狀態",
+      "project": "專案任務",
+      "latency": "SSH 延遲",
+      "search": "搜尋"
+    },
+    "function_key_confirm": "傳送程式為此功能鍵定義的內容？其中可能包含會立即執行的命令。",
+    "function_key_send": "僅傳送一次",
     "demo_shell_welcome": "瀏覽器模擬終端機。輸入 help 查看可用指令。",
     "ssh_latency": {
       "measured": "SSH 往返延遲：{{millis}} ms，包含網路和伺服器回應時間。{{seconds}} 秒前更新。",
@@ -672,7 +684,9 @@
       "ssh": "SSH",
       "agent_choice_hint": "純 Shell 不安裝代理；使用代理會在所選環境的 ~/.oxideterm/oxideterm-agent 安裝或重用代理。",
       "sftp_unavailable": "SFTP 無法使用，請選擇 SSH。",
-      "ssh_unavailable": "SSH 檔案存取啟動失敗。請檢查環境；如需互動式登入，請先在終端機完成，再以右鍵選擇「轉換為 IDE」。",
+      "ssh_unavailable": "SSH 檔案存取啟動失敗",
+      "ssh_probe_failed": "SSH 命令通道無法使用，請重新連線至伺服器。",
+      "ssh_login_hint": "如需互動式登入，請先在終端機完成登入，再以滑鼠右鍵按一下該終端機，選擇「轉換為 IDE」。",
       "ssh_shell": "SSH（Shell 通道）",
       "agent_installing": "正在安裝代理：{{percent}}%（{{transferred}} / {{total}} KiB）",
       "agent_starting": "正在啟動代理…"
@@ -749,7 +763,11 @@
       "section_rules": "規則",
       "timestamps": "行級時間戳記",
       "long_line": "長行檢視",
-      "back": "返回"
+      "back": "返回",
+      "emulation_submenu": "終端模式",
+      "emulation_live_section": "本機模擬模式（立即生效）",
+      "term_reconnect_section": "TERM（重新連線後生效）",
+      "term_reconnect_apply": "重新連線以套用 TERM"
     },
     "encoding_hint": {
       "detected": "偵測到非 UTF-8 輸出"

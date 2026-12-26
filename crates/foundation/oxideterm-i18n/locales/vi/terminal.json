@@ -1,5 +1,17 @@
 {
   "terminal": {
+    "toolbar_customize": {
+      "restore_defaults": "Khôi phục mặc định",
+      "sender_toggle": "Bật/tắt thanh lệnh",
+      "sender_expand": "Bảng gửi lệnh",
+      "directory": "Thư mục làm việc",
+      "git": "Trạng thái Git",
+      "project": "Tác vụ dự án",
+      "latency": "Độ trễ SSH",
+      "search": "Tìm kiếm"
+    },
+    "function_key_confirm": "Gửi nội dung chương trình đã gán cho phím chức năng này? Lệnh có thể chạy ngay lập tức.",
+    "function_key_send": "Gửi một lần",
     "demo_shell_welcome": "Đây là terminal mô phỏng trong trình duyệt. Nhập help để xem các lệnh.",
     "ssh_latency": {
       "measured": "Thời gian khứ hồi SSH: {{millis}} ms, gồm thời gian mạng và phản hồi máy chủ. Cập nhật {{seconds}} giây trước.",
@@ -672,7 +684,9 @@
       "ssh": "SSH",
       "agent_choice_hint": "Shell thuần không cài tác nhân. Tác nhân được cài hoặc tái sử dụng tại ~/.oxideterm/oxideterm-agent trong môi trường đã chọn.",
       "sftp_unavailable": "SFTP không khả dụng. Hãy chọn SSH.",
-      "ssh_unavailable": "Không thể khởi động truy cập tệp SSH. Hãy kiểm tra môi trường. Nếu cần đăng nhập tương tác, hãy hoàn tất trong terminal, sau đó nhấp chuột phải vào terminal đó và chọn Chuyển thành IDE.",
+      "ssh_unavailable": "Không thể khởi động truy cập tệp SSH",
+      "ssh_probe_failed": "Kênh lệnh SSH không khả dụng. Vui lòng kết nối lại với máy chủ.",
+      "ssh_login_hint": "Nếu cần đăng nhập tương tác, hãy đăng nhập trong terminal, sau đó nhấp chuột phải vào terminal đó và chọn Chuyển thành IDE.",
       "ssh_shell": "SSH (kênh Shell)",
       "agent_installing": "Đang cài đặt tác nhân: {{percent}}% ({{transferred}} / {{total}} KiB)",
       "agent_starting": "Đang khởi động tác nhân…"
@@ -749,7 +763,11 @@
       "section_rules": "Quy tắc",
       "timestamps": "Dấu thời gian dòng",
       "long_line": "Xem dòng dài",
-      "back": "Quay lại"
+      "back": "Quay lại",
+      "emulation_submenu": "Chế độ thiết bị đầu cuối",
+      "emulation_live_section": "Giả lập cục bộ (tức thì)",
+      "term_reconnect_section": "TERM (khi kết nối lại)",
+      "term_reconnect_apply": "Kết nối lại để áp dụng TERM"
     },
     "encoding_hint": {
       "detected": "Phát hiện đầu ra không phải UTF-8"

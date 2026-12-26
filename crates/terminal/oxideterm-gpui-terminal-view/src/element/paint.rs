@@ -1351,6 +1351,7 @@ impl<'a> FrameRunCache<'a> {
 }
 
 pub(super) fn paint_cached_text_runs_in_layer<'a>(
+    blink: &[Option<super::interaction::TextBlink>; 2],
     row: usize,
     runs: &'a [TerminalRowTextRun],
     scratch: &mut FrameRunCache<'a>,
@@ -1381,81 +1382,149 @@ pub(super) fn paint_cached_text_runs_in_layer<'a>(
                 live_terminal_background,
             )
         });
-        let custom_underline = run.custom_underline.map(|mut ul| {
-            if !ul.explicit_color {
-                ul.color = live_color;
-            }
-            ul
-        });
-        let dilation_color_hint = if transition_colors.is_some()
-            || dilation_settle_row.is_some_and(|settled_rows| row >= settled_rows)
-        {
-            Some(run.style.color)
-        } else {
-            None
-        };
-        let base = TerminalPaintRun {
-            row,
-            col: run.col,
-            text: &run.text,
-            cells: run.cells,
-            style: &run.style,
-            custom_underline,
-            color: live_color,
-            dilation_color_hint,
-            cache: Some(cache),
-            fit: run.fit,
-        };
-        let end = run.col + run.cells;
-        let mut spans = hover
-            .iter()
-            .filter(|span| span.start < end && span.end > run.col)
-            .peekable();
-        if spans.peek().is_none() {
-            paint_grid_run(
-                base,
-                origin,
-                metrics,
-                glyph_edge_mode,
-                glyph_edge_exclusions,
-                window,
-                cx,
-            );
-            continue;
-        }
-        // Clip a single shaped run at cell boundaries instead of splitting the
-        // string or painting over it twice. Preserve explicit underline styles.
-        let color = crate::style::link_color();
-        let mut style = run.style.clone();
-        let mut custom = custom_underline;
-        if let Some(ul) = &mut custom {
-            ul.color = color;
-            ul.explicit_color = true;
-        } else {
-            style
-                .underline
-                .get_or_insert(gpui::UnderlineStyle {
-                    thickness: px(1.0),
-                    color: Some(color),
-                    wavy: false,
-                })
-                .color = Some(color);
-        }
-        let link = TerminalPaintRun {
-            style: &style,
-            custom_underline: custom,
-            color,
-            dilation_color_hint: Some(run.style.color),
-            ..base
-        };
-        let mut piece = |start, stop, paint: TerminalPaintRun<'_>| {
-            if start >= stop {
+        let mut paint = |window: &mut Window| {
+            if let Some(block) = &run.sized {
+                // Each row clips its own slice. Scrolling the anchor into history
+                // cannot orphan or double-paint the bottom of a tall glyph.
+                let slice = grid_span_bounds(origin, metrics, row, run.col, run.cells, window);
+                let scale = if block.stretch {
+                    2.0
+                } else {
+                    f32::from(block.scale)
+                };
+                if let Some(glyph) = &block.raster {
+                    let height = slice.size.height * f32::from(block.scale);
+                    let top = slice.origin.y - slice.size.height * f32::from(block.y);
+                    let dx = slice.size.width / f32::from(glyph.width.max(1));
+                    let dy = height / f32::from(glyph.height.max(1));
+                    window.with_content_mask(Some(gpui::ContentMask { bounds: slice }), |window| {
+                        for (y, &bits) in glyph.rows.iter().take(glyph.height as usize).enumerate()
+                        {
+                            let mut x = 0;
+                            while x < glyph.width.min(16) {
+                                if bits & (1 << x) == 0 {
+                                    x += 1;
+                                    continue;
+                                }
+                                let start = x;
+                                while x < glyph.width.min(16) && bits & (1 << x) != 0 {
+                                    x += 1;
+                                }
+                                let mut rect = slice;
+                                rect.origin.x += dx * f32::from(start);
+                                rect.origin.y = top + dy * y as f32;
+                                rect.size.width = dx * f32::from(x - start);
+                                rect.size.height = dy;
+                                window.paint_quad(fill(rect, live_color));
+                            }
+                        }
+                    });
+                    return;
+                }
+                let fraction = if block.numerator != 0 && block.denominator != 0 {
+                    f32::from(block.numerator) / f32::from(block.denominator)
+                } else {
+                    1.
+                };
+                let mut style = run.style.clone();
+                style.color = live_color;
+                let font_size = metrics.font_size * (scale * fraction);
+                prepare_terminal_cjk(&run.text, &style.font, cx);
+                let shaped =
+                    window
+                        .text_system()
+                        .shape_line(run.text.clone(), font_size, &[style], None);
+                let align = |value| match value {
+                    1 => 1.,
+                    2 => 0.5,
+                    _ => 0.,
+                };
+                let height = metrics.line_height * scale;
+                let x = slice.origin.x
+                    + (slice.size.width - shaped.width()).max(px(0.)) * align(block.horizontal);
+                let y = slice.origin.y - metrics.line_height * f32::from(block.y)
+                    + height * ((1. - fraction) * align(block.vertical));
+                if block.stretch {
+                    // DECDWL has the same horizontal pitch as DECDHL but only
+                    // one row of height. Sample the 2x outline in device rows.
+                    let dpi = window.scale_factor();
+                    let first = (f32::from(slice.origin.y) * dpi).round();
+                    let last = (f32::from(slice.origin.y + slice.size.height) * dpi).round();
+                    for i in 0..(last - first) as usize {
+                        let mut clip = slice;
+                        clip.origin.y = px((first + i as f32) / dpi);
+                        clip.size.height = px(1.0 / dpi);
+                        window.with_content_mask(
+                            Some(gpui::ContentMask { bounds: clip }),
+                            |window| {
+                                let y = slice.origin.y - px(i as f32 / dpi);
+                                let _ = shaped.paint(
+                                    point(x, y),
+                                    height,
+                                    TextAlign::Left,
+                                    None,
+                                    window,
+                                    cx,
+                                );
+                            },
+                        );
+                    }
+                    return;
+                }
+                window.with_content_mask(Some(gpui::ContentMask { bounds: slice }), |window| {
+                    let _ = shaped.paint(
+                        point(x, y),
+                        height * fraction,
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
+                });
                 return;
             }
-            let bounds = grid_span_bounds(origin, metrics, row, start, stop - start, window);
-            window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+            if run.effects & 12 != 0 {
+                let mut bounds = grid_span_bounds(origin, metrics, row, run.col, run.cells, window);
+                if run.effects & 8 != 0 {
+                    window.paint_quad(gpui::outline(bounds, live_color, gpui::BorderStyle::Solid));
+                } else {
+                    bounds.size.height = px(1.);
+                    window.paint_quad(fill(bounds, live_color));
+                }
+            }
+            let custom_underline = run.custom_underline.map(|mut ul| {
+                if !ul.explicit_color {
+                    ul.color = live_color;
+                }
+                ul
+            });
+            let dilation_color_hint = if transition_colors.is_some()
+                || dilation_settle_row.is_some_and(|settled_rows| row >= settled_rows)
+            {
+                Some(run.style.color)
+            } else {
+                None
+            };
+            let base = TerminalPaintRun {
+                row,
+                col: run.col,
+                text: &run.text,
+                cells: run.cells,
+                style: &run.style,
+                custom_underline,
+                color: live_color,
+                dilation_color_hint,
+                cache: Some(cache),
+                fit: run.fit,
+            };
+            let end = run.col + run.cells;
+            let mut spans = hover
+                .iter()
+                .filter(|span| span.start < end && span.end > run.col)
+                .peekable();
+            if spans.peek().is_none() {
                 paint_grid_run(
-                    paint,
+                    base,
                     origin,
                     metrics,
                     glyph_edge_mode,
@@ -1463,15 +1532,65 @@ pub(super) fn paint_cached_text_runs_in_layer<'a>(
                     window,
                     cx,
                 );
-            });
+                return;
+            }
+            // Clip a single shaped run at cell boundaries instead of splitting the
+            // string or painting over it twice. Preserve explicit underline styles.
+            let color = crate::style::link_color();
+            let mut style = run.style.clone();
+            let mut custom = custom_underline;
+            if let Some(ul) = &mut custom {
+                ul.color = color;
+                ul.explicit_color = true;
+            } else {
+                style
+                    .underline
+                    .get_or_insert(gpui::UnderlineStyle {
+                        thickness: px(1.0),
+                        color: Some(color),
+                        wavy: false,
+                    })
+                    .color = Some(color);
+            }
+            let link = TerminalPaintRun {
+                style: &style,
+                custom_underline: custom,
+                color,
+                dilation_color_hint: Some(run.style.color),
+                ..base
+            };
+            let mut piece = |start, stop, paint: TerminalPaintRun<'_>| {
+                if start >= stop {
+                    return;
+                }
+                let bounds = grid_span_bounds(origin, metrics, row, start, stop - start, window);
+                window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+                    paint_grid_run(
+                        paint,
+                        origin,
+                        metrics,
+                        glyph_edge_mode,
+                        glyph_edge_exclusions,
+                        window,
+                        cx,
+                    );
+                });
+            };
+            let mut at = run.col;
+            for span in spans {
+                piece(at, span.start, base);
+                piece(at.max(span.start), end.min(span.end), link);
+                at = span.end;
+            }
+            piece(at, end, base);
         };
-        let mut at = run.col;
-        for span in spans {
-            piece(at, span.start, base);
-            piece(at.max(span.start), end.min(span.end), link);
-            at = span.end;
+        if run.effects & 3 != 0
+            && let Some(clock) = &blink[usize::from(run.effects & 2 != 0)]
+        {
+            clock.visibility.paint(window, paint);
+        } else {
+            paint(window);
         }
-        piece(at, end, base);
     }
 }
 

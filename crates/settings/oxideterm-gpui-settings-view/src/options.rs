@@ -58,6 +58,22 @@ pub fn set_osc52_clipboard(settings: &mut PersistedSettings, value: bool) {
     settings.terminal.osc52_clipboard = value;
 }
 
+pub fn set_osc_png_read(settings: &mut PersistedSettings, value: bool) {
+    settings.terminal.osc_png_read = value;
+}
+
+pub fn set_osc_png_write(settings: &mut PersistedSettings, value: bool) {
+    settings.terminal.osc_png_write = value;
+}
+
+pub fn set_local_resume(settings: &mut PersistedSettings, value: bool) {
+    settings.terminal.local_resume = value;
+}
+
+pub fn set_osc_notifications(settings: &mut PersistedSettings, value: bool) {
+    settings.terminal.osc_notifications = value;
+}
+
 pub fn set_osc52_clipboard_read(settings: &mut PersistedSettings, value: bool) {
     settings.terminal.osc52_clipboard_read = value;
 }

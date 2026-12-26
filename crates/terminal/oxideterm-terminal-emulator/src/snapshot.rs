@@ -19,6 +19,7 @@ pub struct TerminalSnapshot {
     pub rows: usize,
     pub cursor_col: usize,
     pub cursor_row: usize,
+    pub mouse_cursor: Option<&'static str>,
     pub cursor_shape: TerminalCursorShape,
     pub display_offset: usize,
     pub scrollback_lines: usize,
@@ -221,6 +222,7 @@ impl IntoIterator for SnapshotRows {
 
 #[derive(Debug)]
 pub struct TerminalSnapshotRowReuse {
+    pub(crate) reverse_video: bool,
     pub(crate) history: (u64, u64, u64),
     pub(crate) prefix: (u64, u64, usize),
     pub(crate) history_len: usize,
@@ -438,6 +440,7 @@ mod tests {
             rows: 1,
             cursor_col: 0,
             cursor_row: 0,
+            mouse_cursor: None,
             cursor_shape: TerminalCursorShape::Block,
             display_offset: 0,
             scrollback_lines: 0,
@@ -497,6 +500,7 @@ mod tests {
             rows: 2,
             cursor_col: 0,
             cursor_row: 1,
+            mouse_cursor: None,
             cursor_shape: TerminalCursorShape::Block,
             display_offset: 1,
             scrollback_lines: 1,
@@ -536,6 +540,7 @@ mod tests {
             rows: 2,
             cursor_col: 0,
             cursor_row: 1,
+            mouse_cursor: None,
             cursor_shape: TerminalCursorShape::Block,
             display_offset: 0,
             scrollback_lines: 1,

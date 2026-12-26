@@ -1,5 +1,17 @@
 {
   "terminal": {
+    "toolbar_customize": {
+      "restore_defaults": "恢复默认显示",
+      "sender_toggle": "命令输入栏开关",
+      "sender_expand": "命令发送面板",
+      "directory": "工作目录",
+      "git": "Git 状态",
+      "project": "项目任务",
+      "latency": "SSH 延迟",
+      "search": "搜索"
+    },
+    "function_key_confirm": "发送程序为此功能键定义的内容？其中可能包含会立即执行的命令。",
+    "function_key_send": "仅发送一次",
     "demo_shell_welcome": "浏览器模拟终端。输入 help 查看可用命令。",
     "ssh_latency": {
       "measured": "SSH 往返延迟：{{millis}} ms，包含网络和服务器响应时间。{{seconds}} 秒前更新。",
@@ -672,7 +684,9 @@
       "ssh": "SSH",
       "agent_choice_hint": "纯 Shell 不安装代理；使用代理会在所选环境的 ~/.oxideterm/oxideterm-agent 安装或复用代理。",
       "sftp_unavailable": "SFTP 不可用，请选择 SSH。",
-      "ssh_unavailable": "SSH 文件访问启动失败。请检查环境；如需交互式登录，请先在终端完成，再右键该终端选择“转换为 IDE”。",
+      "ssh_unavailable": "SSH 文件访问启动失败",
+      "ssh_probe_failed": "SSH 命令通道不可用，请重新连接服务器。",
+      "ssh_login_hint": "如需交互式登录，请先在终端完成登录，再右键该终端选择“转换为 IDE”。",
       "ssh_shell": "SSH（Shell 通道）",
       "agent_installing": "正在安装代理：{{percent}}%（{{transferred}} / {{total}} KiB）",
       "agent_starting": "正在启动代理…"
@@ -749,7 +763,11 @@
       "section_rules": "规则",
       "timestamps": "行级时间戳",
       "long_line": "长行查看",
-      "back": "返回"
+      "back": "返回",
+      "emulation_submenu": "终端模式",
+      "emulation_live_section": "本地仿真模式（立即生效）",
+      "term_reconnect_section": "TERM（重连后生效）",
+      "term_reconnect_apply": "重连以应用 TERM"
     },
     "encoding_hint": {
       "detected": "检测到非 UTF-8 输出"
