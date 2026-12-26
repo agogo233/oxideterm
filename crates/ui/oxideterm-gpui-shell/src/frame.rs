@@ -43,7 +43,13 @@ impl Render for WorkspaceShell {
         let mut overlays: [Option<AnyElement>; 2] = [None, None];
         // Split groups render their strips inside the center instead of the tab bar slot;
         // Modern mode merges the tab bar into the titlebar, leaving `slots.tab_bar` empty.
-        let toolbar = if !env.tabbar_visible || slots.tab_bar.is_none() {
+        // The offset must follow the real merge condition rather than slot emptiness:
+        // split groups keep `tab_bar` empty while every column still draws its own strip.
+        let tabs_in_titlebar = env.tabbar_visible
+            && env.titlebar_visible
+            && !env.zen_mode
+            && env.tokens.is_modern_shell();
+        let toolbar = if !env.tabbar_visible || tabs_in_titlebar {
             0.
         } else {
             env.tokens.metrics.tabbar_height
