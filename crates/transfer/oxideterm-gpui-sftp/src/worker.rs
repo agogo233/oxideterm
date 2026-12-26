@@ -16,8 +16,7 @@ struct SftpRemoteListOutcome {
 
 #[derive(Default)]
 pub(crate) struct TransferRefresh {
-    remote: bool,
-    local: bool,
+    changes: Vec<SftpDirectoryChange>,
     recovery: bool,
 }
 
@@ -370,7 +369,7 @@ impl SftpWorkspaceEntity {
                 self.remote_load_retry_task = None;
                 self.remote_path.clone_from(&cwd);
                 self.remote_path_input.clone_from(&cwd);
-                self.replace_pane_files(SftpPane::Remote, listing.files);
+                self.replace_shared_files(SftpPane::Remote, listing.files);
                 self.clear_sftp_tree_state();
                 self.remote_selected.clear();
                 self.remote_last_selected = None;
@@ -529,12 +528,41 @@ impl SftpWorkspaceEntity {
         {
             self.request_incomplete_refresh(remote, effects);
         }
-        if refresh.remote && !self.remote_load_pending {
+        let mut remote = false;
+        let mut local = false;
+        let mut branches = HashSet::new();
+        // Resolve destinations after the batch: navigation may have replaced either pane.
+        for change in refresh.changes {
+            for pane in [SftpPane::Local, SftpPane::Remote] {
+                if !change.matches(self, pane) {
+                    continue;
+                }
+                #[cfg(not(target_family = "wasm"))]
+                self.browse[pane as usize].invalidate_directory(&change.path);
+                match pane {
+                    SftpPane::Local => local |= self.local_path == change.path,
+                    SftpPane::Remote if self.remote_path == change.path => remote = true,
+                    SftpPane::Remote => {
+                        if self.tree_children.contains_key(&change.path)
+                            || self.tree_loading.contains(&change.path)
+                        {
+                            branches.insert(change.path.clone());
+                        }
+                    }
+                }
+            }
+        }
+        if !remote && !self.remote_load_pending {
+            for path in branches {
+                self.refresh_tree_branch(path, effects);
+            }
+        }
+        if remote && !self.remote_load_pending {
             // Unlike navigation, a transfer must not retire a user's active browse ticket.
             self.set_remote_load_state(self.remote_load_state().request());
             self.push_remote_load_pending_effect(effects);
         }
-        self.local_load_pending |= refresh.local;
+        self.local_load_pending |= local;
         if self.local_load_pending
             && self.local_listing_task.is_none()
             && !self.pair_primary_loading
@@ -546,6 +574,34 @@ impl SftpWorkspaceEntity {
                 self.reload_local_directory(None, cx);
             }
         }
+    }
+
+    fn refresh_tree_branch(&mut self, path: String, effects: &mut VecDeque<SftpWorkspaceEffect>) {
+        self.invalidate_tree_rows(Some(&path));
+        if !self.tree_expanded.contains(&path) {
+            self.tree_children.remove(&path);
+            return;
+        }
+        let (Some(surface_id), Some(remote_id)) =
+            (self.current_surface_id, self.current_remote_id.clone())
+        else {
+            return;
+        };
+        if self.tree_pending.contains(&path) {
+            return;
+        }
+        if !self.tree_loading.is_empty() {
+            self.tree_pending.push_back(path);
+            return;
+        }
+        self.tree_loading.insert(path.clone());
+        effects.push_back(SftpWorkspaceEffect::StartTreeChildrenLoad {
+            surface_id,
+            remote_id,
+            view_generation: self.view_generation,
+            tree_generation: self.tree_generation,
+            path,
+        });
     }
 
     pub(crate) fn reduce_in_batch(
@@ -571,6 +627,10 @@ impl SftpWorkspaceEntity {
                 match update {
                     native::BrowseUpdate::Delayed => slot.delayed = true,
                     native::BrowseUpdate::Preview(files) => {
+                        match pane {
+                            SftpPane::Local => self.local_selected.invalidate_size(),
+                            SftpPane::Remote => self.remote_selected.invalidate_size(),
+                        }
                         slot.preview_order = Default::default();
                         slot.preview = Some(files);
                     }
@@ -644,10 +704,12 @@ impl SftpWorkspaceEntity {
                 {
                     return false;
                 }
+                self.invalidate_tree_rows(Some(&path));
                 self.tree_loading.remove(&path);
                 match result {
                     Ok(listing) => {
-                        self.tree_children.insert(path, listing.files);
+                        self.tree_children
+                            .insert(path, Arc::unwrap_or_clone(listing.files));
                     }
                     Err(error) => {
                         self.tree_expanded.remove(&path);
@@ -694,7 +756,7 @@ impl SftpWorkspaceEntity {
                             .or_insert_with(|| cwd.clone());
                         self.local_path.clone_from(&cwd);
                         self.local_path_input = cwd;
-                        self.replace_pane_files(SftpPane::Local, listing.files);
+                        self.replace_shared_files(SftpPane::Local, listing.files);
                         self.local_selected.clear();
                         self.local_last_selected = None;
                         self.select_completed_path(SftpPane::Local);
@@ -760,8 +822,7 @@ impl SftpWorkspaceEntity {
                         transfer_id,
                         id,
                         result: Err(error),
-                        refresh_remote: false,
-                        refresh_local: false,
+                        destination: None,
                     },
                     effects,
                     refresh,
@@ -773,8 +834,7 @@ impl SftpWorkspaceEntity {
                 transfer_id,
                 id,
                 result,
-                refresh_remote,
-                refresh_local,
+                destination,
             } => {
                 let success = result.is_ok();
                 effects.push_back(SftpWorkspaceEffect::TransferFinishedForReconnect {
@@ -796,8 +856,9 @@ impl SftpWorkspaceEntity {
                     effects.push_back(SftpWorkspaceEffect::TransferBatchCompleted(batch));
                 }
                 if self.current_remote_id.as_ref() == Some(&remote_id) {
-                    refresh.remote |= should_refresh && refresh_remote;
-                    refresh.local |= should_refresh && refresh_local;
+                    if should_refresh {
+                        refresh.changes.extend(destination);
+                    }
                     refresh.recovery = true;
                 }
                 self.reap_closed_elevations(effects);
@@ -833,8 +894,7 @@ impl SftpWorkspaceEntity {
             }
             SftpWorkerResult::RemoteMutationComplete {
                 result,
-                refresh_remote,
-                refresh_local,
+                changes,
                 toast,
             } => {
                 match result {
@@ -864,17 +924,7 @@ impl SftpWorkspaceEntity {
                         }
                     }
                 }
-                if refresh_remote {
-                    self.request_remote_load();
-                    self.push_remote_load_pending_effect(effects);
-                }
-                if refresh_local {
-                    if self.pair_primary_remote_id.is_some() {
-                        effects.push_back(SftpWorkspaceEffect::ReloadPairPrimaryDirectory);
-                    } else {
-                        self.reload_local_directory(None, cx);
-                    }
-                }
+                refresh.changes.extend(changes);
                 self.reap_closed_elevations(effects);
                 true
             }
@@ -1086,7 +1136,7 @@ impl SftpWorkspaceEntity {
             SftpWorkerResult::ExternalEditUpdated {
                 sessions,
                 conflict_session,
-                refresh_remote,
+                change,
             } => {
                 self.external_edit_sessions = sessions;
                 if let Some(conflict) = conflict_session
@@ -1099,10 +1149,7 @@ impl SftpWorkspaceEntity {
                         local_path: conflict.local_path,
                     });
                 }
-                if refresh_remote {
-                    self.request_remote_load();
-                    self.push_remote_load_pending_effect(effects);
-                }
+                refresh.changes.extend(change);
                 true
             }
             SftpWorkerResult::ExternalEditNotice { file_name, outcome } => {
@@ -1331,7 +1378,10 @@ impl SftpWorkspaceEntity {
         self.preview_markdown_cache
             .release(&mut self.preview_markdown_scroll);
         match result {
-            Ok(content) => {
+            Ok(mut content) => {
+                if let PreviewContent::BinaryPage { bytes, offset, .. } = &content {
+                    self.hex_pages.borrow_mut().push(*offset, bytes.clone());
+                }
                 if let Some(owner) = asset_owner.as_ref() {
                     match owner.kind() {
                         AssetFileKind::Document => {
@@ -1340,42 +1390,55 @@ impl SftpWorkspaceEntity {
                             }
                         }
                         AssetFileKind::Audio => {
+                            #[cfg(not(target_family = "wasm"))]
+                            if let Err(error) = self.preview_audio.load_asset(owner.clone()) {
+                                self.preview_error = Some(error);
+                                self.preview_open_in_editor = false;
+                                return true;
+                            }
+                            #[cfg(target_family = "wasm")]
                             let _ = self.preview_audio.load(owner.path());
+                            self.schedule_preview_audio_tick(cx);
                         }
-                        AssetFileKind::Font => match self.local_host.font_bytes(owner.path()) {
-                            Ok(bytes) => {
-                                let family = font_family_name_from_bytes(&bytes).or_else(|| {
-                                    owner
-                                        .path()
-                                        .file_stem()
-                                        .and_then(|name| name.to_str())
-                                        .map(str::to_string)
-                                });
-                                match cx.text_system().add_fonts(vec![Cow::Owned(bytes)]) {
-                                    Ok(()) => {
-                                        self.preview_font_family = family;
-                                        self.preview_font_error = None;
+                        AssetFileKind::Font => {
+                            let name = self
+                                .preview_path
+                                .as_deref()
+                                .and_then(|path| Path::new(path).file_name())
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default();
+                            let task = self.local_host.preview_font(owner.clone(), cx);
+                            self.font_task = task.deliver(self, cx, move |state, result, cx| {
+                                match result {
+                                    Ok(bytes) => {
+                                        state.preview_font_family =
+                                            oxideterm_gpui_file_manager::FontSpecimen::new(
+                                                bytes, name,
+                                            );
+                                        if state.preview_font_family.is_none() {
+                                            state.preview_font_error =
+                                                Some("fileManager.fontLoadError".into());
+                                        }
                                     }
-                                    Err(error) => {
-                                        self.preview_font_family = None;
-                                        self.preview_font_error = Some(error.to_string());
-                                    }
+                                    Err(e) => state.preview_font_error = Some(e.to_string()),
                                 }
-                            }
-                            Err(error) => {
-                                self.preview_font_family = None;
-                                self.preview_font_error = Some(error.to_string());
-                            }
-                        },
+                                cx.notify();
+                            });
+                        }
                         AssetFileKind::Image | AssetFileKind::Video | AssetFileKind::Office => {}
                     }
                 }
-                self.preview_image = match &content {
+                self.preview_image = match &mut content {
+                    PreviewContent::ImageBytes { data, mime_type } => {
+                        gpui::ImageFormat::from_mime_type(mime_type).map(|format| {
+                            Arc::new(gpui::Image::from_bytes(format, std::mem::take(data)))
+                        })
+                    }
                     PreviewContent::Image { data, mime_type } => {
                         use base64::Engine;
                         gpui::ImageFormat::from_mime_type(mime_type).and_then(|format| {
                             base64::engine::general_purpose::STANDARD
-                                .decode(data)
+                                .decode(&*data)
                                 .ok()
                                 .map(|bytes| Arc::new(gpui::Image::from_bytes(format, bytes)))
                         })
@@ -1411,43 +1474,53 @@ impl SftpWorkspaceEntity {
         if generation != self.preview_generation {
             return false;
         }
+        if self.preview_path.as_deref() != Some(path) || !self.preview_hex_loading_more {
+            return false;
+        }
+        self.preview_load_task = None;
         self.preview_hex_loading_more = false;
         match result {
-            Ok(PreviewContent::Hex {
-                data: next_data,
-                total_size: next_total_size,
-                offset: next_offset,
-                chunk_size: next_chunk_size,
-                has_more: next_has_more,
-            }) => {
-                if self.preview_path.as_deref() == Some(path)
-                    && let Some(content) = self.preview_content.as_mut()
-                    && let PreviewContent::Hex {
-                        data,
-                        total_size,
+            Ok(next) => {
+                let valid = if let (
+                    Some(PreviewContent::BinaryPage {
                         offset,
                         chunk_size,
-                        has_more,
-                    } = Arc::make_mut(content)
+                        total_size,
+                        modified,
+                        ..
+                    }),
+                    PreviewContent::BinaryPage {
+                        offset: at,
+                        chunk_size: len,
+                        total_size: size,
+                        bytes,
+                        modified: stamp,
+                    },
+                ) = (self.preview_content.as_deref(), &next)
                 {
-                    // Render snapshots normally release their Arc before the
-                    // next delivery. Arc::make_mut preserves correctness if a
-                    // prior frame still owns the old immutable chunk.
-                    data.push_str(&next_data);
-                    *total_size = next_total_size;
-                    *offset = next_offset;
-                    *chunk_size = next_chunk_size;
-                    *has_more = next_has_more;
+                    if modified == stamp
+                        && size == total_size
+                        && offset.checked_add(*chunk_size) == Some(*at)
+                        && *len > 0
+                        && *len == bytes.len() as u64
+                        && at.checked_add(*len).is_some_and(|end| end <= *size)
+                    {
+                        self.hex_pages.borrow_mut().push(*at, bytes.clone());
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if valid {
+                    self.preview_content = Some(Arc::new(next));
                     self.preview_error = None;
+                } else {
+                    self.preview_error = Some(error_prefix.to_owned());
                 }
             }
-            Ok(other) => {
-                self.preview_error =
-                    Some(format!("{error_prefix}: {}", preview_content_text(&other)));
-            }
-            Err(error) => {
-                self.preview_error = Some(format!("{error_prefix}: {error}"));
-            }
+            Err(error) => self.preview_error = Some(format!("{error_prefix}: {error}")),
         }
         true
     }
@@ -1467,9 +1540,14 @@ impl SftpWorkspaceEntity {
         self.preview_editor_saving = false;
         match result {
             Ok(saved) => {
-                self.preview_editor_dirty = false;
+                let current = self
+                    .preview_editor
+                    .as_ref()
+                    .map(|editor| editor.read(cx).buffer().text_snapshot())
+                    .unwrap_or_else(|| self.preview_editor_observed_content.clone());
+                self.preview_editor_dirty = current != content;
                 self.preview_editor_initial_content = content.clone();
-                self.preview_editor_observed_content = content.clone();
+                self.preview_editor_observed_content = current;
                 self.preview_editor_save_error = None;
                 self.preview_editor_network_error = false;
                 self.preview_editor_retry_count = 0;
@@ -1477,7 +1555,9 @@ impl SftpWorkspaceEntity {
                 self.preview_editor_last_atomic_write = Some(saved.atomic_write);
                 self.preview_editor_encoding = saved.encoding_used.clone();
                 self.preview_path = Some(path.clone());
-                if let Some(editor) = self.preview_editor.clone() {
+                if !self.preview_editor_dirty
+                    && let Some(editor) = self.preview_editor.clone()
+                {
                     editor.update(cx, |editor, cx| editor.mark_saved_external(cx));
                 }
                 let line_ending = self.preview_editor_line_ending;
@@ -1493,7 +1573,10 @@ impl SftpWorkspaceEntity {
                     *version = saved.version.clone();
                     *current_encoding = saved.encoding_used.clone();
                 }
-                if let Some(file) = self.remote_files.iter_mut().find(|file| file.path == path) {
+                if let Some(index) = self.remote_files.iter().position(|file| file.path == path) {
+                    self.remote_selected.invalidate_size();
+                    self.file_order[SftpPane::Remote as usize] = Default::default();
+                    let file = &mut Arc::make_mut(&mut self.remote_files)[index];
                     if let Some(size) = saved.size {
                         file.size = size;
                         file.size_known = true;

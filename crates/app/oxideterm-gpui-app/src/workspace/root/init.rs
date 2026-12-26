@@ -1318,22 +1318,38 @@ impl WorkspaceApp {
             this.handle_window_activation_change(window.is_window_active(), visible, cx);
         })
         .detach();
-        // Wake event-driven plugin subscription sampling whenever core workspace
-        // entities notify, avoiding periodic background polling while idle.
+        // Only the workspace itself can combine arbitrary changes in one notification.
+        use plugin_entity::PluginSubscriptionSample as Sample;
         cx.observe(&cx.entity(), |this, _, cx| {
             this.plugin_entity.read(cx).request_subscription_sample();
         })
         .detach();
         cx.observe(&workspace.tab_host, |this, _, cx| {
-            this.plugin_entity.read(cx).request_subscription_sample();
+            this.plugin_entity.read(cx).request_subscription_samples(&[
+                Sample::Layout,
+                Sample::Sessions,
+                Sample::Ide,
+            ]);
         })
         .detach();
         cx.observe(&workspace.workspace_runtime, |this, _, cx| {
-            this.plugin_entity.read(cx).request_subscription_sample();
+            this.plugin_entity.read(cx).request_subscription_samples(&[
+                Sample::Sessions,
+                Sample::SavedForwards,
+                Sample::Profiler,
+            ]);
         })
         .detach();
         cx.observe(&workspace.host_tools, |this, _, cx| {
-            this.plugin_entity.read(cx).request_subscription_sample();
+            this.plugin_entity
+                .read(cx)
+                .request_subscription_samples(&[Sample::Profiler]);
+        })
+        .detach();
+        cx.observe(&workspace.ide_workspace, |this, _, cx| {
+            this.plugin_entity
+                .read(cx)
+                .request_subscription_samples(&[Sample::Ide]);
         })
         .detach();
         let mut attention = workspace.ai.state.read(cx).sidebar_attention();
@@ -1343,7 +1359,9 @@ impl WorkspaceApp {
                 attention = next;
                 cx.notify();
             }
-            this.plugin_entity.read(cx).request_subscription_sample();
+            this.plugin_entity
+                .read(cx)
+                .request_subscription_samples(&[Sample::Ai]);
         })
         .detach();
         workspace.ai.state.update(cx, |ai, _cx| {
@@ -1427,6 +1445,7 @@ impl WorkspaceApp {
             workspace.mosh_plugin_sessions.set_available(false);
             workspace.et_plugin_sessions.set_available(false);
             workspace.flush_main_window_state(cx);
+            workspace.flush_palette_mru(cx);
             workspace.shutdown_terminal_trigger_runtime();
             // Shutdown ordering is security-sensitive: late broker callbacks
             // fail before user-decision waiters and owner projections disappear.
@@ -1757,7 +1776,7 @@ impl WorkspaceApp {
     }
 
     pub(in crate::workspace) fn workspace_chrome_divider(&self) -> Rgba {
-        self.workspace_divider_color(self.tokens.ui.border, 0x66)
+        self.workspace_divider_color(self.tokens.ui.border, 0x45)
     }
 
     pub(in crate::workspace) fn workspace_divider_color(
@@ -1773,7 +1792,7 @@ impl WorkspaceApp {
             || (background.enabled && (background.image.is_some() || background.effect.is_some()));
         // Decorative seams should not cut through translucent surfaces like control outlines.
         let alpha = if translucent {
-            opaque_alpha.min(0x26)
+            opaque_alpha.min(0x20)
         } else {
             opaque_alpha
         };

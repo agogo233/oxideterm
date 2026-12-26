@@ -1,5 +1,6 @@
 {
   "settings_view": {
+    "save_failed": "Không thể lưu cài đặt. Hãy kiểm tra quyền truy cập tệp cài đặt và thư mục dữ liệu.",
     "web_limits": {
       "terminal": "Hiện chỉ có thể dùng tính năng này trên ứng dụng máy tính.",
       "desktop": "Trình duyệt không thể thay đổi cài đặt của ứng dụng máy tính hoặc hệ điều hành.",
@@ -1082,6 +1083,10 @@
       "density_comfortable_desc": "Khoảng cách cân bằng (mặc định)",
       "density_spacious": "Rộng rãi",
       "density_spacious_desc": "Khoảng cách lớn hơn, nhiều không gian hơn",
+      "ui_style": "Phong cách giao diện",
+      "ui_style_hint": "Chuyển đổi giữa bố cục cổ điển tràn viền và khung làm việc bo góc hiện đại.",
+      "ui_style_classic": "Cổ điển",
+      "ui_style_modern": "Hiện đại",
       "corner_style": "Kiểu góc bo",
       "corner_style_hint": "Chọn hình dạng góc; bán kính bên dưới quyết định kích thước.",
       "corner_circular": "Cung tròn",

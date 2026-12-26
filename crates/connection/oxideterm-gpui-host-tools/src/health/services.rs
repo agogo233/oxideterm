@@ -109,31 +109,47 @@ impl HostToolsEntity {
         } else if let Some(error) = dialog.error {
             self.render_dialog_failure(error, tokens, i18n, cx)
         } else {
-            let output = dialog.output.clone().unwrap_or_default();
-            // The zeroizing Arc remains Entity-owned while rows borrow its text.
-            let mut lines = div()
+            let output = dialog.output.unwrap_or_default();
+            let mut content = div()
+                .size_full()
                 .p_3()
                 .flex()
                 .flex_col()
-                .gap(px(1.0))
                 .font_family(mono_font_family)
                 .text_size(px(tokens.metrics.ui_text_2xs))
                 .text_color(rgb(theme.text));
-            for (index, line) in output.lines().enumerate() {
-                let line = if line.is_empty() {
-                    " ".to_string()
-                } else {
-                    line.to_string()
-                };
-                lines = lines.child(
+            if output.truncated {
+                content = content.child(
                     div()
-                        .id(("host-service-log-line", index))
                         .flex_none()
-                        .whitespace_nowrap()
-                        .child(line),
+                        .text_color(rgb(theme.warning))
+                        .child(i18n.t("profiler.probe.output_limit")),
                 );
             }
-            lines.into_any_element()
+            let widest = output.widest;
+            content
+                .child(
+                    gpui::uniform_list(
+                        ("host-service-log-lines", dialog.request.generation as usize),
+                        output.len(),
+                        move |range, _, _| {
+                            range
+                                .map(|index| {
+                                    div()
+                                        .id(("host-service-log-line", index))
+                                        .whitespace_nowrap()
+                                        .child(output.line(index))
+                                })
+                                .collect::<Vec<_>>()
+                        },
+                    )
+                    .with_width_from_item(Some(widest))
+                    .with_horizontal_sizing_behavior(
+                        gpui::ListHorizontalSizingBehavior::Unconstrained,
+                    )
+                    .size_full(),
+                )
+                .into_any_element()
         };
 
         Some(
@@ -265,8 +281,7 @@ impl HostToolsEntity {
                                 .id("host-service-logs-scroll")
                                 .flex_1()
                                 .min_h_0()
-                                .max_h(px(HOST_SERVICE_LOGS_DIALOG_MAX_HEIGHT - 84.0))
-                                .overflow_scrollbar()
+.h(px(HOST_SERVICE_LOGS_DIALOG_MAX_HEIGHT - 84.0)).overflow_hidden()
                                 .child(content),
                         ),
                 ))
@@ -295,15 +310,15 @@ impl HostToolsEntity {
             );
         };
         let id = host.connection_id.as_str();
-        let metrics = self.profiler_current(id).and_then(|(metrics, _)| metrics);
-        let loading = metrics.is_none();
-        let services = metrics.map(|m| m.services).unwrap_or_default();
-        let rows = visible_service_rows(&services.services, "");
-        self.sync_host_service_list_state(&rows, id);
+        let snapshot = self.sampled_services(id);
+        let loading = snapshot.is_none();
+        let services = snapshot.unwrap_or_default();
+        let rows = self.service_rows(Some(&services), id, "");
         self.render_host_service_list(
+            Some(Arc::clone(&services)),
             rows,
             loading,
-            services.status,
+            services.status.clone(),
             id,
             RowActions::Inspect,
             render.sidebar_width,
@@ -326,8 +341,7 @@ impl HostToolsEntity {
         selectable_text: &HostToolsText,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let connections = self.monitor_connections();
-        if connections.is_empty() {
+        if !self.has_monitor_connections() {
             return host_tools_center_state(
                 "lucide/wifi-off.svg",
                 tokens.ui.text_muted,
@@ -342,17 +356,15 @@ impl HostToolsEntity {
         };
         let selected_id = selected_connection_id.as_str();
         let snapshot = self.service_snapshot_for(selected_id);
-        let rows = snapshot
-            .as_ref()
-            .map(|snapshot| {
-                visible_service_rows(&snapshot.services, &self.ui.host_service_search_query)
-            })
-            .unwrap_or_default();
+        let rows = self.service_rows(
+            snapshot.as_ref(),
+            selected_id,
+            &self.ui.host_service_search_query,
+        );
         let service_status = snapshot
             .as_ref()
             .map(|snapshot| snapshot.status.clone())
             .unwrap_or_default();
-        self.sync_host_service_list_state(&rows, selected_id);
         let snapshot_in_flight = self.service_snapshot_in_flight();
 
         div()
@@ -386,6 +398,7 @@ impl HostToolsEntity {
                     )),
             )
             .child(self.render_host_service_list(
+                snapshot,
                 rows,
                 snapshot_in_flight,
                 service_status,
@@ -492,7 +505,8 @@ impl HostToolsEntity {
     #[allow(clippy::too_many_arguments)]
     fn render_host_service_list(
         &self,
-        rows: Vec<ResourceService>,
+        snapshot: Option<Arc<ResourceServiceSnapshot>>,
+        rows: Arc<[usize]>,
         loading: bool,
         status: ResourceServiceStatus,
         selected_id: &str,
@@ -545,7 +559,6 @@ impl HostToolsEntity {
             );
         }
 
-        let rows = Arc::new(rows);
         let selected_id = Arc::new(selected_id.to_string());
         let state = self.ui.host_service_list_state.clone();
         let spec = TauriVirtualListSpec::new(px(HOST_SERVICE_LIST_ESTIMATED_ROW_HEIGHT), 8);
@@ -579,7 +592,8 @@ impl HostToolsEntity {
                             host_tools.update(cx, |host_tools, cx| {
                                 host_tools.render_host_service_row(
                                     selected_id.as_str(),
-                                    rows.get(index).cloned(),
+                                    rows.get(index)
+                                        .and_then(|&i| snapshot.as_ref()?.services.get(i)),
                                     actions,
                                     show_context_columns,
                                     &row_tokens,
@@ -654,7 +668,7 @@ impl HostToolsEntity {
     fn render_host_service_row(
         &self,
         connection_id: &str,
-        service: Option<ResourceService>,
+        service: Option<&ResourceService>,
         actions: RowActions,
         show_context_columns: bool,
         tokens: &ThemeTokens,
@@ -786,7 +800,7 @@ impl HostToolsEntity {
                     .when_some(actions.terminal_access(), |row, terminal_available| {
                         row.child(self.render_host_service_inline_actions(
                             connection_id,
-                            &service,
+                            service,
                             terminal_available,
                             tokens,
                             i18n,
@@ -796,7 +810,7 @@ impl HostToolsEntity {
             )
             .when(expanded, |row| {
                 row.child(Self::render_host_service_detail(
-                    &service,
+                    service,
                     tokens,
                     i18n,
                     mono_font_family,
@@ -805,7 +819,7 @@ impl HostToolsEntity {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener({
-                    let id = service.id;
+                    let id = service.id.clone();
                     move |host_tools, _event, _window, cx| {
                         let expanded_id = &mut host_tools.ui.host_service_expanded_id;
                         if expanded_id.as_deref() == Some(id.as_str()) {
@@ -1143,23 +1157,78 @@ impl HostToolsEntity {
             .into_any_element()
     }
 
-    fn sync_host_service_list_state(&self, rows: &[ResourceService], selected_id: &str) {
-        let signatures = rows.iter().map(service_row_signature).collect::<Vec<_>>();
-        let identity = format!(
-            "host-services:{selected_id}:{}:{}",
-            self.ui.host_service_search_query,
-            self.ui
-                .host_service_expanded_id
-                .as_deref()
-                .unwrap_or_default()
-        );
-        sync_tauri_variable_list_state_by_signatures(
-            &self.ui.host_service_list_state,
-            &mut self.ui.host_service_list_cache.borrow_mut(),
-            &identity,
-            &signatures,
-            TauriVirtualListSpec::new(px(HOST_SERVICE_LIST_ESTIMATED_ROW_HEIGHT), 8),
-        );
+    fn service_rows(
+        &self,
+        snapshot: Option<&Arc<ResourceServiceSnapshot>>,
+        id: &str,
+        query: &str,
+    ) -> Arc<[usize]> {
+        let mut cache = self.host_services.rows.borrow_mut();
+        let source = snapshot.map(Arc::downgrade);
+        let changed = match (&source, &cache.snapshot) {
+            (Some(a), Some(b)) => !a.ptr_eq(b),
+            (None, None) => false,
+            _ => true,
+        };
+        let state = &self.ui.host_service_list_state;
+        let query = query.trim();
+        if changed
+            || id != cache.id
+            || query != cache.query
+            || state.item_count() != cache.rows.len()
+        {
+            let services = snapshot.map_or(&[][..], |s| s.services.as_slice());
+            if changed {
+                cache.keys.clear();
+            }
+            if !query.is_empty() && cache.keys.is_empty() {
+                cache.keys = services
+                    .iter()
+                    .map(oxideterm_connection_monitor::service_search_key)
+                    .collect();
+            }
+            let needle = query.to_lowercase();
+            cache.rows = (0..services.len())
+                .filter(|&i| needle.is_empty() || cache.keys[i].contains(&needle))
+                .collect();
+            cache.positions = cache
+                .rows
+                .iter()
+                .enumerate()
+                .map(|(row, &i)| (services[i].id.clone(), row))
+                .collect();
+            let signatures: Vec<_> = cache
+                .rows
+                .iter()
+                .map(|&i| service_row_signature(&services[i]))
+                .collect();
+            sync_tauri_variable_list_state_by_signatures(
+                state,
+                &mut self.ui.host_service_list_cache.borrow_mut(),
+                &format!("host-services:{id}:{query}"),
+                &signatures,
+                TauriVirtualListSpec::new(px(HOST_SERVICE_LIST_ESTIMATED_ROW_HEIGHT), 8),
+            );
+            cache.id = id.into();
+            cache.query = query.into();
+            cache.snapshot = source;
+        }
+        let selected = self
+            .ui
+            .host_service_expanded_id
+            .as_ref()
+            .and_then(|id| cache.positions.get(id).copied());
+        if changed || selected != cache.expanded {
+            for i in [cache.expanded, selected]
+                .into_iter()
+                .flatten()
+                .filter(|&i| i < cache.rows.len())
+            {
+                state.remeasure_items(i..i + 1);
+            }
+            cache.expanded = selected;
+        }
+        cache.rows.clone()
     }
 }
 

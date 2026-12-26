@@ -146,6 +146,9 @@ impl HostToolsEntity {
             self.cancel_container_discovery();
             self.host_container.capture_epoch = self.host_container.capture_epoch.wrapping_add(1);
             self.host_container.snapshot_running = false;
+            if self.host_container.stats_running {
+                self.host_container.stats_at = None;
+            }
             self.host_container.stats_running = false;
             self.host_container.registries_running = false;
             self.invalidate_container_text_dialog(cx);
@@ -537,14 +540,13 @@ impl HostToolsEntity {
         // Inventory output stays inside the Entity and is parsed before render.
         let owner = request.connection_id.clone();
         let task = runtime.spawn(async move {
-            let (result, details) = target
+            let (result, mut details) = target
                 .capture_observed(&command, timeout, max_output_size)
                 .await;
+            let delivery = HostServiceSnapshotDelivery { request, result }.prepare(&mut details);
             let _ = delivery_tx.send_observed(
                 details,
-                super::delivery::HostToolsReliableDelivery::ServiceSnapshot(
-                    HostServiceSnapshotDelivery { request, result },
-                ),
+                super::delivery::HostToolsReliableDelivery::ServiceSnapshot(delivery),
             );
         });
         self.track_snapshot_task(owner, ContextSidebarTool::Services, &task);
@@ -596,8 +598,8 @@ impl HostToolsEntity {
         timeout: Duration,
         max_output_size: usize,
         runtime: HostToolsRuntime,
-    ) -> bool {
-        let Some(target) = self.capture_target_for(
+    ) -> Option<HostCaptureTask> {
+        let target = self.capture_target_for(
             &request.connection_id,
             Some(ContextSidebarTool::Services),
             #[cfg(not(target_family = "wasm"))]
@@ -607,9 +609,7 @@ impl HostToolsEntity {
                 "query_service_logs",
                 Some(&format!("service_id={}", request.service_id)),
             )),
-        ) else {
-            return false;
-        };
+        )?;
         let delivery_tx = self.reliable_delivery_tx.clone();
         // Raw service logs never cross the typed workspace event boundary.
         let owner = request.connection_id.clone();
@@ -617,16 +617,14 @@ impl HostToolsEntity {
             let (result, details) = target
                 .capture_observed(&command, timeout, max_output_size)
                 .await;
+            let delivery = HostServiceLogsDelivery { request, result }.prepare();
             let _ = delivery_tx.send_observed(
                 details,
-                super::delivery::HostToolsReliableDelivery::ServiceLogs(HostServiceLogsDelivery {
-                    request,
-                    result,
-                }),
+                super::delivery::HostToolsReliableDelivery::ServiceLogs(delivery),
             );
         });
         self.track_snapshot_task(owner, ContextSidebarTool::Services, &task);
-        true
+        Some(task)
     }
 
     /// Starts one bounded session-list capture and returns its handle, which

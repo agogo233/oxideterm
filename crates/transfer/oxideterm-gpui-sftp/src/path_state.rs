@@ -285,7 +285,7 @@ mod tests {
                 path: "/logs".into(),
                 result: Ok(RemoteSftpListing {
                     cwd: "/logs".into(),
-                    files: vec![file.clone()],
+                    files: Arc::new(vec![file.clone()]),
                 }),
             };
             s.reduce_worker_result(listing(right, s.view_generation), &mut effects, cx);
@@ -492,8 +492,11 @@ impl SftpWorkspaceEntity {
                     let entries = self
                         .remote_files
                         .iter()
-                        .cloned()
-                        .map(sftp_path_completion_candidate)
+                        .map(|entry| PathCompletionCandidate {
+                            name: entry.name.clone(),
+                            path: entry.path.clone(),
+                            is_directory: entry.file_type == SftpFileType::Directory,
+                        })
                         .collect();
                     completion.apply_entries(generation, &parent_path, entries);
                     return None;

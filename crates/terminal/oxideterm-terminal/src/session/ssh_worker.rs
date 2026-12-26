@@ -203,7 +203,7 @@ impl SshPtySession {
         bytes: usize,
         apply: impl FnOnce(&mut SshPtyCore) -> Result<()> + Send + 'static,
     ) -> Result<()> {
-        self.enqueue_request(bytes, Order::Output, apply)
+        self.enqueue_request(bytes, Order::Output, false, apply)
     }
 
     fn enqueue_input(
@@ -223,13 +223,14 @@ impl SshPtySession {
         {
             anyhow::bail!("Terminal channel is owned by an IDE");
         }
-        self.enqueue_request(bytes, order, apply)
+        self.enqueue_request(bytes, order, false, apply)
     }
 
     fn enqueue_request(
         &self,
         bytes: usize,
         order: Order,
+        release_recording: bool,
         apply: impl FnOnce(&mut SshPtyCore) -> Result<()> + Send + 'static,
     ) -> Result<()> {
         if self.shared.cancelled.load(Ordering::Acquire) {
@@ -243,7 +244,8 @@ impl SshPtySession {
         // Retain that one owned request, preserving the existing input contract;
         // additional payloads still see backpressure until it is accepted.
         let oversized_request = bytes > CONTROL_BYTES && controls.bytes == 0;
-        if controls.queue.len() >= CONTROL_COUNT
+        // A single release barrier must still fit after a full input burst.
+        if controls.queue.len() >= CONTROL_COUNT + usize::from(release_recording)
             || (!oversized_request && bytes > CONTROL_BYTES.saturating_sub(controls.bytes))
         {
             drop(controls);
@@ -711,6 +713,7 @@ fn finish_worker(shared: &Shared) {
         }
         core.parser_state.interrupt_trzsz_transfer();
         core.parser_state.interrupt_modem_transfer();
+        let _ = core.set_manual_recording(None);
         core.parser_state.interrupt_recording();
         core.output_queue.clear();
         core.output_queue_bytes = 0;
@@ -867,7 +870,7 @@ fn publish(shared: &Shared, core: &mut SshPtyCore) -> (bool, TermMode) {
     )
 }
 
-fn event_bytes(event: &TerminalEvent) -> usize {
+pub(crate) fn event_bytes(event: &TerminalEvent) -> usize {
     let bytes = match event {
         TerminalEvent::Output(bytes) | TerminalEvent::PrintableOutput(bytes) => bytes.capacity(),
         TerminalEvent::TitleChanged(text) | TerminalEvent::ClipboardStore(text) => text.capacity(),
@@ -1245,6 +1248,23 @@ impl TerminalSessionBackend for SshPtySession {
         });
     }
 
+    fn set_manual_recording(
+        &mut self,
+        feed: Option<oxideterm_terminal_recording::RecordingFeed>,
+    ) -> Result<()> {
+        if self.shared.finished.load(Ordering::Acquire)
+            || self.shared.cancelled.load(Ordering::Acquire)
+        {
+            if feed.is_none() {
+                return Ok(());
+            }
+            anyhow::bail!("SSH terminal is closed");
+        }
+        self.enqueue_request(0, Order::Output, feed.is_none(), move |core| {
+            core.set_manual_recording(feed)
+        })
+    }
+
     fn set_output_capture(&mut self, capture: crate::OutputCapture) {
         self.enqueue_control(0, move |core| {
             core.set_output_capture(capture);
@@ -1336,7 +1356,7 @@ impl TerminalSessionBackend for SshPtySession {
         self.shared.core.lock().tmux_local_point(col, row)
     }
 
-    fn tmux_state(&self) -> Option<crate::TmuxUiState> {
+    fn tmux_state(&self) -> Option<std::sync::Arc<crate::TmuxUiState>> {
         // Drawing a deferred snapshot must not wait for the parser's core lock.
         self.shared.tmux_display.ui_state()
     }
@@ -1352,7 +1372,7 @@ impl TerminalSessionBackend for SshPtySession {
             | crate::TmuxAction::RenameWindow { name: text, .. } => text.len(),
             _ => 0,
         };
-        if self.shared.core.lock().tmux_state().is_none() {
+        if !self.shared.tmux_display.is_active() {
             audit.finish(
                 oxideterm_audit::AuditOutcome::Unchanged,
                 oxideterm_audit::AuditEvidence::Dispatch,
@@ -1379,7 +1399,7 @@ impl TerminalSessionBackend for SshPtySession {
         separator: crate::TmuxSeparator,
         delta: i32,
     ) -> Result<bool> {
-        if self.shared.core.lock().tmux_state().is_none() {
+        if !self.shared.tmux_display.is_active() {
             return Ok(false);
         }
         self.enqueue(0, move |core| {

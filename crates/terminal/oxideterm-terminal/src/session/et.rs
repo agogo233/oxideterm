@@ -735,6 +735,13 @@ impl TerminalSessionBackend for EtTerminalSession {
         self.parser_state.set_output_processor(processor)
     }
 
+    fn set_manual_recording(
+        &mut self,
+        feed: Option<oxideterm_terminal_recording::RecordingFeed>,
+    ) -> Result<()> {
+        self.parser_state.set_manual_recording(feed)
+    }
+
     fn set_output_capture(&mut self, capture: crate::OutputCapture) {
         self.parser_state.set_output_capture(capture)
     }
@@ -758,7 +765,7 @@ impl TerminalSessionBackend for EtTerminalSession {
         self.parser_state.tmux_local_point(col, row)
     }
 
-    fn tmux_state(&self) -> Option<crate::TmuxUiState> {
+    fn tmux_state(&self) -> Option<std::sync::Arc<crate::TmuxUiState>> {
         self.parser_state.tmux_state()
     }
 

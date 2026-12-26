@@ -666,7 +666,6 @@ impl WorkspaceApp {
         });
 
         self.register_terminal_pane(pane_id, session_id, pane.clone(), window, cx);
-        self.refresh_native_plugin_terminal_hooks(cx);
         self.insert_tab_in_group(
             Tab {
                 id: tab_id,
@@ -860,7 +859,6 @@ impl WorkspaceApp {
         // Telnet is a local transport in the plugin API: it owns no SSH node,
         // but it still participates in the normal tab/pane/session registry.
         self.register_terminal_pane(pane_id, session_id, pane.clone(), window, cx);
-        self.refresh_native_plugin_terminal_hooks(cx);
         self.mount_standalone_terminal(
             tab_id,
             pane_id,
@@ -977,7 +975,6 @@ impl WorkspaceApp {
         // Same local-transport treatment as Telnet: no SSH node ownership, but
         // full tab/pane/session registry participation.
         self.register_terminal_pane(pane_id, session_id, pane.clone(), window, cx);
-        self.refresh_native_plugin_terminal_hooks(cx);
         self.mount_standalone_terminal(
             tab_id,
             pane_id,
@@ -1100,7 +1097,6 @@ impl WorkspaceApp {
         // Serial owns no SSH node and must not expose SFTP, forwarding, or ProxyJump.
         self.register_terminal_pane(pane_id, session_id, pane.clone(), window, cx);
         self.serial_terminal_configs.insert(session_id, config);
-        self.refresh_native_plugin_terminal_hooks(cx);
         self.mount_standalone_terminal(
             tab_id,
             pane_id,
@@ -1195,7 +1191,6 @@ impl WorkspaceApp {
 
         // Mosh owns one UDP terminal and deliberately has no SSH node capabilities.
         self.register_terminal_pane(pane_id, session_id, pane.clone(), window, cx);
-        self.refresh_native_plugin_terminal_hooks(cx);
         self.mount_standalone_terminal(
             tab_id,
             pane_id,
@@ -1243,7 +1238,6 @@ impl WorkspaceApp {
 
         // ET uses SSH only for bootstrap and does not register a workspace SSH node.
         self.register_terminal_pane(pane_id, session_id, pane.clone(), window, cx);
-        self.refresh_native_plugin_terminal_hooks(cx);
         self.mount_standalone_terminal(
             tab_id,
             pane_id,
@@ -1833,14 +1827,6 @@ impl WorkspaceApp {
             allow_dedicated_connection,
         )?;
 
-        let preference_overrides = self.terminal_preference_overrides_for_ssh_node(node_id);
-        let mut preferences =
-            self.prepare_terminal_preferences_for_tab_kind(&TabKind::SshTerminal, cx);
-        // Saved connections retain history across node recreation; temporary nodes stay isolated.
-        preferences.command_history = self.ssh_command_history(node_id).unwrap_or_default();
-        self.ssh_terminal_command_histories
-            .insert(node_id.clone(), preferences.command_history.clone());
-        preference_overrides.apply_to(&mut preferences);
         let session_config = route
             .session(
                 self.workspace_runtime.read(cx),
@@ -1866,7 +1852,7 @@ impl WorkspaceApp {
             // so authentication cannot briefly start at a fallback size.
             .with_deferred_pty(true)
             .with_runtime(self.forwarding_runtime.clone())
-            .with_trzsz_policy(preferences.trzsz_policy.clone());
+            .with_trzsz_policy(oxideterm_gpui_terminal::terminal_ui::TerminalUiPreferences::trzsz_policy_from_settings(self.settings_store.settings()));
         if self
             .node_router
             .runtime_store()
@@ -1955,8 +1941,6 @@ impl WorkspaceApp {
                 cx,
             );
         }
-        self.refresh_native_plugin_terminal_hooks(cx);
-        self.persist_session_tree_snapshot();
         Ok((pane_id, session_id))
     }
 
@@ -2319,8 +2303,8 @@ impl WorkspaceApp {
             if let Some(request) = save_after_open {
                 self.save_connection_after_terminal_open(request, cx);
             }
-            if let Some(connection_id) = mark_used_connection_id.as_deref() {
-                self.mark_saved_connection_used_for_node(&node_id, connection_id);
+            if let Some(connection_id) = mark_used_connection_id {
+                self.mark_saved_connections_used(&[(node_id, connection_id)]);
             }
             return Ok(());
         }
@@ -2422,6 +2406,7 @@ impl WorkspaceApp {
         cx: &mut Context<Self>,
     ) -> bool {
         let mut opened = false;
+        let mut used = Vec::new();
         for request in requests {
             if let Some(session_id) = request.reconnect_session_id {
                 if !self.ensure_ssh_terminal_session_running(&request.node_id, session_id, cx) {
@@ -2455,13 +2440,16 @@ impl WorkspaceApp {
                 continue;
             }
             if let Some(save_request) = request.save_after_open {
+                self.mark_saved_connections_used(&used);
+                used.clear();
                 self.save_connection_after_terminal_open(save_request, cx);
             }
-            if let Some(connection_id) = request.mark_used_connection_id.as_deref() {
-                self.mark_saved_connection_used_for_node(&request.node_id, connection_id);
+            if let Some(connection_id) = request.mark_used_connection_id {
+                used.push((request.node_id, connection_id));
             }
             opened = true;
         }
+        self.mark_saved_connections_used(&used);
         opened
     }
 
@@ -2499,7 +2487,6 @@ impl WorkspaceApp {
         self.workspace_runtime
             .read(cx)
             .bind_ssh_terminal_endpoint(node_id, endpoint);
-        self.persist_session_tree_snapshot();
     }
 
     pub(in crate::workspace) fn open_settings_tab(
@@ -2507,8 +2494,6 @@ impl WorkspaceApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        #[cfg(target_os = "windows")]
-        self.ensure_wsl_shells(cx);
         let tab_id = if let Some(tab) = self
             .tabs(cx)
             .iter()

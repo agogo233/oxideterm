@@ -108,16 +108,25 @@ impl WorkspaceApp {
                 .terminal
                 .command_bar
                 .show_current_directory;
-        let cwd_snapshot = cwd_display_enabled
-            .then(|| self.active_terminal_cwd_snapshot(cx))
-            .flatten();
-        let cwd_supported =
-            cwd_display_enabled && self.active_terminal_cwd_scope_and_pane(cx).is_some();
-        let git_snapshot = self.active_terminal_git_snapshot(cx);
         let project_tasks_enabled = self.terminal_project_tasks_enabled();
+        let target = self.active_terminal_cwd_scope_and_pane(cx);
+        let cwd_supported = cwd_display_enabled && target.is_some();
+        let directory = std::cell::OnceCell::new();
+        let lookup = || {
+            directory.get_or_init(|| {
+                target
+                    .clone()
+                    .and_then(|(scope, id)| self.terminal_cwd_snapshot_for_pane(scope, id, cx))
+            })
+        };
+        let git_snapshot = self
+            .git_key_with_directory(cx, || lookup().clone())
+            .and_then(|key| self.terminal_tools.read(cx).git_snapshot(&key));
         let project_snapshot = project_tasks_enabled
-            .then(|| self.active_terminal_project_snapshot(cx))
-            .flatten();
+            .then(|| lookup().as_ref().and_then(Self::project_key_from_directory))
+            .flatten()
+            .and_then(|key| self.terminal_tools.read(cx).project_snapshot(&key));
+        let cwd_snapshot = cwd_display_enabled.then(|| lookup().clone()).flatten();
         let active_pane_id = self.active_pane_id(cx);
         let split_controls_visible = matches!(
             self.active_terminal_kind(cx),
@@ -142,8 +151,6 @@ impl WorkspaceApp {
                     .update(cx, |runtime, cx| runtime.ssh_latency(&node, visible, cx))
             });
         let can_split = self.can_split_active_pane(cx);
-        let broadcast_targets =
-            self.terminal_broadcast_target_panes(active_pane_id.unwrap_or(PaneId(0)), cx);
         let broadcast_enabled = active_pane_id
             .and_then(|pane| self.terminal.read(cx).broadcast.sync_groups().member(pane))
             .is_some_and(|member| {
@@ -156,7 +163,11 @@ impl WorkspaceApp {
                         .enabled(member.group)
             });
         let broadcast_label = if broadcast_enabled {
-            broadcast_targets.len().to_string()
+            let mut count = 0;
+            if let Some(id) = active_pane_id {
+                self.visit_broadcast_targets(id, cx, |_, _| count += 1);
+            }
+            count.to_string()
         } else {
             String::new()
         };
@@ -337,11 +348,14 @@ impl WorkspaceApp {
     }
 
     fn render_terminal_recording_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let pending = oxideterm_gpui_terminal_tools::capture::pending_label(cx).map(str::to_owned);
         capture_menu(
             &self.tokens,
             &self.i18n,
             self.active_terminal_session_log_status(cx),
             self.active_terminal_session_log_available(cx),
+            self.active_terminal_recording_status(cx).state != TerminalRecordingState::Idle,
+            pending.as_deref(),
             |item, disabled, action| {
                 self.workspace_context_menu_styled_action(
                     item,
@@ -350,6 +364,13 @@ impl WorkspaceApp {
                     ContextMenuActionableStyle::default(),
                     |this| this.terminal_recording_menu_open = false,
                     move |this, _, window, cx| match action {
+                        CaptureAction::SavePending | CaptureAction::DiscardPending => {
+                            use oxideterm_gpui_terminal_tools::capture::SessionCaptureHost;
+                            this.resolve_pending_capture(
+                                matches!(action, CaptureAction::SavePending),
+                                cx,
+                            );
+                        }
                         CaptureAction::Record => this.start_active_terminal_recording(cx),
                         CaptureAction::OpenCast => this.open_terminal_cast_file(window, cx),
                         CaptureAction::StartLog => {

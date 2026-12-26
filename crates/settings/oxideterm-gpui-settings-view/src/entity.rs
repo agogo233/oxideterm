@@ -468,6 +468,8 @@ pub struct SettingsWorkspaceEntity {
     pub(crate) command_specs: Option<crate::command_specs::CommandSpecsDraft>,
     pub appearance_edit_dark: Option<bool>,
     pub(crate) slider_drag: Option<SettingsSlider>,
+    /// The first pointer change owns a rollback snapshot until the drag ends.
+    pub slider_baseline: Option<Arc<oxideterm_settings::PersistedSettings>>,
     external_store_watch: Option<ExternalStoreWatch>,
     external_store_watch_task: Option<Task<()>>,
     portable_status: Option<oxideterm_portable_runtime::PortableStatusSnapshot>,
@@ -711,6 +713,7 @@ impl SettingsWorkspaceEntity {
             command_specs: None,
             appearance_edit_dark: None,
             slider_drag: None,
+            slider_baseline: None,
             external_store_watch: None,
             external_store_watch_task: None,
             portable_status: None,
@@ -911,7 +914,9 @@ impl SettingsWorkspaceEntity {
         if tab != SettingsTab::Discovery {
             self.discovery.editor = None;
         }
-        if tab == SettingsTab::Connections {
+        if tab == SettingsTab::Connections
+            && self.route_snapshot().connections_page == ConnectionsSettingsPage::KeysAndTrust
+        {
             self.refresh_known_hosts(cx);
         }
         cx.notify();
@@ -934,6 +939,11 @@ impl SettingsWorkspaceEntity {
     ) -> bool {
         let changed = self.route.set_connections_page(page);
         if changed {
+            if page == ConnectionsSettingsPage::KeysAndTrust
+                && self.route_snapshot().active_tab == SettingsTab::Connections
+            {
+                self.refresh_known_hosts(cx);
+            }
             cx.notify();
         }
         changed

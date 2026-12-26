@@ -1,5 +1,6 @@
 {
   "settings_view": {
+    "save_failed": "설정을 저장할 수 없습니다. 설정 파일과 데이터 디렉터리 권한을 확인하세요.",
     "web_limits": {
       "terminal": "현재 데스크톱 터미널에서만 사용할 수 있습니다.",
       "desktop": "브라우저에서는 데스크톱 앱이나 운영 체제 설정을 변경할 수 없습니다.",
@@ -1082,6 +1083,10 @@
       "density_comfortable_desc": "균형 잡힌 간격 (기본값)",
       "density_spacious": "널찍함",
       "density_spacious_desc": "큰 간격, 더 많은 여유 공간",
+      "ui_style": "인터페이스 스타일",
+      "ui_style_hint": "클래식 전체 화면 레이아웃과 모던 둥근 워크스페이스 시트 사이를 전환합니다.",
+      "ui_style_classic": "클래식",
+      "ui_style_modern": "모던",
       "corner_style": "모서리 모양",
       "corner_style_hint": "원호 또는 부드러운 곡선을 선택하고 아래 반경으로 크기를 조절하세요.",
       "corner_circular": "원형",

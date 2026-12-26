@@ -210,6 +210,11 @@
       "line_ending_none": "원본"
     },
     "recording": {
+      "interrupted": "녹화가 중단되었거나 사용할 수 없습니다",
+      "pending": "앱을 종료할 때까지 녹화가 유지됩니다. 녹화 메뉴에서 저장하세요.",
+      "retry_save": "보류 중인 녹화 저장",
+      "discard_pending": "보류 중인 녹화 삭제",
+      "read_failed": "녹화를 읽을 수 없습니다",
       "started": "Terminal recording started",
       "discarded": "Terminal recording discarded",
       "saved": "Terminal recording saved",
@@ -549,6 +554,8 @@
       "group_staged": "스테이지됨",
       "group_modified": "스테이지 안 됨",
       "group_untracked": "추적 안 됨",
+      "loading_status": "Git 상태 확인 중…",
+      "status_failed": "전체 Git 상태를 가져올 수 없습니다.",
       "clean_title": "작업 트리 깨끗함",
       "clean_description": "이 저장소에는 로컬 변경 사항이 없습니다.",
       "path_action_stage": "스테이지",

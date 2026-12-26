@@ -1,5 +1,6 @@
 {
   "settings_view": {
+    "save_failed": "No se pudo guardar la configuración. Comprueba los permisos del archivo de configuración y del directorio de datos.",
     "web_limits": {
       "terminal": "Esta función solo está disponible en el terminal de escritorio.",
       "desktop": "El navegador no puede cambiar la configuración de la aplicación de escritorio ni del sistema.",
@@ -1082,6 +1083,10 @@
       "density_comfortable_desc": "Espaciado equilibrado (predeterminado)",
       "density_spacious": "Espacioso",
       "density_spacious_desc": "Mayor espaciado, más espacio",
+      "ui_style": "Estilo de interfaz",
+      "ui_style_hint": "Alterna entre el diseño clásico de borde a borde y el panel moderno con esquinas redondeadas.",
+      "ui_style_classic": "Clásico",
+      "ui_style_modern": "Moderno",
       "corner_style": "Forma de las esquinas",
       "corner_style_hint": "Elige la forma; el radio de abajo determina el tamaño.",
       "corner_circular": "Circular",

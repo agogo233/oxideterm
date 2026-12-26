@@ -210,6 +210,11 @@
       "line_ending_none": "Bruto"
     },
     "recording": {
+      "interrupted": "Gravação interrompida ou indisponível",
+      "pending": "A gravação será mantida até você sair. Salve-a no menu de gravação.",
+      "retry_save": "Salvar gravação pendente",
+      "discard_pending": "Descartar gravação pendente",
+      "read_failed": "Não foi possível ler a gravação",
       "started": "Terminal recording started",
       "discarded": "Terminal recording discarded",
       "saved": "Terminal recording saved",
@@ -549,6 +554,8 @@
       "group_staged": "Preparados",
       "group_modified": "Não preparados",
       "group_untracked": "Não rastreados",
+      "loading_status": "Verificando o estado do Git…",
+      "status_failed": "Não foi possível ler o estado completo do Git.",
       "clean_title": "Árvore de trabalho limpa",
       "clean_description": "Este repositório não tem alterações locais.",
       "path_action_stage": "Preparar",

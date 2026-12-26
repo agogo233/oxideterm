@@ -191,7 +191,7 @@ pub const COMPACT_MONITOR_PROCESS_ROW_HEIGHT: f32 = 26.0;
 pub const COMPACT_MONITOR_ROW_SIDE_PADDING: f32 = 12.0;
 // Only fall back to two-line bandwidth rows when the sidebar is very narrow.
 pub const COMPACT_MONITOR_STACKED_LAYOUT_MAX_WIDTH: f32 = 240.0;
-pub const MONITOR_BORDER_ALPHA: u32 = 0x80;
+pub const MONITOR_BORDER_ALPHA: u32 = oxideterm_gpui_ui::HAIRLINE_DIVIDER_ALPHA;
 pub const MONITOR_TINT_ALPHA: u32 = 0x1a;
 pub const TOPOLOGY_BG_GRID_STEP: f32 = 40.0;
 pub const TOPOLOGY_BG_GRID_ALPHA: u32 = 0x1a;
@@ -387,9 +387,9 @@ pub struct HostServiceSnapshotRequest {
     pub failure_fallback: String,
 }
 
-pub struct HostServiceSnapshotDelivery {
+pub struct HostServiceSnapshotDelivery<T = HostCommandOutput> {
     pub request: HostServiceSnapshotRequest,
-    pub result: Result<HostCommandOutput, ()>,
+    pub result: Result<T, ()>,
 }
 
 pub struct HostServiceSnapshotPending {
@@ -421,29 +421,98 @@ pub struct HostServiceLogsRequest {
     pub empty_fallback: String,
 }
 
-pub struct HostServiceLogsDelivery {
+pub struct HostServiceLogsDelivery<T = HostCommandOutput> {
     pub request: HostServiceLogsRequest,
-    pub result: Result<HostCommandOutput, ()>,
+    pub result: Result<T, ()>,
+}
+
+#[derive(Default, Eq, PartialEq)]
+pub struct CapturedLines {
+    text: zeroize::Zeroizing<String>,
+    starts: Vec<u32>,
+    pub(crate) widest: usize,
+    pub(crate) truncated: bool,
+}
+
+impl CapturedLines {
+    pub(crate) fn new(text: String, truncated: bool) -> Self {
+        // Captures are bounded to a few MiB. Keep offsets, not a second copy
+        // of the text, and split pathological lines only at UTF-8 boundaries.
+        let mut starts = Vec::new();
+        let mut offset = 0;
+        for line in text.split_inclusive('\n') {
+            starts.push(offset as u32);
+            for (i, (byte, _)) in line
+                .trim_end_matches(['\r', '\n'])
+                .char_indices()
+                .enumerate()
+            {
+                if i != 0 && i % 512 == 0 {
+                    starts.push((offset + byte) as u32);
+                }
+            }
+            offset += line.len();
+        }
+        let widest = starts
+            .iter()
+            .enumerate()
+            .max_by_key(|(i, p)| starts.get(*i + 1).copied().unwrap_or(text.len() as u32) - **p)
+            .map_or(0, |(i, _)| i);
+        Self {
+            text: zeroize::Zeroizing::new(text),
+            starts,
+            truncated,
+            widest,
+        }
+    }
+    pub(crate) fn len(&self) -> usize {
+        self.starts.len()
+    }
+    pub(crate) fn line(&self, i: usize) -> String {
+        let end = self
+            .starts
+            .get(i + 1)
+            .map_or(self.text.len(), |p| *p as usize);
+        let line = self.text[self.starts[i] as usize..end].trim_end_matches(['\r', '\n']);
+        if line.is_empty() {
+            " ".into()
+        } else {
+            line.to_owned()
+        }
+    }
 }
 
 #[derive(Clone, Eq, PartialEq)]
 pub struct HostServiceLogsDialog {
     pub request: HostServiceLogsRequest,
     // Service output stays in one shared zeroizing buffer while rendered.
-    pub output: Option<Arc<zeroize::Zeroizing<String>>>,
+    pub output: Option<Arc<CapturedLines>>,
     pub error: Option<String>,
     pub loading: bool,
 }
 
+#[derive(Default)]
+pub(crate) struct ServiceRows {
+    pub snapshot: Option<std::sync::Weak<oxideterm_connection_monitor::ResourceServiceSnapshot>>,
+    pub id: String,
+    pub query: String,
+    pub keys: Vec<String>,
+    pub positions: HashMap<String, usize>,
+    pub rows: Arc<[usize]>,
+    pub expanded: Option<usize>,
+}
+
 pub struct HostServicesState {
+    pub(crate) rows: RefCell<ServiceRows>,
     pub snapshot_connection_id: Option<String>,
-    pub snapshot: Option<oxideterm_connection_monitor::ResourceServiceSnapshot>,
+    pub snapshot: Option<Arc<oxideterm_connection_monitor::ResourceServiceSnapshot>>,
     pub snapshot_running: Option<HostServiceSnapshotRequest>,
     pub snapshot_pending: Option<HostServiceSnapshotPending>,
     pub snapshot_in_flight: bool,
     pub pending_confirm: Option<HostToolConfirmState<HostServiceActionRequest>>,
     pub action_running: Option<HostServiceActionRequest>,
     pub(crate) logs_generation: u64,
+    pub(crate) logs_task: Option<HostCaptureTask>,
     pub logs_dialog: Option<HostServiceLogsDialog>,
 }
 
@@ -458,6 +527,8 @@ impl HostServicesState {
             pending_confirm: None,
             action_running: None,
             logs_generation: 0,
+            rows: Default::default(),
+            logs_task: None,
             logs_dialog: None,
         }
     }
@@ -759,6 +830,12 @@ pub struct HostRedisSetValueDelivery {
     pub result: Result<HostSecretCommandOutput, HostCaptureFailure>,
 }
 
+#[derive(Default)]
+pub(crate) struct RedisTreeCache {
+    pub query: String,
+    pub trees: HashMap<u32, (usize, Vec<ResourceRedisKeyNode>)>,
+}
+
 pub struct HostRedisState {
     pub snapshot_connection_id: Option<String>,
     pub snapshot: Option<oxideterm_connection_monitor::ResourceRedisSnapshot>,
@@ -771,6 +848,7 @@ pub struct HostRedisState {
     /// for the endpoint it came from; anything else is a stale projection.
     pub keys_cache_endpoint: Option<oxideterm_connection_monitor::ResourceRedisEndpoint>,
     pub keys: Option<oxideterm_connection_monitor::ResourceRedisKeys>,
+    pub(crate) key_trees: RefCell<RedisTreeCache>,
     pub keys_running: Option<HostRedisKeysRequest>,
     pub keys_pending: Option<HostRedisKeysPending>,
     pub keys_in_flight: bool,
@@ -813,6 +891,7 @@ impl HostRedisState {
             keys_endpoint: None,
             keys_cache_endpoint: None,
             keys: None,
+            key_trees: RefCell::default(),
             keys_running: None,
             keys_pending: None,
             keys_in_flight: false,
@@ -1016,17 +1095,17 @@ pub struct HostContainerCaptureRequest {
     pub failure_fallback: String,
 }
 
-pub struct HostContainerCaptureDelivery {
+pub struct HostContainerCaptureDelivery<T = HostCommandOutput> {
     pub request: HostContainerCaptureRequest,
-    pub result: Result<HostCommandOutput, ()>,
+    pub result: Result<T, ()>,
 }
 
 pub struct HostContainerTextDialog {
     pub title: String,
-    pub output: Option<Arc<zeroize::Zeroizing<String>>>,
+    pub output: Option<Arc<CapturedLines>>,
     pub error: Option<String>,
     pub loading: bool,
-    pub scroll_handle: gpui::ScrollHandle,
+    pub scroll_handle: gpui::UniformListScrollHandle,
 }
 
 #[derive(Clone, Copy)]
@@ -1051,7 +1130,7 @@ pub struct HostContainerState {
     pub selected_instance_id: Option<String>,
     pub snapshot_connection_id: Option<String>,
     pub(crate) snapshot_inventory_at: Option<u64>,
-    pub snapshot: Option<oxideterm_connection_monitor::container::ContainerSnapshot>,
+    pub snapshot: Option<Arc<oxideterm_connection_monitor::container::ContainerSnapshot>>,
     pub snapshot_running: bool,
     pub tab: HostContainerTab,
     pub confirm: Option<HostToolConfirmState<HostContainerConfirmRequest>>,
@@ -1071,8 +1150,8 @@ pub struct HostContainerState {
     /// User-chosen capture dialog size, kept across openings.
     pub text_dialog_size: (f32, f32),
     pub text_dialog_resize: Option<HostToolsDialogResizeDrag>,
-    /// In-flight image search; results land in the open input dialog.
-    pub stats: Option<Vec<oxideterm_connection_monitor::container::ContainerStat>>,
+    pub stats: Option<Arc<[oxideterm_connection_monitor::container::ContainerStat]>>,
+    pub(crate) stats_at: Option<u64>,
     pub stats_running: bool,
     /// Read failure for the stats tab, kept apart from the table so an error
     /// does not render as an empty result.
@@ -1091,6 +1170,7 @@ pub struct HostContainerState {
     /// One virtual list serves every inventory tab.
     pub list_state: ListState,
     pub list_cache: std::cell::RefCell<VirtualListSignatureCache>,
+    pub(crate) rows: RefCell<crate::health::container::rows::Cache>,
     pub(crate) capture_epoch: u64,
     pub(crate) discovery_generation: u64,
 }
@@ -1121,6 +1201,7 @@ impl HostContainerState {
                 HOST_CONTAINER_CAPTURE_DIALOG_DEFAULT_HEIGHT,
             ),
             text_dialog_resize: None,
+            stats_at: None,
             stats: None,
             stats_running: false,
             stats_error: None,
@@ -1136,6 +1217,7 @@ impl HostContainerState {
                 ListAlignment::Top,
                 TauriVirtualListSpec::new(px(88.0), 6),
             ),
+            rows: Default::default(),
             list_cache: std::cell::RefCell::new(VirtualListSignatureCache::default()),
             capture_epoch: 0,
             discovery_generation: 0,
@@ -1242,7 +1324,7 @@ pub struct HostLogsState {
     pub expanded_index: Option<usize>,
     pub preset: LogPreset,
     pub snapshot_connection_id: Option<String>,
-    pub snapshot: Option<ResourceLogSnapshot>,
+    pub snapshot: Option<Arc<ResourceLogSnapshot>>,
     pub running: Option<HostLogSnapshotRequest>,
     pub snapshot_in_flight: bool,
     pub list_state: ListState,
@@ -1661,7 +1743,7 @@ impl HostToolsTextInput {
 pub struct HostTmuxState {
     pub(crate) mux: super::multiplexer::MuxPanel,
     pub snapshot_connection_id: Option<String>,
-    pub snapshot: Option<ResourceTmuxSnapshot>,
+    pub snapshot: Option<Arc<ResourceTmuxSnapshot>>,
     pub snapshot_running: Option<HostTmuxSnapshotRequest>,
     pub snapshot_in_flight: bool,
     pub last_error: Option<String>,
@@ -1877,6 +1959,10 @@ impl HostToolsVisibility {
         }
     }
 
+    pub(crate) fn canvas_is_visible(self) -> bool {
+        self.is_visible() && self != Self::VisibleSidebar
+    }
+
     pub fn sidebar_is_visible(self) -> bool {
         matches!(
             self,
@@ -1992,7 +2078,7 @@ pub struct HostGpuViewState {
     #[cfg(not(target_family = "wasm"))]
     pub sampling_task: Option<GpuSamplingTask>,
     pub snapshot_connection_id: Option<String>,
-    pub snapshot: Option<GpuSnapshot>,
+    pub snapshot: Option<Arc<GpuSnapshot>>,
     pub expanded_uuid: Option<String>,
     pub list_state: ListState,
     pub list_cache: RefCell<VirtualListSignatureCache>,

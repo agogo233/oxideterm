@@ -274,18 +274,11 @@ impl WorkspaceApp {
         let ai = settings.ai.enabled;
         let unread = self.rails.left.hidden()
             && !notices.dnd_enabled
-            && notices.unread_count != 0
-            && notices.entries.iter().any(|entry| {
-                let duplicate = ai
-                    && entry.kind == WorkspaceNotificationKind::Agent
-                    && entry.dedupe_key.as_deref().is_some_and(|key| {
-                        key.starts_with("agent-attention:")
-                            && (key.ends_with(":ai.agents.approval")
-                                || key.ends_with(":ai.questions.waiting"))
-                    });
-                !duplicate
-                    && entry.status == oxideterm_notification_center::NotificationStatus::Unread
-            });
+            && (if ai {
+                notices.unread_without_agent_prompts
+            } else {
+                notices.unread_count
+            }) != 0;
         ShellEnvironment {
             swap_sidebars: settings.sidebar_ui.swap_sidebars,
             attention: [
@@ -305,7 +298,7 @@ impl WorkspaceApp {
             chrome_locked: self.onboarding_disclaimer_locked(),
             chrome_background: self.workspace_chrome_background(self.tokens.ui.shell_bg()),
             divider: self.workspace_chrome_divider(),
-            left_divider: self.workspace_divider_color(self.tokens.ui.border, 0x40),
+            left_divider: self.workspace_chrome_divider(),
         }
     }
 

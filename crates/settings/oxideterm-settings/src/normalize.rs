@@ -1130,6 +1130,13 @@ pub fn sanitize_settings_value(raw: Value) -> Result<SanitizedSettings> {
     );
     sanitize_enum(
         &mut settings,
+        &["appearance", "uiStyle"],
+        &["classic", "modern"],
+        "classic",
+        &mut validation_warnings,
+    );
+    sanitize_enum(
+        &mut settings,
         &["appearance", "cornerStyle"],
         &["circular", "continuous"],
         "circular",

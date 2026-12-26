@@ -74,6 +74,20 @@ impl WorkspaceApp {
         if !snapshot.supports_suggestions() {
             return Vec::new();
         }
+        if mode == CompactSuggestionMode::Automatic
+            && self
+                .settings_store
+                .settings()
+                .terminal
+                .command_bar
+                .smart_completion
+        {
+            oxideterm_gpui_terminal_tools::TerminalTools::refresh_fig_specs(
+                self.terminal_tools.clone(),
+                self.settings_store.path(),
+                cx,
+            );
+        }
         let draft = self
             .terminal_command_sender
             .read(cx)
@@ -700,6 +714,12 @@ impl CompactHost for WorkspaceApp {
         let focused = sender.compact_focused();
         let suggestion_mode = sender.compact_suggestion_mode();
         let suggestion_highlighted = sender.compact_suggestion_highlighted();
+        if !focused
+            || suggestion_mode != CompactSuggestionMode::History
+            || !snapshot.supports_suggestions()
+        {
+            self.terminal_tools.read(cx).release_history_search();
+        }
         let suggestions = if focused {
             self.terminal_command_sender_compact_suggestions(snapshot, suggestion_mode, cx)
         } else {

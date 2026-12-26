@@ -1,7 +1,7 @@
 // Copyright (C) 2026 AnalyseDeCircuit
 // SPDX-License-Identifier: GPL-3.0-only
 
-use crate::{FileInfo, FileType, encode_to_encoding};
+use crate::{FileInfo, FileType};
 use oxideterm_preview::{TextLineEnding, restore_text_line_endings};
 use oxideterm_topology::NodeId;
 use zeroize::Zeroizing;
@@ -31,7 +31,7 @@ pub struct SftpFileEntry {
 #[derive(Clone, Debug)]
 pub struct RemoteSftpListing {
     pub cwd: String,
-    pub files: Vec<SftpFileEntry>,
+    pub files: std::sync::Arc<Vec<SftpFileEntry>>,
 }
 
 pub fn remote_listing_from_file_infos(cwd: String, entries: Vec<FileInfo>) -> RemoteSftpListing {
@@ -65,7 +65,10 @@ pub fn remote_listing_from_file_infos(cwd: String, entries: Vec<FileInfo>) -> Re
             file.name.to_lowercase(),
         )
     });
-    RemoteSftpListing { cwd, files }
+    RemoteSftpListing {
+        cwd,
+        files: std::sync::Arc::new(files),
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -81,17 +84,20 @@ pub fn encode_preview_text<'a>(
     text: &str,
     encoding: &'a str,
     line_ending: TextLineEnding,
-) -> (Zeroizing<Vec<u8>>, &'a str) {
+    bom: bool,
+) -> Option<(Zeroizing<Vec<u8>>, &'a str)> {
     let encoding = if encoding.trim().is_empty() {
         "UTF-8"
     } else {
         encoding
     };
-    let restored = Zeroizing::new(restore_text_line_endings(text, line_ending));
-    (
-        Zeroizing::new(encode_to_encoding(&restored, encoding)),
+    let restored = (line_ending != TextLineEnding::Lf)
+        .then(|| Zeroizing::new(restore_text_line_endings(text, line_ending)));
+    let source = restored.as_ref().map_or(text, |value| value.as_str());
+    Some((
+        oxideterm_preview::encode_preview_bytes(source, encoding, bom)?,
         encoding,
-    )
+    ))
 }
 
 /// Identifies the remote endpoint without implying NodeRouter ownership.

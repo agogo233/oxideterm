@@ -1215,31 +1215,38 @@ fn service_snapshot_actions_and_logs_are_entity_owned_and_redacted(cx: &mut Test
     });
     let secret_marker = "Bearer should-not-reach-service-state";
 
+    let mut details = SnapshotDetails::default();
+    let delivery = HostServiceSnapshotDelivery {
+        request: snapshot_request,
+        result: Ok(SshCommandOutput {
+            stdout: secret_marker.into(),
+            stderr: secret_marker.into(),
+            exit_code: Some(1),
+            truncated: false,
+        }),
+    }
+    .prepare(&mut details);
     sender
-        .send(super::delivery::HostToolsReliableDelivery::ServiceSnapshot(
-            HostServiceSnapshotDelivery {
-                request: snapshot_request,
-                result: Ok(SshCommandOutput {
-                    stdout: secret_marker.to_string(),
-                    stderr: secret_marker.to_string(),
-                    exit_code: Some(1),
-                    truncated: false,
-                }),
-            },
-        ))
+        .send_observed(
+            details,
+            super::delivery::HostToolsReliableDelivery::ServiceSnapshot(delivery),
+        )
         .unwrap();
     let mut details = SnapshotDetails::default();
     details.record_status(Some(Some(9)));
     sender
         .send_observed(
             details,
-            super::delivery::HostToolsReliableDelivery::ServiceLogs(HostServiceLogsDelivery {
-                request: HostServiceLogsRequest {
-                    generation: 0,
-                    ..logs_request.clone()
-                },
-                result: Err(()),
-            }),
+            super::delivery::HostToolsReliableDelivery::ServiceLogs(
+                HostServiceLogsDelivery {
+                    request: HostServiceLogsRequest {
+                        generation: 0,
+                        ..logs_request.clone()
+                    },
+                    result: Err(()),
+                }
+                .prepare(),
+            ),
         )
         .unwrap();
     cx.run_until_parked();
@@ -1252,15 +1259,18 @@ fn service_snapshot_actions_and_logs_are_entity_owned_and_redacted(cx: &mut Test
     sender
         .send_observed(
             details,
-            super::delivery::HostToolsReliableDelivery::ServiceLogs(HostServiceLogsDelivery {
-                request: logs_request,
-                result: Ok(SshCommandOutput {
-                    stdout: secret_marker.to_string(),
-                    stderr: secret_marker.to_string(),
-                    exit_code: Some(7),
-                    truncated: false,
-                }),
-            }),
+            super::delivery::HostToolsReliableDelivery::ServiceLogs(
+                HostServiceLogsDelivery {
+                    request: logs_request.clone(),
+                    result: Ok(SshCommandOutput {
+                        stdout: secret_marker.to_string(),
+                        stderr: secret_marker.to_string(),
+                        exit_code: Some(7),
+                        truncated: false,
+                    }),
+                }
+                .prepare(),
+            ),
         )
         .unwrap();
     cx.run_until_parked();
@@ -1294,6 +1304,43 @@ fn service_snapshot_actions_and_logs_are_entity_owned_and_redacted(cx: &mut Test
     entity.update(cx, |entity, cx| {
         entity.dismiss_service_logs_dialog(cx);
         assert!(entity.dialog_failure.is_none());
+    });
+    let reply = HostServiceLogsDelivery {
+        request: logs_request.clone(),
+        result: Ok(SshCommandOutput {
+            stdout: format!("{}界{}", "a".repeat(512), "\n".repeat(4001) + "tail"),
+            stderr: String::new(),
+            exit_code: Some(0),
+            truncated: true,
+        }),
+    }
+    .prepare();
+    let lines = reply.result.unwrap();
+    assert!(lines.truncated);
+    assert_eq!(lines.line(1), "界");
+    assert_eq!(lines.line(lines.len() - 1), "tail");
+    let (sent, closed) = tokio::sync::oneshot::channel::<()>();
+    let task = runtime.spawn(async move {
+        let _keep = sent;
+        std::future::pending::<()>().await;
+    });
+    entity.update(cx, |host, cx| {
+        host.host_services.logs_dialog = Some(HostServiceLogsDialog {
+            request: logs_request.clone(),
+            output: None,
+            error: None,
+            loading: true,
+        });
+        host.host_services.logs_task = Some(task);
+        host.dismiss_service_logs_dialog(cx);
+    });
+    runtime.block_on(async {
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), closed)
+                .await
+                .expect("closing logs must cancel the capture")
+                .is_err()
+        );
     });
 
     let action_request = HostServiceActionRequest {
@@ -2212,7 +2259,7 @@ fn disabling_containers_cancels_discovery_and_rejects_late_inventory(cx: &mut Te
         entity.host_container.snapshot_running = true;
         entity.host_container.registries_running = true;
         entity.host_container.stats_running = true;
-        entity.host_container.stats = Some(vec![]);
+        entity.host_container.stats = Some(Arc::default());
         entity.host_container.stats_error = Some("previous failure".into());
 
         let output = "===CONTAINER_DISCOVER===\nINST\tDOCKER\tCLI\t\t28.0.1\t0\n===CONTAINER_DISCOVER_END===";
@@ -2247,7 +2294,7 @@ fn disabling_containers_cancels_discovery_and_rejects_late_inventory(cx: &mut Te
             result: Ok(SshCommandOutput {
                 stdout: output.into(), stderr: String::new(), exit_code: Some(0), truncated: false,
             }),
-        }, cx);
+        }.prepare(&mut Default::default()), cx);
         assert!(entity.host_container.discovery.is_none());
         assert!(!entity.host_container.snapshot_running);
         entity.request_container_discovery_if_needed(cx);
@@ -2288,7 +2335,7 @@ fn disabling_containers_cancels_discovery_and_rejects_late_inventory(cx: &mut Te
                 exit_code: Some(0),
                 truncated: false,
             }),
-        }, cx);
+        }.prepare(&mut Default::default()), cx);
         let state = &entity.host_container;
         assert!(state.snapshot.is_none() && state.snapshot_connection_id.is_none());
         assert!(state.selected_instance_id.is_none());
@@ -2379,7 +2426,7 @@ fn disabling_containers_retires_a_running_text_capture_dialog(cx: &mut TestAppCo
                     exit_code: Some(0),
                     truncated: false,
                 }),
-            },
+            }.prepare(&mut Default::default()),
             cx,
         );
         let dialog = entity.host_container.text_dialog.as_ref().unwrap();
@@ -2393,7 +2440,7 @@ fn disabling_containers_retires_a_running_text_capture_dialog(cx: &mut TestAppCo
             cx,
         );
         entity.finish_host_container_capture(
-            HostContainerCaptureDelivery { request: replaced, result: Err(()) }, cx,
+            HostContainerCaptureDelivery { request: replaced, result: Err(()) }.prepare(&mut Default::default()), cx,
         );
         assert!(entity.container_text_dialog().unwrap().loading);
         let mut request = entity.host_container.text_dialog_running.clone().unwrap();
@@ -2408,7 +2455,7 @@ fn disabling_containers_retires_a_running_text_capture_dialog(cx: &mut TestAppCo
                     exit_code: Some(1),
                     truncated: false,
                 }),
-            },
+            }.prepare(&mut Default::default()),
             cx,
         );
         let dialog = entity.container_text_dialog().unwrap();
@@ -2434,10 +2481,7 @@ fn paused_container_snapshot_keeps_diagnostics_until_cancelled(cx: &mut TestAppC
         host.host_container.selected_instance_id = Some(instance.id());
         let mut details = SnapshotDetails::default();
         details.ssh.channel = Some(oxideterm_ssh::SshCommandChannel::PtyShell);
-        host.reliable_delivery_tx
-            .send_observed(
-                details,
-                HostToolsReliableDelivery::ContainerCapture(HostContainerCaptureDelivery {
+        let delivery=HostContainerCaptureDelivery {
                     request: HostContainerCaptureRequest {
                         connection_id: "alpha".into(),
                         instance_id: Some(instance.id()),
@@ -2453,7 +2497,8 @@ fn paused_container_snapshot_keeps_diagnostics_until_cancelled(cx: &mut TestAppC
                         exit_code: Some(0),
                         truncated: false,
                     }),
-                }),
+                }.prepare(&mut details);
+host.reliable_delivery_tx.send_observed(details,HostToolsReliableDelivery::ContainerCapture(delivery),
             )
             .unwrap();
     });
@@ -2499,7 +2544,8 @@ fn failed_container_discovery_is_silent_and_one_shot_until_refreshed(cx: &mut Te
                     failure_fallback: "detection failed".into(),
                 },
                 result: Err(()),
-            },
+            }
+            .prepare(&mut Default::default()),
             cx,
         );
         assert!(entity.host_container.discovery.is_none());
@@ -2555,7 +2601,8 @@ fn failed_container_discovery_is_silent_and_one_shot_until_refreshed(cx: &mut Te
                     exit_code: Some(127),
                     truncated: false,
                 }),
-            },
+            }
+            .prepare(&mut Default::default()),
             cx,
         );
         assert!(entity.host_container.discovery.is_none());
@@ -2642,7 +2689,7 @@ fn failed_container_discovery_is_silent_and_one_shot_until_refreshed(cx: &mut Te
                     failure_fallback: "detection failed".into(),
                 },
                 result: Err(()),
-            },
+            }.prepare(&mut Default::default()),
             cx,
         );
     });
@@ -2692,7 +2739,7 @@ fn closing_container_connection_resets_discovery_and_rejects_old_deliveries(
         entity.host_container.snapshot = Some(Default::default());
         entity.host_container.snapshot_connection_id = Some(connection_id.clone());
         entity.host_container.snapshot_running = true;
-        entity.host_container.stats = Some(Vec::new());
+        entity.host_container.stats = Some(Arc::default());
         entity.host_container.stats_error = Some("stale stats".into());
         entity.host_container.stats_running = true;
         entity.host_container.registries = Some(Vec::new());
@@ -2729,7 +2776,7 @@ fn closing_container_connection_resets_discovery_and_rejects_old_deliveries(
                     exit_code: Some(0),
                     truncated: false,
                 }),
-            },
+            }.prepare(&mut Default::default()),
             cx,
         );
         assert!(entity.host_container.discovery.is_none());
@@ -2838,6 +2885,15 @@ fn connection_selector_lists_and_selects_local_after_ssh(cx: &mut TestAppContext
             "Production (host.example)"
         );
         options[2].host = "host.example".into();
+        let labels = ConnectionLabelIndex::new(&options);
+        assert_eq!(
+            labels.display(&options[0]),
+            "Production (alice@host.example:22)"
+        );
+        assert_eq!(
+            labels.display(&options[2]),
+            "Production (alice@host.example:2222)"
+        );
         assert_eq!(
             monitor_connection_display_label(&options[2], &options),
             "Production (alice@host.example:2222)"
@@ -3051,6 +3107,10 @@ fn connection_selector_stays_in_the_title_bar_and_overlays_the_page(cx: &mut Tes
     let login_hint = "若登录后还需选择账号或主机，可在「编辑连接」中添加「登录动作 (Expect / Send)」，然后重新连接。";
     assert!(window.debug_bounds("host-monitor-probe-details").is_none());
     assert!(window.debug_bounds(login_hint).is_none());
+    assert!(
+        toggle.top() >= content.top() && toggle.bottom() <= content.bottom(),
+        "{toggle:?} {content:?}"
+    );
     window.simulate_click(toggle.center(), gpui::Modifiers::default());
     let details = window.debug_bounds("host-monitor-probe-details").unwrap();
     let hint = window.debug_bounds(login_hint).unwrap();

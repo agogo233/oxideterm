@@ -191,7 +191,7 @@ impl BarView {
 
     pub(super) fn render_terminal_git_chip(
         &self,
-        snapshot: oxideterm_environment::GitRepositorySnapshot,
+        snapshot: &oxideterm_environment::GitRepositorySnapshot,
         cx: &mut Context<BarEvents>,
     ) -> AnyElement {
         let label = if snapshot.branch.is_detached() {
@@ -213,7 +213,7 @@ impl BarView {
         let foreground = if active {
             rgb(theme.accent)
         } else {
-            rgb(theme.success)
+            rgb(theme.text_secondary)
         };
         let mut trailing: Vec<AnyElement> = Vec::new();
         if ahead > 0 {
@@ -314,18 +314,18 @@ impl BarView {
 
     pub(super) fn render_terminal_project_chip(
         &self,
-        snapshot: ProjectSnapshot,
+        snapshot: &ProjectSnapshot,
         cx: &mut Context<BarEvents>,
     ) -> AnyElement {
         let theme = self.tokens.ui;
         let active = self.terminal.read(cx).project_panel_open();
         let workspace = cx.entity();
         let label = snapshot.display_label();
-        let task_count = snapshot.tasks().len();
+        let task_count = snapshot.task_count();
         let foreground = if active {
             rgb(theme.accent)
         } else {
-            rgb(theme.info)
+            rgb(theme.text_secondary)
         };
         let mut trailing: Vec<AnyElement> = Vec::new();
         if task_count > 0 {
@@ -349,7 +349,9 @@ impl BarView {
                     .border_color(rgba(0x00000000))
                     .background_color(rgba(0x00000000))
                     .text_color(foreground)
-                    .hover_background_color(rgba((theme.info << 8) | 0x26)),
+                    .hover_background_color(oxideterm_gpui_ui::control_soft_hover_color(
+                        &self.tokens,
+                    )),
                 Some(Self::render_lucide_icon(
                     LucideIcon::ListChecks,
                     12.0,

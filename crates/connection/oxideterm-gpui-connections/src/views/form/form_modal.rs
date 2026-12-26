@@ -675,9 +675,9 @@ impl ConnectionFormView {
                 .w_full()
                 .h(px(40.0))
                 .px(px(studio_layout.content_padding_x - 6.0))
-                .bg(rgb(theme.bg_elevated))
+                .bg(rgb(theme.bg_panel))
                 .border_b_1()
-                .border_color(rgba((theme.border << 8) | 0xb3))
+                .border_color(oxideterm_gpui_ui::chrome_seam_color(&self.tokens, false))
                 .flex()
                 .flex_row()
                 .items_center()
@@ -1938,7 +1938,12 @@ impl ConnectionFormView {
                                                     .gap(px(self.tokens.metrics.modal_section_gap))
                                                     .when(shows_icon_field, |col| {
                                                         col.child(self.render_connection_appearance_options(cx))
-                                                            .child(div().h(px(1.0)).bg(rgb(theme.border)))
+                                                            .child(div().h(px(1.0)).bg(
+                                                                oxideterm_gpui_ui::hairline_divider_color(
+                                                                    &self.tokens,
+                                                                    false,
+                                                                ),
+                                                            ))
                                                     })
                                                     .child(self.render_connection_notes_fields(&form.notes, cx))
                                                     .into_any_element(),
@@ -2273,10 +2278,10 @@ impl ConnectionFormView {
             .i18n
             .t("sessions.saved_next_hop.description")
             .replace("{{host}}", &parent_title);
-        let connections = self.environment.connections.clone();
+        let connections = &self.environment.connections;
         let has_connections = !connections.is_empty();
         let mut list = div().flex().flex_col().gap(px(4.0));
-        for connection in connections {
+        for connection in connections.iter() {
             list = list.child(self.render_drill_saved_next_hop_row(
                 parent_node_id.clone(),
                 connection,
@@ -2336,7 +2341,7 @@ impl ConnectionFormView {
     fn render_drill_saved_next_hop_row(
         &self,
         parent_node_id: oxideterm_ssh::NodeId,
-        connection: oxideterm_connections::ConnectionInfo,
+        connection: &oxideterm_connections::ConnectionInfo,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = self.tokens.ui;
@@ -2380,7 +2385,7 @@ impl ConnectionFormView {
                             .text_size(px(self.tokens.metrics.ui_text_xs))
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(rgb(theme.text))
-                            .child(connection.name),
+                            .child(connection.name.clone()),
                     )
                     .child(
                         div()

@@ -29,7 +29,11 @@ impl IdeSurface {
                             self.labels.status_line,
                             pos.line + 1,
                             self.labels.status_column,
-                            pos.column + 1
+                            editor
+                                .buffer()
+                                .grapheme_column(editor.cursor().selection().head)
+                                .unwrap_or(pos.column)
+                                + 1
                         )
                     });
                 let language = editor
@@ -85,7 +89,10 @@ impl IdeSurface {
             .items_center()
             .justify_between()
             .border_t_1()
-            .border_color(rgb(self.tokens.ui.border))
+            .border_color(oxideterm_gpui_ui::chrome_seam_color(
+                &self.tokens,
+                self.runtime_settings.background_active,
+            ))
             .bg(if self.runtime_settings.background_active {
                 rgba((self.tokens.ui.bg_panel << 8) | IDE_BG_ACTIVE_THEME_ALPHA)
             } else {

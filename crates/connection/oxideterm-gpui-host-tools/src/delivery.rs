@@ -44,11 +44,13 @@ pub(crate) enum HostToolsReliableDelivery {
     // crosses the typed GPUI event boundary or a Debug formatter.
     ProcessAction(HostProcessActionDelivery),
     DockerAction(HostDockerActionDelivery),
-    ContainerCapture(HostContainerCaptureDelivery),
+    ContainerCapture(HostContainerCaptureDelivery<crate::health::container::ContainerPayload>),
     ContainerAction(HostContainerConfirmDelivery),
-    ServiceSnapshot(HostServiceSnapshotDelivery),
+    ServiceSnapshot(
+        HostServiceSnapshotDelivery<oxideterm_connection_monitor::ResourceServiceSnapshot>,
+    ),
     ServiceAction(HostServiceActionDelivery),
-    ServiceLogs(HostServiceLogsDelivery),
+    ServiceLogs(HostServiceLogsDelivery<CapturedLines>),
     TmuxSnapshot(HostTmuxSnapshotDelivery),
     TmuxAction(HostTmuxActionDelivery),
     MuxSnapshot(MuxSnapshotDelivery),
@@ -86,21 +88,10 @@ impl HostToolsReliableDelivery {
         use HostToolsReliableDelivery::*;
         let (output, name, error) = match self {
             LogSnapshot(d) => (&mut d.result, "HOST_LOGS", "__OXIDE_LOG_ERROR__"),
-            ServiceSnapshot(d) => (&mut d.result, "SERVICES", "__OXIDE_SERVICE_ERROR__"),
             TmuxSnapshot(d) => (&mut d.result, "TMUX", "__OXIDE_TMUX_ERROR__"),
             RedisSnapshot(d) => (&mut d.result, "REDIS", "__OXIDE_REDIS_ERROR__"),
             FilesystemSnapshot(d) => (&mut d.result, "FILESYSTEMS", "__OXIDE_FILESYSTEM_ERROR__"),
             PackageSnapshot(d) => (&mut d.result, "PACKAGES", "__OXIDE_PACKAGE_ERROR__"),
-            ContainerCapture(d) => {
-                let section = match d.request.kind {
-                    HostContainerCaptureKind::Discovery => "CONTAINER_DISCOVER",
-                    HostContainerCaptureKind::Snapshot(_) => "CONTAINER",
-                    HostContainerCaptureKind::Stats => "CONTAINER_STATS",
-                    HostContainerCaptureKind::Registries => "CONTAINER_REGISTRIES",
-                    HostContainerCaptureKind::Text { .. } => return,
-                };
-                (&mut d.result, section, "")
-            }
             _ => return,
         };
         details.verify_inventory(output, name, error);
@@ -213,9 +204,7 @@ impl HostToolsReliableDelivery {
     fn discard_replaced_read(&mut self) -> bool {
         use HostToolsReliableDelivery::*;
         let result = match self {
-            ContainerCapture(d) => &mut d.result,
-            ServiceSnapshot(d) => &mut d.result,
-            ServiceLogs(d) => &mut d.result,
+            ContainerCapture(_) | ServiceSnapshot(_) | ServiceLogs(_) => return true,
             TmuxSnapshot(d) => &mut d.result,
             MuxSnapshot(d) => &mut d.result,
             MuxDetail(d) => &mut d.result,
@@ -252,7 +241,17 @@ impl HostToolsEntity {
             while profiler_update_rx.recv().await.is_some() {
                 // This already runs on the foreground executor; do not enqueue
                 // another notification that could accumulate behind slow frames.
-                if weak.update(cx, |_, cx| cx.notify()).is_err() {
+                if weak
+                    .update(cx, |host, cx| {
+                        if host.active_tool() == ContextSidebarTool::Container
+                            && host.visibility.sidebar_is_visible()
+                        {
+                            host.request_container_discovery_if_needed(cx);
+                        }
+                        cx.notify()
+                    })
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -335,7 +334,7 @@ impl HostToolsEntity {
         let gpu_updated = latest_gpu_update.is_some();
         if let Some(update) = latest_gpu_update {
             self.host_gpu.snapshot_connection_id = Some(update.connection_id);
-            self.host_gpu.snapshot = Some(update.snapshot);
+            self.host_gpu.snapshot = Some(Arc::new(update.snapshot));
         }
         if profiler_changed
             && self.active_tool() == ContextSidebarTool::Container

@@ -1,5 +1,6 @@
 {
   "settings_view": {
+    "save_failed": "Impossible d’enregistrer les paramètres. Vérifiez les autorisations du fichier de configuration et du dossier de données.",
     "web_limits": {
       "terminal": "Cette fonction est actuellement réservée au terminal de bureau.",
       "desktop": "Le navigateur ne peut pas modifier les réglages de l’application de bureau ni du système.",
@@ -1082,6 +1083,10 @@
       "density_comfortable_desc": "Espacement équilibré (par défaut)",
       "density_spacious": "Spacieux",
       "density_spacious_desc": "Espacement plus grand, plus d'espace",
+      "ui_style": "Style d'interface",
+      "ui_style_hint": "Basculer entre la disposition classique bord à bord et la feuille d'espace de travail moderne aux coins arrondis.",
+      "ui_style_classic": "Classique",
+      "ui_style_modern": "Moderne",
       "corner_style": "Forme des coins",
       "corner_style_hint": "Choisissez la forme ; le rayon ci-dessous règle la taille.",
       "corner_circular": "Circulaire",

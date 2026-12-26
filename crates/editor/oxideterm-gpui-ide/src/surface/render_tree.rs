@@ -445,6 +445,10 @@ impl IdeSurface {
         let width = self
             .tree_width
             .clamp(IDE_TREE_MIN_WIDTH, IDE_TREE_MAX_WIDTH);
+        let seam = oxideterm_gpui_ui::chrome_seam_color(
+            &self.tokens,
+            self.runtime_settings.background_active,
+        );
         let mut tree = div()
             .debug_selector(|| "ide-tree-panel".into())
             .relative()
@@ -453,13 +457,19 @@ impl IdeSurface {
             .h_full()
             .flex()
             .flex_col()
-            .bg(self.ide_bg(self.tokens.ui.bg, IDE_BG_HALF_ALPHA));
+            .border_r_1()
+            .border_color(seam)
+            .bg(self.ide_bg(self.tokens.ui.shell_bg(), IDE_BG_HALF_ALPHA));
 
-        let Some(snapshot) = self.workspace.snapshot().ok() else {
+        let (Some(root), Some(title)) = (
+            self.workspace.project_root(),
+            self.workspace.project_title(),
+        ) else {
             return tree.into_any_element();
         };
-        let root_location = snapshot.project.root.clone();
-        let root_title = snapshot.project.title.clone();
+        let root = root.clone();
+        let root_location = root.clone();
+        let root_title = title.to_owned();
         let tree_scrollbar_handle = self.tree_scroll_handle.0.borrow().base_handle.clone();
         tree = tree
             .child(
@@ -470,8 +480,10 @@ impl IdeSurface {
                     .items_center()
                     .justify_between()
                     .border_b_1()
-                    .border_color(rgb(self.tokens.ui.border))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .border_color(seam)
+                    .text_size(px(self.tokens.metrics.sidebar_title_font_size))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(self.tokens.ui.text_secondary))
                     .child(
                         div()
                             .min_w_0()
@@ -483,7 +495,7 @@ impl IdeSurface {
                                 IDE_ICON_SIZE,
                                 self.tokens.ui.info,
                             ))
-                            .child(div().truncate().child(snapshot.project.title.clone())),
+                            .child(div().truncate().child(root_title.clone())),
                     )
                     .child({
                         let remote_disabled = !self.remote_actions_ready();
@@ -716,7 +728,7 @@ impl IdeSurface {
                     // Tauri's tree is a native browser scroller over fixed-height
                     // rows. GPUI needs `uniform_list` here to keep the same
                     // trackpad feel without laying out every file on each frame.
-                    .child(self.render_tree_rows(snapshot.project.root, cx))
+                    .child(self.render_tree_rows(root, cx))
                     // UniformList owns the actual scroll range through its base
                     // handle; share that handle so the visible thumb and drag
                     // interaction always follow the virtualized file tree.
@@ -797,28 +809,23 @@ impl IdeSurface {
         }
 
         let row_count = rows.len();
-        let selected = self
-            .workspace
-            .file_tree()
-            .selection()
-            .iter()
-            .cloned()
-            .collect::<HashSet<_>>();
-        let loading_paths = Arc::new(self.loading_paths.clone());
+        let selected = self.workspace.file_tree().selected_locations().clone();
         let tokens = self.tokens;
         let entity = cx.entity();
 
         uniform_list(
             "ide-tree-scroll-content",
             row_count,
-            move |range, _window, _cx| {
+            move |range, _window, cx| {
+                let loading_paths = &entity.read(cx).loading_paths;
                 range
-                    .filter_map(|index| rows.get(index).cloned())
-                    .map(|row| {
+                    .filter(|index| *index < rows.len())
+                    .map(|index| {
                         render_tree_row_virtual(
-                            row,
+                            &rows,
+                            index,
                             &selected,
-                            loading_paths.as_ref(),
+                            loading_paths,
                             &tokens,
                             entity.clone(),
                         )
@@ -843,7 +850,7 @@ impl IdeSurface {
         }
 
         let mut rows = Vec::new();
-        self.push_flattened_tree_rows(root, 0, &mut rows);
+        self.push_flattened_tree_rows(&root, 0, &mut rows);
         // FileTreeState owns a revision counter, so the GPUI surface can keep
         // the expensive flattened tree stable across renders while selection
         // and loading state continue to resolve live per row.
@@ -858,25 +865,25 @@ impl IdeSurface {
 
     fn push_flattened_tree_rows(
         &self,
-        directory: IdeLocation,
+        directory: &IdeLocation,
         depth: usize,
         rows: &mut Vec<TreeRenderRow>,
     ) {
         let children = self
             .workspace
             .file_tree()
-            .children(&directory)
-            .map(|children| children.to_vec())
+            .children(directory)
             .unwrap_or_default();
         for entry in children {
-            let expanded = self.workspace.file_tree().is_expanded(&entry.location);
+            let expanded = matches!(entry.kind, FileKind::Directory)
+                && self.workspace.file_tree().is_expanded(&entry.location);
             rows.push(TreeRenderRow {
                 entry: entry.clone(),
                 depth,
                 expanded,
             });
-            if expanded && matches!(entry.kind, FileKind::Directory) {
-                self.push_flattened_tree_rows(entry.location, depth + 1, rows);
+            if expanded {
+                self.push_flattened_tree_rows(&entry.location, depth + 1, rows);
             }
         }
     }

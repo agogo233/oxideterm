@@ -160,6 +160,13 @@ impl TerminalSessionBackend for LocalPtySession {
         LocalPtySession::set_output_processor(self, processor);
     }
 
+    fn set_manual_recording(
+        &mut self,
+        feed: Option<oxideterm_terminal_recording::RecordingFeed>,
+    ) -> Result<()> {
+        LocalPtySession::set_manual_recording(self, feed)
+    }
+
     fn set_output_capture(&mut self, capture: crate::OutputCapture) {
         LocalPtySession::set_output_capture(self, capture);
     }
@@ -220,7 +227,7 @@ impl TerminalSessionBackend for LocalPtySession {
         LocalPtySession::tmux_local_point(self, col, row)
     }
 
-    fn tmux_state(&self) -> Option<crate::TmuxUiState> {
+    fn tmux_state(&self) -> Option<std::sync::Arc<crate::TmuxUiState>> {
         LocalPtySession::tmux_state(self)
     }
 
