@@ -416,6 +416,7 @@ impl SnapshotDetails {
                     text,
                     cx,
                 )
+                .into_any_element()
             })
             .child(actions)
             .when(expanded && self.failed(), |body| {
