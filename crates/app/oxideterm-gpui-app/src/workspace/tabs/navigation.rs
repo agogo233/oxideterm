@@ -1796,20 +1796,26 @@ mod tests {
                         NodeReadiness::Ready,
                     ),
                 );
-                let mut register_terminal = |ws: &mut WorkspaceApp,
-                                             cx: &mut Context<WorkspaceApp>| {
-                    let session_id = ws.alloc_session_id(cx);
-                    let pane_id = ws.alloc_pane_id(cx);
-                    let pane = cx.new(|cx| {
-                        TerminalPane::new_recording_playback(80, 24, Default::default(), window, cx)
+                let mut register_terminal =
+                    |ws: &mut WorkspaceApp, cx: &mut Context<WorkspaceApp>| {
+                        let session_id = ws.alloc_session_id(cx);
+                        let pane_id = ws.alloc_pane_id(cx);
+                        let pane = cx.new(|cx| {
+                            TerminalPane::new_recording_playback(
+                                80,
+                                24,
+                                Default::default(),
+                                window,
+                                cx,
+                            )
                             .unwrap()
-                    });
-                    ws.register_terminal_pane(pane_id, session_id, pane, window, cx);
-                    assert!(ws.workspace_runtime.update(cx, |runtime, _| {
-                        runtime.register_ssh_terminal_session(session_id, node_id.clone())
-                    }));
-                    session_id
-                };
+                        });
+                        ws.register_terminal_pane(pane_id, session_id, pane, window, cx);
+                        assert!(ws.workspace_runtime.update(cx, |runtime, _| {
+                            runtime.register_ssh_terminal_session(session_id, node_id.clone())
+                        }));
+                        session_id
+                    };
                 let session_id = register_terminal(ws, cx);
 
                 // A pinned panel is an explicit user choice: closing the last

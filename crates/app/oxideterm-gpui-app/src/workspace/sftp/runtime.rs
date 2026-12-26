@@ -105,10 +105,8 @@ impl WorkspaceApp {
         let sidebar = (self.embedded_sftp_node_id.as_ref() == Some(node_id))
             .then_some(self.embedded_sftp_pinned);
         if tab || sidebar.is_some() {
-            self.sftp_reconnect_restore.insert(
-                node_id.clone(),
-                SftpReconnectRestore { tab, sidebar },
-            );
+            self.sftp_reconnect_restore
+                .insert(node_id.clone(), SftpReconnectRestore { tab, sidebar });
         }
     }
 
