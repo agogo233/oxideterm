@@ -3133,17 +3133,6 @@ impl Interactivity {
                     let hitbox = hitbox.clone();
                     let has_aux_click_listeners = !aux_click_listeners.is_empty();
                     move |event: &MouseDownEvent, phase, window, _cx| {
-                        // Temporary CI probe for the host-tools failure-toggle diagnosis.
-                        if std::env::var_os("GPUI_HIT_TEST_PROBE").is_some()
-                            && phase == DispatchPhase::Bubble
-                        {
-                            eprintln!(
-                                "PROBE-MOUSEDOWN hitbox={:?} bounds={:?} hovered={}",
-                                hitbox.id,
-                                hitbox.bounds,
-                                hitbox.is_hovered(window)
-                            );
-                        }
                         if phase == DispatchPhase::Bubble
                             && (event.button == MouseButton::Left || has_aux_click_listeners)
                             && hitbox.is_hovered(window)

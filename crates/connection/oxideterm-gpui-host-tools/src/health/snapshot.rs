@@ -38,10 +38,6 @@ impl SnapshotDetails {
         self.issue.is_some()
     }
 
-    pub(crate) fn is_expanded(&self) -> bool {
-        self.expanded
-    }
-
     pub(crate) fn unrecognized(&mut self) {
         self.issue
             .get_or_insert(SnapshotIssue::Parse("profiler.probe.unrecognized"));
@@ -410,7 +406,10 @@ impl SnapshotDetails {
                     .child(message)
                     .into_any_element()
             } else {
-                host_tools_center_state(
+                // The centered message sits inside the scrollable diagnostic body;
+                // the size_full variant would stretch over the sibling action row
+                // and push it outside the clipped scroll area.
+                host_tools_center_message(
                     "lucide/alert-triangle.svg",
                     tokens.ui.error,
                     message,

@@ -1190,9 +1190,6 @@ fn host_port_filter_chip(active: bool, tokens: &ThemeTokens) -> Div {
 #[cfg(all(test, not(target_family = "wasm")))]
 #[gpui::test]
 fn port_failure_shows_exit_code_only_after_opening_details(cx: &mut gpui::TestAppContext) {
-    // Temporary CI probe: enable the vendored gpui hit-test diagnostics.
-    // Safety: test process startup is single-threaded here; no concurrent env reads.
-    unsafe { std::env::set_var("GPUI_HIT_TEST_PROBE", "1") };
     struct FailedPorts(gpui::Entity<HostToolsEntity>);
     impl gpui::Render for FailedPorts {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1230,7 +1227,7 @@ fn port_failure_shows_exit_code_only_after_opening_details(cx: &mut gpui::TestAp
     });
     let (_, window) = cx.add_window_view(|_, cx| {
         cx.observe(&host, |_, _, cx| cx.notify()).detach();
-        FailedPorts(host.clone())
+        FailedPorts(host)
     });
     window.simulate_resize(gpui::size(px(280.), px(420.)));
     window.update(|w, app| w.draw(app).clear(app));
@@ -1241,23 +1238,6 @@ fn port_failure_shows_exit_code_only_after_opening_details(cx: &mut gpui::TestAp
     let retry = window.debug_bounds("host-tool-failure-refresh").unwrap();
     assert!(toggle.right() <= retry.left());
     window.simulate_click(toggle.center(), gpui::Modifiers::default());
-    window.update(|_, app| {
-        let expanded = host.read(app).host_ports.details.is_expanded();
-        println!("PROBE expanded_after_click={expanded}");
-    });
-    println!(
-        "PROBE toggle_after_click={:?}",
-        window.debug_bounds("host-tool-failure-toggle")
-    );
-    window.update(|w, app| w.draw(app).clear(app));
-    window.update(|_, app| {
-        let expanded = host.read(app).host_ports.details.is_expanded();
-        println!("PROBE expanded_after_draw={expanded}");
-    });
-    println!(
-        "PROBE details_after_draw={:?}",
-        window.debug_bounds(details)
-    );
     assert!(window.debug_bounds(details).is_some());
     let collapse = window.debug_bounds("host-tool-failure-toggle").unwrap();
     window.simulate_click(collapse.center(), gpui::Modifiers::default());
