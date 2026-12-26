@@ -38,6 +38,10 @@ impl SnapshotDetails {
         self.issue.is_some()
     }
 
+    pub(crate) fn is_expanded(&self) -> bool {
+        self.expanded
+    }
+
     pub(crate) fn unrecognized(&mut self) {
         self.issue
             .get_or_insert(SnapshotIssue::Parse("profiler.probe.unrecognized"));

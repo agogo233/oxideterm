@@ -1239,7 +1239,7 @@ fn port_failure_shows_exit_code_only_after_opening_details(cx: &mut gpui::TestAp
     assert!(toggle.right() <= retry.left());
     window.simulate_click(toggle.center(), gpui::Modifiers::default());
     window.update(|_, app| {
-        let expanded = host.read(app).host_ports.details.expanded;
+        let expanded = host.read(app).host_ports.details.is_expanded();
         println!("PROBE expanded_after_click={expanded}");
     });
     println!(
@@ -1247,7 +1247,7 @@ fn port_failure_shows_exit_code_only_after_opening_details(cx: &mut gpui::TestAp
         window.debug_bounds("host-tool-failure-toggle")
     );
     window.update(|w, app| w.draw(app).clear(app));
-    let expanded_after_draw = host.read_with(cx, |host, _| host.host_ports.details.expanded);
+    let expanded_after_draw = host.read_with(cx, |host, _| host.host_ports.details.is_expanded());
     println!("PROBE expanded_after_draw={expanded_after_draw}");
     println!(
         "PROBE details_after_draw={:?}",
