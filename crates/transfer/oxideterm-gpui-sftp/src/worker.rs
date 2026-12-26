@@ -120,15 +120,21 @@ impl SftpWorkspaceEntity {
     pub fn activate_view(&mut self, surface_id: SftpSurfaceId, remote_id: SftpRemoteId) {
         self.restore_transfers = true;
         let surface_changed = self.current_surface_id != Some(surface_id);
+        let remote_changed = self.current_remote_id.as_ref() != Some(&remote_id);
         #[cfg(not(target_family = "wasm"))]
         if self.pair_primary_remote_id.is_some() {
             self.reset_browse(SftpPane::Local);
         }
-        if surface_changed || self.current_remote_id.as_ref() != Some(&remote_id) {
+        if surface_changed || remote_changed {
             #[cfg(not(target_family = "wasm"))]
             self.downloads.cancel();
+            // A surface-only switch keeps the materialized listing; a fresh
+            // load is only needed when the pane is empty or the remote
+            // endpoint actually changed.
             #[cfg(not(target_family = "wasm"))]
-            self.reset_browse(SftpPane::Remote);
+            if remote_changed || self.remote_files.is_empty() {
+                self.reset_browse(SftpPane::Remote);
+            }
             self.sync_browsing = false;
             self.bookmark_menu = None;
             self.action_menu = None;
@@ -142,7 +148,7 @@ impl SftpWorkspaceEntity {
             self.pair_primary_elevated_handle = None;
         }
         self.current_surface_id = Some(surface_id);
-        if self.current_remote_id.as_ref() == Some(&remote_id) {
+        if !remote_changed {
             if surface_changed {
                 // Elevation is scoped to a single SFTP surface; switching between sidebar and tab resets it.
                 self.remote_elevation = None;
@@ -150,11 +156,17 @@ impl SftpWorkspaceEntity {
                 {
                     self.remote_elevated_handle = None;
                 }
-                self.request_local_listing(surface_id);
+                if self.local_files.is_empty() {
+                    self.request_local_listing(surface_id);
+                }
             }
-            // Returning to a hidden view consumes any pending load directly;
-            // no workspace heartbeat is involved.
-            self.request_remote_load();
+            // An already visible listing survives a surface switch without a
+            // refetch. A directory navigation still in flight keeps its
+            // queued load so the new surface re-requests the target path
+            // instead of silently dropping it.
+            if self.remote_files.is_empty() || self.remote_load_inflight {
+                self.request_remote_load();
+            }
             return;
         }
 

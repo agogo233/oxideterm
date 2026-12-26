@@ -127,7 +127,9 @@ pub struct SftpSettings {
     pub external_edit_auto_upload: bool,
     #[serde(default)]
     pub external_edit_conflict_action: SftpExternalEditConflictAction,
-    #[serde(default)]
+    // Existing installations keep their stored value; fresh installs open the
+    // SFTP surface automatically so the panel does not depend on a second click.
+    #[serde(default = "default_true")]
     pub auto_open_on_connect: bool,
     #[serde(default)]
     pub follow_terminal_directory: bool,
@@ -163,7 +165,7 @@ impl Default for SftpSettings {
             external_editors: Vec::new(),
             external_edit_auto_upload: true,
             external_edit_conflict_action: SftpExternalEditConflictAction::Ask,
-            auto_open_on_connect: false,
+            auto_open_on_connect: true,
             follow_terminal_directory: false,
             console_enabled: false,
             presentation: SftpPresentationPreference::Ask,

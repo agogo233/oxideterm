@@ -3,6 +3,24 @@
 
 use super::*;
 use gpui::AppContext;
+
+// Shared by the sibling test modules below; keep one definition at the root.
+fn file_entry(name: &str) -> SftpFileEntry {
+    SftpFileEntry {
+        name: name.to_string(),
+        path: format!("/{name}"),
+        file_type: SftpFileType::File,
+        size_known: true,
+        size: 1,
+        modified: None,
+        permissions: None,
+        owner: None,
+        group: None,
+        is_symlink: false,
+        symlink_target: None,
+    }
+}
+
 #[cfg(test)]
 mod entity_delivery_tests {
     use super::*;
@@ -41,22 +59,6 @@ mod entity_delivery_tests {
             speed: 0,
             state: SftpTransferState::Pending,
             error: None,
-        }
-    }
-
-    fn file_entry(name: &str) -> SftpFileEntry {
-        SftpFileEntry {
-            name: name.to_string(),
-            path: format!("/{name}"),
-            file_type: SftpFileType::File,
-            size_known: true,
-            size: 1,
-            modified: None,
-            permissions: None,
-            owner: None,
-            group: None,
-            is_symlink: false,
-            symlink_target: None,
         }
     }
 
@@ -465,6 +467,46 @@ mod remote_load_state_tests {
         assert!(sftp.start_remote_load(tab, &remote).is_some());
         assert!(!sftp.remote_load_pending);
         assert!(sftp.remote_load_inflight);
+    }
+
+    #[test]
+    fn surface_switch_keeps_materialized_listing_without_refetch() {
+        let mut sftp = SftpWorkspaceEntity::default();
+        let remote = SftpRemoteId::Node(NodeId::new("switch-server"));
+        let tab = SftpSurfaceId::Tab(TabId(1));
+        sftp.activate_view(SftpSurfaceId::Sidebar, remote.clone());
+        sftp.remote_files = vec![file_entry("kept.txt")];
+        sftp.local_files = vec![file_entry("local.txt")];
+        sftp.remote_load_pending = false;
+        sftp.remote_load_inflight = false;
+        let generation = sftp.view_generation;
+
+        // A surface-only switch must keep the visible listing and paths.
+        sftp.activate_view(tab, remote.clone());
+        assert!(
+            sftp.start_remote_load(tab, &remote).is_none(),
+            "a materialized listing must not be re-fetched on a surface switch"
+        );
+        assert!(!sftp.remote_load_pending);
+        assert_eq!(sftp.remote_files[0].name, "kept.txt");
+        assert_eq!(sftp.local_files[0].name, "local.txt");
+        assert_eq!(sftp.view_generation, generation);
+
+        // An in-flight directory navigation stays queued across the switch
+        // instead of being silently dropped with its stale-surface result.
+        sftp.remote_load_inflight = true;
+        sftp.activate_view(SftpSurfaceId::Sidebar, remote.clone());
+        assert!(
+            sftp.remote_load_pending,
+            "an in-flight navigation must survive a surface switch"
+        );
+
+        // An empty pane still asks for a fresh load when the surface switches.
+        sftp.remote_files.clear();
+        sftp.remote_load_inflight = false;
+        sftp.remote_load_pending = false;
+        sftp.activate_view(SftpSurfaceId::Sidebar, remote.clone());
+        assert!(sftp.start_remote_load(SftpSurfaceId::Sidebar, &remote).is_some());
     }
 
     #[test]

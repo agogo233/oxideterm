@@ -469,6 +469,9 @@ impl WorkspaceApp {
                 .read(cx)
                 .ssh_terminal_session_ids_for_node(&node_id)
                 .is_empty()
+            // A pinned panel is an explicit user choice that outlives the
+            // terminal sessions; only the user's own close may retire it.
+            && !self.embedded_sftp_pinned
         {
             self.close_embedded_sftp_for_node(&node_id, cx);
         }
@@ -638,6 +641,8 @@ impl WorkspaceApp {
         // terminal session id. Keep SFTP/forwards tabs from surviving as orphaned
         // node-scoped surfaces after an explicit disconnect.
         for affected_node_id in &nodes_to_disconnect {
+            // An explicit disconnect ends the surface contract: no auto-restore.
+            self.drop_sftp_reconnect_restore(affected_node_id);
             self.close_tabs_for_node(affected_node_id, window, cx);
         }
         let disconnected_nodes = self.workspace_runtime.update(cx, |runtime, cx| {
@@ -1745,6 +1750,8 @@ fn physical_sidebar_widths(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspace::session_manager::tests::isolated_workspace_fixture;
+    use gpui::TestAppContext;
 
     #[test]
     fn focusing_terminal_selects_and_expands_its_node() {
@@ -1756,6 +1763,76 @@ mod tests {
 
         assert_eq!(active_node_id, Some(node_id.clone()));
         assert!(expanded_node_ids.contains(&node_id));
+    }
+
+    #[gpui::test]
+    async fn pinned_embedded_sftp_survives_the_last_terminal_close(cx: &mut TestAppContext) {
+        let Some(_dir) = isolated_workspace_fixture(cx, "OXIDETERM_SFTP_PINNED_TERMINAL_DIR")
+        else {
+            return;
+        };
+        cx.executor().allow_parking();
+        let (shell, cx) = cx.add_window_view(|window, cx| {
+            let ws = cx.new(|cx| WorkspaceApp::new(window, cx, None, None).unwrap());
+            ws.update(cx, |ws, _| ws.tokens.motion.enabled = false);
+            WorkspaceWindowShell::new(ws, window, cx)
+        });
+        let ws = shell.read_with(cx, |shell, _| shell.session_entity());
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                let node_id = NodeId::new("pinned-sftp-node");
+                let mut config = SshConfig::default();
+                config.host = "pinned-sftp.invalid".into();
+                // The node must exist in the router before the sidebar surface
+                // can pass the SFTP tool policy gate.
+                ws.node_router.upsert_node(node_id.clone(), config.clone());
+                ws.ssh_nodes.insert(
+                    node_id.clone(),
+                    WorkspaceSshNode::new(
+                        None,
+                        &config,
+                        "Pinned SFTP".into(),
+                        Vec::new(),
+                        NodeReadiness::Ready,
+                    ),
+                );
+                let register_terminal = |ws: &mut WorkspaceApp| {
+                    let session_id = ws.alloc_session_id(cx);
+                    let pane_id = ws.alloc_pane_id(cx);
+                    let pane = cx.new(|cx| {
+                        TerminalPane::new_recording_playback(
+                            80,
+                            24,
+                            Default::default(),
+                            window,
+                            cx,
+                        )
+                        .unwrap()
+                    });
+                    ws.register_terminal_pane(pane_id, session_id, pane, window, cx);
+                    assert!(ws.workspace_runtime.update(cx, |runtime, _| {
+                        runtime.register_ssh_terminal_session(session_id, node_id.clone())
+                    }));
+                    session_id
+                };
+                let session_id = register_terminal(ws);
+
+                // A pinned panel is an explicit user choice: closing the last
+                // terminal of the node must not retire it.
+                ws.open_sftp_sidebar_surface(node_id.clone(), None, cx);
+                ws.embedded_sftp_pinned = true;
+                ws.unregister_ssh_terminal_session(session_id, cx);
+                assert_eq!(ws.embedded_sftp_node_id.as_ref(), Some(&node_id));
+                assert!(ws.embedded_sftp_pinned);
+
+                // An unpinned panel still closes with its last terminal.
+                let follow_session = register_terminal(ws);
+                ws.embedded_sftp_pinned = false;
+                ws.unregister_ssh_terminal_session(follow_session, cx);
+                assert_eq!(ws.embedded_sftp_node_id, None);
+                assert!(!ws.embedded_sftp_pinned);
+            })
+        });
     }
 
     #[test]

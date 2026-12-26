@@ -1236,6 +1236,7 @@ impl WorkspaceApp {
             embedded_sftp_node_id: None,
             embedded_sftp_pinned: false,
             sftp_presentation_request: None,
+            sftp_reconnect_restore: HashMap::new(),
             ide_workspace,
             _ide_workspace_subscription: ide_workspace_subscription,
             knowledge_workspace,

@@ -314,6 +314,16 @@ struct TabRenameDialog {
     draft: String,
 }
 
+/// SFTP surfaces a node had open before a passive disconnect, so an
+/// automatic reconnect can bring them back without asking the user again.
+#[derive(Clone, Copy, Debug)]
+struct SftpReconnectRestore {
+    /// The node's SFTP tab was open before the disconnect.
+    tab: bool,
+    /// The embedded sidebar targeted this node; `Some(true)` when it was pinned.
+    sidebar: Option<bool>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::workspace) enum TabCloseConfirm {
     ApplicationQuit,
@@ -554,6 +564,7 @@ pub(crate) struct WorkspaceApp {
     embedded_sftp_node_id: Option<NodeId>,
     embedded_sftp_pinned: bool,
     sftp_presentation_request: Option<sftp::SftpPresentationRequest>,
+    sftp_reconnect_restore: HashMap<NodeId, SftpReconnectRestore>,
     ide_workspace: Entity<ide::IdeWorkspaceEntity>,
     _ide_workspace_subscription: Subscription,
     knowledge_workspace: oxideterm_gpui_ai::knowledge::workspace::KnowledgeViews,

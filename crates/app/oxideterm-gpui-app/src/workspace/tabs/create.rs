@@ -2075,6 +2075,14 @@ impl WorkspaceApp {
                 cx,
             ) != oxideterm_settings::SftpPresentationPreference::Tab
         {
+            // The requested auto-open was dropped silently; say so instead of
+            // making the panel disappear from the user's point of view.
+            self.push_command_palette_toast(
+                self.i18n.t("sftp.toast.auto_open_skipped"),
+                None,
+                TerminalNoticeVariant::Warning,
+                cx,
+            );
             return;
         }
         let terminal_tab_id = self

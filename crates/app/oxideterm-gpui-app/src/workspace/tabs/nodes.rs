@@ -168,6 +168,9 @@ impl WorkspaceApp {
             .invalidate_disconnected_nodes(&removed_nodes);
         for node_id in &removed_nodes {
             self.remove_ssh_node_record(node_id);
+            // A removed node will never reconnect: its pending SFTP surface
+            // snapshot must not outlive the record.
+            self.drop_sftp_reconnect_restore(node_id);
             self.saved_ssh_nodes
                 .retain(|_, saved_node_id| saved_node_id != node_id);
         }
@@ -259,6 +262,9 @@ impl WorkspaceApp {
                         };
                     }
                     self.rebind_sftp_surfaces_for_node(&node_id, cx);
+                    // A passive disconnect may have retired the node's SFTP
+                    // surfaces; bring the snapshotted ones back.
+                    self.restore_sftp_surfaces_for_reconnect(&node_id, cx);
                     self.notify_sftp_consoles_for_node(&node_id, true);
                     self.public_mcp.rebind_node_leases(&node_id, connection_id);
                     let mut resume_transfers_without_forwards = false;
@@ -699,6 +705,9 @@ runtime.resume_recovered_terminals(&node_id,&connection_id,recovered_connections
                     // must do the same for node-scoped SFTP/IDE/forwards tabs,
                     // not only for terminal panes.
                     for affected_node_id in nodes_to_close {
+                        // Remember open SFTP surfaces so the reconnect can
+                        // restore them; the close below is what snapshots away.
+                        self.snapshot_sftp_surfaces_for_reconnect(&affected_node_id);
                         self.close_tabs_for_node(&affected_node_id, window, cx);
                     }
                 }
@@ -817,6 +826,7 @@ runtime.resume_recovered_terminals(&node_id,&connection_id,recovered_connections
                         // Internal node:state disconnects are the native form
                         // of the same Tauri terminal cleanup boundary.
                         for affected_node_id in nodes_to_close {
+                            self.snapshot_sftp_surfaces_for_reconnect(&affected_node_id);
                             self.close_tabs_for_node(&affected_node_id, window, cx);
                         }
                     }
@@ -2208,6 +2218,103 @@ mod session_retention_tests {
             serde_json::from_slice(&std::fs::read(default_session_tree_path()).unwrap()).unwrap();
         assert!(!saved.nodes.iter().any(|entry| entry.id == node));
         assert!(!saved.root_ids.contains(&node));
+    }
+
+    #[gpui::test]
+    async fn reconnect_restores_snapshotted_sftp_surfaces(cx: &mut TestAppContext) {
+        let Some(_dir) = isolated_workspace_fixture(cx, "OXIDETERM_SFTP_RECONNECT_RESTORE_DIR")
+        else {
+            return;
+        };
+        cx.executor().allow_parking();
+        let (shell, cx) = cx.add_window_view(|window, cx| {
+            let ws = cx.new(|cx| WorkspaceApp::new(window, cx, None, None).unwrap());
+            WorkspaceWindowShell::new(ws, window, cx)
+        });
+        let ws = shell.read_with(cx, |shell, _| shell.session_entity());
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.edit_settings(
+                    |settings| {
+                        settings.connection_pool.idle_timeout_secs =
+                            ConnectionPoolSettings::DISCONNECT_IMMEDIATELY_SECS;
+                        settings.sidebar_ui.closed_session_retention_secs = 0;
+                    },
+                    cx,
+                );
+                let config = SshConfig {
+                    host: "sftp-restore.invalid".into(),
+                    proxy_command: Some(oxideterm_ssh::ProxyCommandConfig::Unavailable),
+                    // This test only asserts surface lifecycle; keep background
+                    // directory loads from registering their own consumers.
+                    pre_connect_command: Some("exit 1".into()),
+                    ..Default::default()
+                };
+                let node = ws.materialize_ssh_root_node(config.clone(), "SFTP Restore".into(), None);
+                let handle = ws.ssh_registry.acquire(
+                    config.clone(),
+                    ConnectionConsumer::NodeRouter(node.0.clone()),
+                );
+                handle.set_physical(Arc::new(()));
+                ws.ssh_registry
+                    .mark_state(handle.connection_id(), ConnectionState::Active);
+                ws.node_router
+                    .bind_connection(&node, handle.connection_id())
+                    .unwrap();
+                let open_sftp_tab = |ws: &mut WorkspaceApp, cx: &mut Context<WorkspaceApp>| {
+                    ws.open_sftp_tab_surface(node.clone(), None, cx);
+                    ws.sftp_tab_nodes
+                        .iter()
+                        .find_map(|(tab_id, bound)| (bound == &node).then_some(*tab_id))
+                        .unwrap()
+                };
+                let reconnect = |ws: &mut WorkspaceApp, cx: &mut Context<WorkspaceApp>| {
+                    let handoff = ws
+                        .node_router
+                        .bind_established_connection(&node, handle.connection_id())
+                        .unwrap();
+                    ws.apply_reconnect_worker_effect(
+                        runtime_entity::ReconnectRuntimeEffect::NodeConnected {
+                            node_id: node.clone(),
+                            connection: handoff,
+                            reconnecting: true,
+                        },
+                        window,
+                        cx,
+                    );
+                };
+
+                let sftp_tab = open_sftp_tab(ws, cx);
+                ws.open_sftp_sidebar_surface(node.clone(), None, cx);
+                assert!(ws.sftp_tab_nodes.values().any(|bound| bound == &node));
+                assert_eq!(ws.embedded_sftp_node_id.as_ref(), Some(&node));
+
+                // Passive disconnect: snapshot the open surfaces, then close
+                // them the way the disconnect cleanup does.
+                ws.snapshot_sftp_surfaces_for_reconnect(&node);
+                ws.close_tab_by_id(sftp_tab, window, cx);
+                ws.close_embedded_sftp_for_node(&node, cx);
+                assert!(ws.sftp_tab_nodes.values().all(|bound| bound != &node));
+                assert_eq!(ws.embedded_sftp_node_id, None);
+                assert!(ws.sftp_reconnect_restore.contains_key(&node));
+
+                // The reconnect brings both surfaces back and consumes the snapshot.
+                reconnect(ws, cx);
+                assert!(ws.sftp_tab_nodes.values().any(|bound| bound == &node));
+                assert_eq!(ws.embedded_sftp_node_id.as_ref(), Some(&node));
+                assert!(!ws.sftp_reconnect_restore.contains_key(&node));
+
+                // A dropped snapshot stays dropped: the next reconnect keeps
+                // the surfaces closed.
+                ws.snapshot_sftp_surfaces_for_reconnect(&node);
+                ws.drop_sftp_reconnect_restore(&node);
+                ws.close_tab_by_id(open_sftp_tab(ws, cx), window, cx);
+                ws.close_embedded_sftp_for_node(&node, cx);
+                reconnect(ws, cx);
+                assert!(ws.sftp_tab_nodes.values().all(|bound| bound != &node));
+                assert_eq!(ws.embedded_sftp_node_id, None);
+            })
+        });
     }
 
     #[gpui::test]

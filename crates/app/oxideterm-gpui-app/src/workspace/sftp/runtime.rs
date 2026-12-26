@@ -98,6 +98,74 @@ impl WorkspaceApp {
         }
     }
 
+    /// Remember the SFTP surfaces a node had open so a passive disconnect
+    /// (network drop, idle timeout) can restore them after the node reconnects.
+    pub(in crate::workspace) fn snapshot_sftp_surfaces_for_reconnect(&mut self, node_id: &NodeId) {
+        let tab = self.sftp_tab_nodes.values().any(|bound| bound == node_id);
+        let sidebar = (self.embedded_sftp_node_id.as_ref() == Some(node_id))
+            .then_some(self.embedded_sftp_pinned);
+        if tab || sidebar.is_some() {
+            self.sftp_reconnect_restore.insert(
+                node_id.clone(),
+                SftpReconnectRestore { tab, sidebar },
+            );
+        }
+    }
+
+    /// Bring back the snapshotted SFTP surfaces once a reconnect succeeds.
+    /// Surfaces of a node the user may not browse are dropped with the snapshot.
+    pub(in crate::workspace) fn restore_sftp_surfaces_for_reconnect(
+        &mut self,
+        node_id: &NodeId,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(restore) = self.sftp_reconnect_restore.remove(node_id) else {
+            return;
+        };
+        if !self.node_allows_sftp(node_id) {
+            return;
+        }
+        if let Some(pinned) = restore.sidebar {
+            // Re-open the sidebar without prompting: the user already chose it
+            // before the disconnect, and the pin state is restored as-is.
+            self.open_sftp_sidebar_surface(node_id.clone(), None, cx);
+            self.embedded_sftp_pinned = pinned;
+        }
+        if restore.tab {
+            self.restore_sftp_tab_surface(node_id, cx);
+        }
+    }
+
+    /// Recreate the node's SFTP tab in the background without stealing focus
+    /// from the remounted terminals of the reconnect flow.
+    fn restore_sftp_tab_surface(&mut self, node_id: &NodeId, cx: &mut Context<Self>) {
+        // A tab opened during the disconnect window already owns the node;
+        // activating it instead of creating a duplicate keeps one tab per node.
+        let tab_id = if let Some((tab_id, _)) = self
+            .sftp_tab_nodes
+            .iter()
+            .find(|(_, bound)| bound == node_id)
+        {
+            *tab_id
+        } else {
+            let node_title = self
+                .ssh_nodes
+                .get(node_id)
+                .map(|node| node.title.clone())
+                .unwrap_or_else(|| node_id.0.clone());
+            let tab_id = self.create_sftp_browser_tab(node_title, cx);
+            self.sftp_tab_nodes.insert(tab_id, node_id.clone());
+            tab_id
+        };
+        self.activate_sftp_view_for_node(tab_id, node_id, cx);
+    }
+
+    /// An explicit disconnect or node removal ends the surface contract: a
+    /// later reconnect must not resurrect those surfaces.
+    pub(in crate::workspace) fn drop_sftp_reconnect_restore(&mut self, node_id: &NodeId) {
+        self.sftp_reconnect_restore.remove(node_id);
+    }
+
     pub(in crate::workspace) fn park_sftp_for_node(
         &mut self,
         node_id: &NodeId,

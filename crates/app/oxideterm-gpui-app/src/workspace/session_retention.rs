@@ -188,6 +188,9 @@ impl WorkspaceApp {
                 .remove_disconnected_leaf(&id)
             {
                 self.remove_ssh_node_record(&id);
+                // A retention-expired node will never reconnect: its pending
+                // SFTP surface snapshot must not outlive the record.
+                self.drop_sftp_reconnect_restore(&id);
                 removed_nodes.insert(id);
             }
         }
