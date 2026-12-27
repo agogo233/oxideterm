@@ -828,9 +828,7 @@
         "description": "設定檔案傳輸行為和效能。",
         "concurrent": {
           "title": "最大同時傳輸數",
-          "hint": "同時傳輸的最大檔案數。較高的值可能提升吞吐量，但會增加記憶體使用。",
-          "transfer_count_one": "{{count}} 個傳輸",
-          "transfer_count_other": "{{count}} 個傳輸"
+          "hint": "同時傳輸的最大檔案數。較高的值可能提升吞吐量，但會增加記憶體使用。"
         },
         "bandwidth": {
           "enable": "啟用頻寬限制",

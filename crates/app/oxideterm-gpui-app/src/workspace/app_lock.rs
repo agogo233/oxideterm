@@ -42,8 +42,9 @@ pub(super) struct AppLockState {
     pub(super) configured: bool,
     configuration_pending: bool,
     pub(super) locked: bool,
+    pub(super) pending_launches: Vec<window_intent::WindowIntentAction>,
     unlock_presence: oxideterm_gpui_ui::motion::ExitPresence,
-    lock_enter_gen: u64,
+    pub(super) lock_enter_gen: u64,
     lock_anim_started: Option<Instant>,
     unlock_anim_started: Option<Instant>,
     error_shake_gen: u64,
@@ -77,6 +78,7 @@ impl AppLockState {
             configured: false,
             configuration_pending: true,
             locked,
+            pending_launches: Vec::new(),
             unlock_presence: oxideterm_gpui_ui::motion::ExitPresence::visible(),
             lock_enter_gen: 0,
             lock_anim_started: None,
@@ -205,12 +207,25 @@ impl WorkspaceApp {
         self.focus_app_lock_screen(window, cx);
     }
 
+    pub(in crate::workspace) fn accepts_launch(&self, epoch: u64, cx: &gpui::App) -> bool {
+        !self.app_lock.locked
+            && self.app_lock.lock_enter_gen == epoch
+            && !self.onboarding_disclaimer_locked()
+            && self.workspace_runtime.read(cx).accepts_launches()
+    }
     fn enter_app_lock(&mut self, cx: &mut Context<Self>) {
         // Close admission immediately, before the worker can block on disk.
         self.set_app_lock_admission(true);
+        self.standalone_connections.cancel_pending_starts();
+        self.connections
+            .flow
+            .update(cx, |flow, _| flow.cancel_pending_sftp_opens());
         // A shell launch started before locking must not take focus after unlock.
-        self.tab_host
-            .update(cx, |host, _| host.local_starts.clear());
+        self.tab_host.update(cx, |host, _| {
+            host.container_reopens.clear();
+            host.local_starts.clear();
+            host.saved_starts.clear();
+        });
         self.app_lock.unlock_exiting = false;
         self.app_lock.unlock_anim_started = None;
         self.app_lock.unlock_presence.reopen();
@@ -690,6 +705,9 @@ impl WorkspaceApp {
             runtime.set_window_visible(runtime_visible, cx);
         });
         self.needs_active_pane_focus = true;
+        for action in std::mem::take(&mut self.app_lock.pending_launches) {
+            self.enqueue_window_intent(&window_intent::WindowIntent::new(action), cx);
+        }
         if self.tokens.motion.enabled
             && let Some(generation) = self.app_lock.unlock_presence.begin_exit()
         {
@@ -1255,6 +1273,7 @@ mod tests {
             configured: true,
             configuration_pending: false,
             locked: false,
+            pending_launches: Vec::new(),
             unlock_presence: oxideterm_gpui_ui::motion::ExitPresence::visible(),
             lock_enter_gen: 0,
             lock_anim_started: None,

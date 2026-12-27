@@ -38,12 +38,22 @@ pub enum Language {
     EsEs,
     #[serde(rename = "pt-BR")]
     PtBr,
+    #[serde(rename = "ru")]
+    Ru,
+    #[serde(rename = "tr")]
+    Tr,
+    #[serde(rename = "uk")]
+    Uk,
     #[serde(rename = "vi")]
     Vi,
     #[serde(rename = "ko")]
     Ko,
+    #[serde(rename = "pl")]
+    Pl,
     #[serde(rename = "de")]
     De,
+    #[serde(rename = "id")]
+    Id,
     #[serde(rename = "it")]
     It,
     #[serde(rename = "zh-TW")]
@@ -59,9 +69,14 @@ impl Language {
             Self::Ja => "ja",
             Self::EsEs => "es-ES",
             Self::PtBr => "pt-BR",
+            Self::Ru => "ru",
+            Self::Tr => "tr",
+            Self::Uk => "uk",
             Self::Vi => "vi",
             Self::Ko => "ko",
+            Self::Pl => "pl",
             Self::De => "de",
+            Self::Id => "id",
             Self::It => "it",
             Self::ZhTw => "zh-TW",
         }
@@ -103,11 +118,16 @@ impl Language {
             "en" => Some(Self::En),
             "fr" => Some(Self::FrFr),
             "pt" => Some(Self::PtBr),
+            "ru" => Some(Self::Ru),
+            "tr" => Some(Self::Tr),
+            "uk" => Some(Self::Uk),
             "es" => Some(Self::EsEs),
             "ja" => Some(Self::Ja),
             "ko" => Some(Self::Ko),
+            "pl" => Some(Self::Pl),
             "vi" => Some(Self::Vi),
             "de" => Some(Self::De),
+            "id" | "in" => Some(Self::Id),
             "it" => Some(Self::It),
             _ => None,
         }
@@ -415,10 +435,15 @@ mod locale_tests {
             ("es-MX", Some(Language::EsEs)),
             ("es-419", Some(Language::EsEs)),
             ("de-AT", Some(Language::De)),
+            ("id-ID", Some(Language::Id)),
+            ("in-ID", Some(Language::Id)),
             ("it-CH", Some(Language::It)),
             ("ja-JP", Some(Language::Ja)),
             ("ko-KR", Some(Language::Ko)),
+            ("pl-PL", Some(Language::Pl)),
+            ("pl", Some(Language::Pl)),
             ("vi-VN", Some(Language::Vi)),
+            ("tr-TR", Some(Language::Tr)),
             ("en-GB", Some(Language::En)),
             ("zh-CN", Some(Language::ZhCn)),
             ("zh-Hans-SG", Some(Language::ZhCn)),
@@ -427,7 +452,9 @@ mod locale_tests {
             ("zh-Hant-HK", Some(Language::ZhTw)),
             ("zh-MO", Some(Language::ZhTw)),
             ("yue-HK", Some(Language::ZhTw)),
-            ("ru-RU", None),
+            ("ru-RU", Some(Language::Ru)),
+            ("uk-UA", Some(Language::Uk)),
+            ("sv-SE", None),
             ("C", None),
             ("POSIX", None),
             ("", None),
@@ -440,10 +467,13 @@ mod locale_tests {
         }
 
         assert_eq!(
-            Language::from_locale_tags(["ru-RU", "fr-CA", "en-US"]),
+            Language::from_locale_tags(["sv-SE", "fr-CA", "en-US"]),
             Language::FrFr
         );
-        assert_eq!(Language::from_locale_tags(["ru-RU", "ar-SA"]), Language::En);
+        assert_eq!(
+            Language::from_locale_tags(["sv-SE", "ar-SA"]),
+            Language::En
+        );
         assert_eq!(Language::from_locale_tags([]), Language::En);
     }
 }

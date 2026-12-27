@@ -112,7 +112,13 @@ impl WorkspaceApp {
                             .position_mode(gpui::AnchoredPositionMode::Window)
                             .position(position)
                             .snap_to_window_with_margin(px(8.))
-                            .child(menu),
+                            .child(oxideterm_gpui_ui::motion::popover_zoom_enter(
+                                &self.tokens,
+                                "workspace-chrome-context-menu-motion",
+                                menu,
+                                -4.0,
+                                gpui::point(0.0, 0.0),
+                            )),
                     )
                     .with_priority(oxideterm_gpui_ui::modal::TAURI_SELECT_LAYER_PRIORITY),
                 )
@@ -1127,6 +1133,11 @@ impl WorkspaceApp {
         .on_action(cx.listener(|this, _: &SwitchLocaleFrench, _window, cx| {
             this.switch_locale(Locale::FrFr, cx);
         }))
+        .on_action(
+            cx.listener(|this, _: &SwitchLocaleIndonesian, _window, cx| {
+                this.switch_locale(Locale::Id, cx);
+            }),
+        )
         .on_action(cx.listener(|this, _: &SwitchLocaleItalian, _window, cx| {
             this.switch_locale(Locale::It, cx);
         }))
@@ -1136,11 +1147,23 @@ impl WorkspaceApp {
         .on_action(cx.listener(|this, _: &SwitchLocaleKorean, _window, cx| {
             this.switch_locale(Locale::Ko, cx);
         }))
+        .on_action(cx.listener(|this, _: &SwitchLocalePolish, _window, cx| {
+            this.switch_locale(Locale::Pl, cx);
+        }))
         .on_action(
             cx.listener(|this, _: &SwitchLocalePortugueseBrazil, _window, cx| {
                 this.switch_locale(Locale::PtBr, cx);
             }),
         )
+        .on_action(cx.listener(|this, _: &SwitchLocaleRussian, _window, cx| {
+            this.switch_locale(Locale::Ru, cx);
+        }))
+        .on_action(cx.listener(|this, _: &SwitchLocaleTurkish, _window, cx| {
+            this.switch_locale(Locale::Tr, cx);
+        }))
+        .on_action(cx.listener(|this, _: &SwitchLocaleUkrainian, _window, cx| {
+            this.switch_locale(Locale::Uk, cx);
+        }))
         .on_action(
             cx.listener(|this, _: &SwitchLocaleVietnamese, _window, cx| {
                 this.switch_locale(Locale::Vi, cx);
@@ -1667,6 +1690,14 @@ impl WorkspaceApp {
             .when_some(self.render_terminal_cast_player(cx), |root, player| {
                 root.child(player)
             })
+            .at(DesktopPortal::TerminalSessionLogs as u16)
+            .when_some(
+                self.terminal
+                    .read(cx)
+                    .session_log_viewer()
+                    .filter(|view| view.read(cx).is_open()),
+                |root, viewer| root.child(viewer),
+            )
             .at(DesktopPortal::ThemeEditor as u16)
             .when(self.settings_views.window_chrome.read(cx).state.theme_editor.is_some(), |root| {
                 // Theme editing is a workspace modal, not a settings-pane overlay.

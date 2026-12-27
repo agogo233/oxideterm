@@ -88,7 +88,12 @@
     "japanese": "日本語",
     "korean": "한국어",
     "portuguese_brazil": "Português (Brasil)",
-    "vietnamese": "Tiếng Việt"
+    "vietnamese": "Tiếng Việt",
+    "indonesian": "Bahasa Indonesia",
+    "turkish": "Türkçe",
+    "polish": "Polski",
+    "ukrainian": "Українська",
+    "russian": "Русский"
   },
   "markdown": {
     "mermaid_unsupported": "Sơ đồ Mermaid không được hỗ trợ",
@@ -445,7 +450,7 @@
       },
       "fields": {
         "backend": "Backend",
-        "namespace": "Namespace",
+        "namespace": "Không gian tên",
         "local_dirty": "Thay đổi cục bộ",
         "last_sync": "Đồng bộ lần cuối",
         "remote_revision": "Phiên bản từ xa",
@@ -454,11 +459,11 @@
         "local_counts": "Kết nối / Chuyển tiếp",
         "rollback_backup_at": "Bản sao lưu khôi phục",
         "last_error": "Lỗi gần nhất",
-        "connections": "Connections Snapshot",
-        "forwards": "Forwards Snapshot",
-        "upload_units": "Upload Units",
-        "last_upload": "Last Upload",
-        "last_check": "Last Check",
+        "connections": "Ảnh chụp kết nối",
+        "forwards": "Ảnh chụp chuyển tiếp cổng",
+        "upload_units": "Đơn vị tải lên",
+        "last_upload": "Lần tải lên cuối",
+        "last_check": "Lần kiểm tra cuối",
         "remote_format": "Định dạng từ xa",
         "remote_etag": "ETag từ xa",
         "local_device": "Thiết bị cục bộ",
@@ -538,7 +543,7 @@
         "backend_type": "Loại backend",
         "auth_mode": "Xác thực",
         "endpoint": "Endpoint",
-        "namespace": "Namespace",
+        "namespace": "Không gian tên",
         "path_prefix": "Đường dẫn thư mục",
         "object_prefix": "Tiền tố đối tượng",
         "s3_bucket": "Bucket",
@@ -596,7 +601,7 @@
       "common": {
         "yes": "Có",
         "no": "Không",
-        "error": "Error"
+        "error": "Lỗi"
       },
       "coverage": {
         "title": "Phạm vi đồng bộ hiện tại",
@@ -772,7 +777,7 @@
         "importing": "Đang nhập ảnh chụp từ xa",
         "done": "Hoàn tất",
         "cancelled": "Đã hủy",
-        "downloading": "Downloading objects"
+        "downloading": "Đang tải xuống đối tượng"
       },
       "preview": {
         "standalone_sftp_profiles": "Kết nối truyền tệp ({{count}})",
@@ -998,7 +1003,7 @@
         "device_name": "Tên thiết bị",
         "service_uuid": "UUID dịch vụ",
         "mtu": "MTU",
-        "write_without_response": "Write Without Response",
+        "write_without_response": "Ghi không cần phản hồi",
         "connect_on_open": "Kết nối khi mở",
         "line_ending": "Kết thúc dòng",
         "display_mode": "Chế độ hiển thị",
@@ -1504,7 +1509,15 @@
     "child_process_warning": "Terminal này có các tiến trình con đang chạy. Vẫn đóng?",
     "session_submenu": "Máy chủ & phiên",
     "layout_submenu": "Chia khung & cửa sổ",
-    "close_more_submenu": "Đóng thêm"
+    "close_more_submenu": "Đóng thêm",
+    "tab_color": "Màu thẻ",
+    "tab_color_none": "Mặc định",
+    "tab_color_red": "Đỏ · Production",
+    "tab_color_amber": "Cam · Staging",
+    "tab_color_green": "Xanh lá · Kiểm thử",
+    "tab_color_blue": "Xanh dương · Phát triển",
+    "tab_color_purple": "Tím",
+    "tab_color_cyan": "Lục lam"
   },
   "remote_desktop": {
     "rdp_preview_title": "Xem trước RDP",

@@ -42,9 +42,9 @@ impl Render for WorkspaceShell {
         let mut right_rail = slots.right_rail;
         let mut overlays: [Option<AnyElement>; 2] = [None, None];
         // Split groups render their strips inside the center instead of the tab bar slot;
-        // Modern mode merges the tab bar into the titlebar, leaving `slots.tab_bar` empty.
-        // The offset must follow the real merge condition rather than slot emptiness:
-        // split groups keep `tab_bar` empty while every column still draws its own strip.
+        // Modern mode merges the tab bar into the titlebar. The offset must follow the
+        // real merge condition rather than slot emptiness: split groups keep `tab_bar`
+        // empty while every column still draws its own strip.
         let tabs_in_titlebar = env.tabbar_visible
             && env.titlebar_visible
             && !env.zen_mode
@@ -145,27 +145,53 @@ impl Render for WorkspaceShell {
         let solid_chrome = env.chrome_background.a >= 0.99;
         let sheet_radius = oxideterm_gpui_ui::surface::modern_workspace_sheet_radius(&env.tokens);
         let title_row = slots.title_row.filter(|_| !env.zen_mode);
-        let top_gutter = if title_row.is_some() { 2.0 } else { 6.0 };
-        let bottom_gutter = 6.0;
-        let left_gutter = 6.0;
-        let right_gutter = 6.0;
+        let has_title_row = title_row.is_some();
+        // In Modern mode, dock the context sidebar and its tool rail inside the
+        // workbench sheet alongside the main canvas (separated by 1px internal
+        // hairlines), while navigation remains on the outer matte chrome.
+        let sheet_left_rail = (use_sheet && env.swap_sidebars && !left.floating)
+            .then(|| left_rail.take())
+            .flatten();
+        let sheet_left_drawer = (use_sheet && env.swap_sidebars && !left.floating)
+            .then(|| left.drawer.take())
+            .flatten();
+        let sheet_right_drawer = (use_sheet && !env.swap_sidebars && !right.floating)
+            .then(|| right.drawer.take())
+            .flatten();
+        let sheet_right_rail = (use_sheet && !env.swap_sidebars && !right.floating)
+            .then(|| right_rail.take())
+            .flatten();
+        let nav_on_left = !env.swap_sidebars && (left_rail.is_some() || left.drawer.is_some());
+        let nav_on_right = env.swap_sidebars && (right_rail.is_some() || right.drawer.is_some());
         let sheet_bg = gpui::rgb(env.tokens.ui.bg);
-        let sheet_border = {
+        let (sheet_border, internal_seam) = {
             // Blend smoothly across luminance instead of snapping at `is_light()` so
-            // light/dark appearance crossfades animate the sheet rim without a jump.
+            // light/dark appearance crossfades animate the sheet rim and internal
+            // split hairline without a jump.
             let r = ((env.tokens.ui.bg >> 16) & 0xff) as f32 / 255.0;
             let g = ((env.tokens.ui.bg >> 8) & 0xff) as f32 / 255.0;
             let b = (env.tokens.ui.bg & 0xff) as f32 / 255.0;
             let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
             let light_t = ((luma - 0.18) / (0.65 - 0.18)).clamp(0.0, 1.0);
-            let light_rgba = gpui::rgba((env.tokens.ui.border_strong << 8) | 0xb3);
-            let dark_rgba = gpui::rgba(0xffffff1c);
-            gpui::Rgba {
-                r: dark_rgba.r + (light_rgba.r - dark_rgba.r) * light_t,
-                g: dark_rgba.g + (light_rgba.g - dark_rgba.g) * light_t,
-                b: dark_rgba.b + (light_rgba.b - dark_rgba.b) * light_t,
-                a: dark_rgba.a + (light_rgba.a - dark_rgba.a) * light_t,
-            }
+            let mix = |dark: gpui::Rgba, light: gpui::Rgba| gpui::Rgba {
+                r: dark.r + (light.r - dark.r) * light_t,
+                g: dark.g + (light.g - dark.g) * light_t,
+                b: dark.b + (light.b - dark.b) * light_t,
+                a: dark.a + (light.a - dark.a) * light_t,
+            };
+            let border = mix(
+                gpui::rgba(0xffffff1c),
+                gpui::rgba((env.tokens.ui.border_strong << 8) | 0xb3),
+            );
+            // Keep the internal split hairline noticeably softer than the outer
+            // sheet rim while staying legible when both panes share `theme.bg`.
+            let seam = mix(
+                gpui::rgba(if solid_chrome { 0xffffff14 } else { 0xffffff0e }),
+                gpui::rgba(
+                    (env.tokens.ui.border_strong << 8) | if solid_chrome { 0x66 } else { 0x38 },
+                ),
+            );
+            (border, seam)
         };
         let main_content = div()
             .flex_1()
@@ -177,27 +203,84 @@ impl Render for WorkspaceShell {
             // sidebar and its popovers. Ordinary controls still get the press.
             .children(left.content_press.or(right.content_press));
         let center = if use_sheet {
-            // Frame the workspace tab strip and active canvas inside one
-            // cohesive GPU-clipped rounded sheet over the matte outer chrome.
-            // Drop shadow paints outside `clip_rounded()`, while background,
-            // children, and border clip cleanly to the exact 20px curve in both
-            // solid and wallpaper/frosted-glass modes.
+            // Frame the active canvas and docked context panel (AI / Host Tools)
+            // inside one cohesive GPU-clipped rounded workbench sheet over the
+            // matte outer navigation chrome.
+            let main_column = div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .children(slots.tab_bar)
+                .child(main_content);
             let sheet = div()
                 .flex_1()
                 .w_full()
                 .min_h_0()
                 .relative()
                 .flex()
-                .flex_col()
+                .flex_row()
                 .overflow_hidden()
-                .rounded(px(sheet_radius))
-                .clip_rounded()
+                // Run flush to the window's right and bottom edges; round only
+                // the inner corner where the workbench meets docked navigation.
+                .when(nav_on_left, |sheet| {
+                    sheet
+                        .rounded_tl(px(sheet_radius))
+                        .clip_rounded()
+                        .border_l_1()
+                })
+                .when(nav_on_right, |sheet| {
+                    sheet
+                        .rounded_tr(px(sheet_radius))
+                        .clip_rounded()
+                        .border_r_1()
+                })
+                .when(has_title_row, |sheet| sheet.border_t_1())
                 .when(solid_chrome, |sheet| sheet.bg(sheet_bg))
-                .border_1()
                 .border_color(sheet_border)
-                .shadow(oxideterm_gpui_ui::surface::modern_sheet_shadow(&env.tokens))
-                .children(slots.tab_bar)
-                .child(main_content);
+                .when_some(chrome(sheet_left_rail), |sheet, rail| {
+                    sheet.child(
+                        div()
+                            .flex_none()
+                            .h_full()
+                            .border_r_1()
+                            .border_color(internal_seam)
+                            .child(rail),
+                    )
+                })
+                .when_some(chrome(sheet_left_drawer), |sheet, drawer| {
+                    sheet.child(
+                        div()
+                            .flex_none()
+                            .h_full()
+                            .border_r_1()
+                            .border_color(internal_seam)
+                            .child(drawer),
+                    )
+                })
+                .child(main_column)
+                .when_some(chrome(sheet_right_drawer), |sheet, drawer| {
+                    sheet.child(
+                        div()
+                            .flex_none()
+                            .h_full()
+                            .border_l_1()
+                            .border_color(internal_seam)
+                            .child(drawer),
+                    )
+                })
+                .when_some(chrome(sheet_right_rail), |sheet, rail| {
+                    sheet.child(
+                        div()
+                            .flex_none()
+                            .h_full()
+                            .border_l_1()
+                            .border_color(internal_seam)
+                            .child(rail),
+                    )
+                });
             div()
                 .flex_1()
                 .min_w(px(env.tokens.metrics.min_main_width))
@@ -205,10 +288,6 @@ impl Render for WorkspaceShell {
                 .h_full()
                 .flex()
                 .flex_col()
-                .pt(px(top_gutter))
-                .pb(px(bottom_gutter))
-                .pl(px(left_gutter))
-                .pr(px(right_gutter))
                 .when(solid_chrome, |gutter| gutter.bg(env.chrome_background))
                 .child(sheet)
         } else {

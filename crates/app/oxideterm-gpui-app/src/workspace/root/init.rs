@@ -175,7 +175,7 @@ impl WorkspaceApp {
             plugin_registry,
             local_shells,
             cloud_sync_store,
-            standalone_connections,
+            mut standalone_connections,
             session_tree,
             forwards,
             trigger_snapshot,
@@ -793,8 +793,9 @@ impl WorkspaceApp {
                     Some(AiBackgroundTaskFrame {
                         tokens: workspace.tokens,
                         i18n: workspace.i18n.clone(),
-                        background: workspace
-                            .context_sidebar_content_background(workspace.tokens.ui.shell_bg()),
+                        background: workspace.context_sidebar_content_background(
+                            workspace.context_sidebar_base_color(),
+                        ),
                     })
                 }),
                 initial,
@@ -929,6 +930,7 @@ impl WorkspaceApp {
             )
         });
         let ai_runtime_context = oxideterm_gpui_ai::conversation::runtime::new_authority(cx);
+        standalone_connections.use_background_writer(forwarding_runtime.handle().clone());
         let plugin_task_runtime = forwarding_runtime.clone();
         oxideterm_gpui_editor::EditorLanguagePlugins::set_labels(
             i18n.t("plugin.language_missing"),
@@ -1313,7 +1315,6 @@ impl WorkspaceApp {
             standalone_sftp_tabs: HashMap::new(),
             standalone_sftp_sessions: HashMap::new(),
             sftp_consoles: HashMap::new(),
-            pending_sftp_console_standalone_profiles: HashSet::new(),
             ftp_sessions: HashMap::new(),
             container_file_sessions: HashMap::new(),
             dedicated_sftp_connections: Arc::new(parking_lot::Mutex::new(HashMap::new())),
@@ -1526,20 +1527,22 @@ impl WorkspaceApp {
             workspace.ensure_wsl_shells(cx);
         }
         cx.on_release(|workspace, cx| {
-            workspace.mosh_plugin_sessions.set_available(false);
-            workspace.et_plugin_sessions.set_available(false);
-            workspace.flush_ssh_open_writes(cx);
-            workspace.flush_main_window_state(cx);
-            workspace.flush_palette_mru(cx);
-            workspace.shutdown_terminal_trigger_runtime();
-            // Shutdown ordering is security-sensitive: late broker callbacks
-            // fail before user-decision waiters and owner projections disappear.
-            workspace.ai.authority.update(cx, |runtime, _cx| {
-                runtime.stop_accepting_and_finish_tool_sessions();
-            });
-            workspace.ai.state.update(cx, |ai, _cx| {
-                ai.cancel_chat_stream();
-            });
+            if !workspace.session_retention.shutting_down {
+                workspace.mosh_plugin_sessions.set_available(false);
+                workspace.et_plugin_sessions.set_available(false);
+                workspace.flush_ssh_open_writes(cx);
+                workspace.flush_main_window_state(cx);
+                workspace.flush_palette_mru(cx);
+                workspace.shutdown_terminal_trigger_runtime();
+                // Shutdown ordering is security-sensitive: late broker callbacks
+                // fail before user-decision waiters and owner projections disappear.
+                workspace.ai.authority.update(cx, |runtime, _cx| {
+                    runtime.stop_accepting_and_finish_tool_sessions();
+                });
+                workspace.ai.state.update(cx, |ai, _cx| {
+                    ai.cancel_chat_stream();
+                });
+            }
             workspace.ai.authority.update(cx, |runtime, _cx| {
                 runtime.revoke_registered_owner_projections();
             });

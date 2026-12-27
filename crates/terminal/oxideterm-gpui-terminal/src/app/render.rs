@@ -1089,11 +1089,10 @@ impl Render for TerminalPane {
             .when_some(background_layer, |pane, background| pane.child(background))
             .when_some(background_scrim, |pane, scrim| pane.child(scrim))
             .child(
-                TerminalSurface::content(
+                TerminalSurface::content_with_insets(
                     terminal_element,
                     terminal_top,
-                    self.preferences.padding_horizontal,
-                    self.preferences.padding_vertical,
+                    self.effective_padding_insets(),
                 )
                 .when_some(cursor_bell_layer, |inner, pulse| inner.child(pulse))
                 .children(self.render_command_gutter_controls(cx))
@@ -1520,9 +1519,9 @@ impl TerminalPane {
                     .text_color(rgb(tokens.ui.text_muted))
                     .child(labels.history_source.clone())
                     .child(
-                        labels
-                            .matches
-                            .replace("{{count}}", &candidates.len().to_string()),
+                        self.preferences
+                            .i18n
+                            .t_count("terminal.autosuggest.matches", candidates.len() as u64),
                     ),
             )
             .child(
@@ -4893,7 +4892,7 @@ edit:Some(self.render_terminal_context_submenu_trigger(
         } else {
             overlay_bottom + gap
         };
-        self.preferences.padding_vertical
+        self.effective_padding_insets().top
             + self.terminal_chrome_height()
             + top.clamp(0.0, (viewport_height - actions_height).max(0.0))
     }
