@@ -83,6 +83,9 @@ fn saved_node_matches_transport_policy(
         // This logical node will run a fresh handshake under the user's current trust policy.
         copy_host_key_policy(&mut node.config, requested);
         node.config.shell_login.clone_from(&requested.shell_login);
+        // Offline nodes adopt refreshed credentials before the next handshake.
+        node.config.auth = requested.auth.clone();
+        node.config.totp.clone_from(&requested.totp);
     }
     // ProxyExpansion applies the upstream proxy only to the root transport.
     // Restored routes may also carry it on descendants.
