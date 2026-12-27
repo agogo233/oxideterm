@@ -2,7 +2,8 @@
 use crate::entity::SettingsWorkspaceEntity;
 #[cfg(not(target_family = "wasm"))]
 use gpui::Entity;
-use gpui::{AnyElement, App, div, prelude::*, px};
+use gpui::{AnyElement, App, MouseButton, div, prelude::*, px};
+use oxideterm_gpui_ui::button::{ButtonTone, button};
 use oxideterm_i18n::I18n;
 use oxideterm_settings::{
     SftpDefaultEditor, SftpExternalEditConflictAction, SftpExternalEditor,
@@ -11,8 +12,9 @@ use oxideterm_settings::{
 use oxideterm_settings_model::SettingsSectionId;
 
 use crate::{
-    SettingsInput, SettingsSelect, components::SettingsControls, conflict_label,
-    file_transfer_protocol_label, sftp_transfer_count_label,
+    SettingsInput, SettingsSelect,
+    components::{SettingsControls, SettingsWindowRequest},
+    conflict_label, file_transfer_protocol_label, sftp_transfer_count_label,
 };
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -132,6 +134,48 @@ impl SettingsControls<'_> {
                         "settings_view.sftp.console_enabled_hint",
                         settings.sftp.console_enabled,
                         |settings, enabled| settings.sftp.console_enabled = enabled,
+                        cx,
+                    ),
+                    self.setting_row(
+                        "settings_view.sftp.default_download_dir",
+                        "settings_view.sftp.default_download_dir_hint",
+                        {
+                            let dispatch = self.dispatch.clone();
+                            let browse_label = self
+                                .i18n
+                                .t("settings_view.sftp.browse_default_download_dir");
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    self.settings_text_input_control(
+                                        SettingsInput::SftpDefaultDownloadDir,
+                                        settings
+                                            .sftp
+                                            .default_download_dir
+                                            .clone()
+                                            .unwrap_or_default(),
+                                        self.i18n.t(
+                                            "settings_view.sftp.default_download_dir_placeholder",
+                                        ),
+                                        self.tokens.metrics.settings_select_width,
+                                        cx,
+                                    ),
+                                )
+                                .child(
+                                    button(&self.tokens, browse_label, ButtonTone::Secondary)
+                                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                            dispatch(
+                                                SettingsWindowRequest::PickSftpDefaultDownloadDir,
+                                                window,
+                                                cx,
+                                            );
+                                            cx.stop_propagation();
+                                        }),
+                                )
+                                .into_any_element()
+                        },
                         cx,
                     ),
                     self.setting_row(

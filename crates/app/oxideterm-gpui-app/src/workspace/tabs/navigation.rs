@@ -223,7 +223,14 @@ impl WorkspaceApp {
                             return;
                         }
                         let pair_mode = binding.secondary_endpoint_id.is_some();
+                        let default_download_dir = self
+                            .settings_store
+                            .settings()
+                            .sftp
+                            .default_download_dir
+                            .clone();
                         self.sftp_view().update(cx, |sftp, cx| {
+                            sftp.set_default_download_dir(default_download_dir);
                             if let Some(secondary_endpoint_id) = binding.secondary_endpoint_id {
                                 sftp.activate_pair_view(
                                     SftpSurfaceId::Tab(active_tab_id),

@@ -833,6 +833,8 @@ fn settings_search_specs(host: SettingsHost) -> Vec<SettingsSearchEntrySpec> {
                 "settings_view.sftp.follow_terminal_directory_hint",
                 "settings_view.sftp.console_enabled",
                 "settings_view.sftp.console_enabled_hint",
+                "settings_view.sftp.default_download_dir",
+                "settings_view.sftp.default_download_dir_hint",
                 "settings_view.sftp.presentation",
                 "settings_view.sftp.presentation_hint",
                 "settings_view.sftp.protocol",

@@ -129,7 +129,16 @@ impl WorkspaceApp {
         if self.sftp_pages.contains_key(&id) {
             return;
         }
-        let view = cx.new(SftpWorkspaceEntity::new);
+        let view = cx.new(|cx| {
+            SftpWorkspaceEntity::with_default_download_dir(
+                self.settings_store
+                    .settings()
+                    .sftp
+                    .default_download_dir
+                    .clone(),
+                cx,
+            )
+        });
         let events = cx.subscribe(
             &view,
             move |workspace, _, event: &SftpWorkspaceEvent, cx| {

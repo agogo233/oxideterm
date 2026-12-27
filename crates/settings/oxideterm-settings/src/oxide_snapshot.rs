@@ -137,6 +137,7 @@ const AI_KEYS: &[&str] = &[
 ];
 const SFTP_KEYS: &[&str] = &[
     "consoleEnabled",
+    "defaultDownloadDir",
     "presentation",
     "sidebarViewMode",
     "maxConcurrentTransfers",

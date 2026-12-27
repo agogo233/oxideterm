@@ -133,6 +133,11 @@ pub struct SftpSettings {
     pub auto_open_on_connect: bool,
     #[serde(default)]
     pub follow_terminal_directory: bool,
+    // Persisted default local directory for SFTP downloads. When unset, the
+    // operating system's Downloads folder is used so existing installs and
+    // cloud/imported snapshots that predate this field keep today's behavior.
+    #[serde(default)]
+    pub default_download_dir: Option<String>,
     // Keep the interactive SFTP console opt-in so connection trees stay compact by default.
     #[serde(default)]
     pub console_enabled: bool,
@@ -167,6 +172,7 @@ impl Default for SftpSettings {
             external_edit_conflict_action: SftpExternalEditConflictAction::Ask,
             auto_open_on_connect: true,
             follow_terminal_directory: false,
+            default_download_dir: None,
             console_enabled: false,
             presentation: SftpPresentationPreference::Ask,
             sidebar_view_mode: SftpSidebarViewMode::Flat,

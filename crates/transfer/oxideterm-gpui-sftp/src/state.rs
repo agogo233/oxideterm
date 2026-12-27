@@ -808,13 +808,21 @@ pub struct SftpWorkspaceEntity {
 #[cfg(not(target_family = "wasm"))]
 impl Default for SftpWorkspaceEntity {
     fn default() -> Self {
-        Self::from_local_host(std::rc::Rc::new(local_host::DesktopLocalHost))
+        Self::from_local_host(std::rc::Rc::new(local_host::DesktopLocalHost), None)
     }
 }
 
 impl SftpWorkspaceEntity {
-    fn from_local_host(local_host: std::rc::Rc<dyn SftpLocalHost>) -> Self {
-        let local_path = local_host.download_dir();
+    fn from_local_host(
+        local_host: std::rc::Rc<dyn SftpLocalHost>,
+        default_download_dir: Option<String>,
+    ) -> Self {
+        let local_path = default_download_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .map(oxideterm_local_files::normalize_local_path)
+            .unwrap_or_else(|| local_host.download_dir());
         let remote_path = String::new();
         let (worker_tx, worker_rx) = delivery::ActiveDeliverySender::channel();
         Self {
@@ -994,9 +1002,35 @@ impl SftpWorkspaceEntity {
         local_host: std::rc::Rc<dyn SftpLocalHost>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let entity = Self::from_local_host(local_host);
+        let entity = Self::from_local_host(local_host, None);
         entity.schedule_worker_delivery(cx);
         entity
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub fn with_default_download_dir(
+        default_download_dir: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let entity = Self::from_local_host(
+            std::rc::Rc::new(local_host::DesktopLocalHost),
+            default_download_dir,
+        );
+        entity.schedule_worker_delivery(cx);
+        entity
+    }
+
+    /// Update the default local directory used when a remote has no remembered
+    /// local path. The currently browsed directory is left untouched so a
+    /// settings change never yanks the user away from an active listing.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn set_default_download_dir(&mut self, dir: Option<String>) {
+        self.default_local_path = dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .map(oxideterm_local_files::normalize_local_path)
+            .unwrap_or_else(crate::default_download_path);
     }
 
     pub fn worker_sender(&self) -> delivery::ActiveDeliverySender<SftpWorkerResult> {

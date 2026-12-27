@@ -53,6 +53,7 @@ mod portable_runtime;
 mod privilege_credentials_page;
 mod remote_shell_integration;
 mod search;
+mod sftp;
 mod surface;
 mod surface_mount;
 mod terminal_controls;

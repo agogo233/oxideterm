@@ -170,6 +170,11 @@ pub fn persisted_settings_input_value(
         | SettingsInput::NetworkProxyTestPort
         | SettingsInput::PublicMcpPort => return None,
         SettingsInput::SftpSpeedLimitKbps => settings.sftp.speed_limit_kbps.to_string(),
+        SettingsInput::SftpDefaultDownloadDir => settings
+            .sftp
+            .default_download_dir
+            .clone()
+            .unwrap_or_default(),
         SettingsInput::InBandTransferMaxChunkBytes => settings
             .terminal
             .in_band_transfer
@@ -654,6 +659,10 @@ pub fn apply_persisted_settings_input_draft(
         SettingsInput::SftpSpeedLimitKbps => parse_i64(draft)
             .map(|value| settings.sftp.speed_limit_kbps = value.max(0))
             .into(),
+        SettingsInput::SftpDefaultDownloadDir => {
+            settings.sftp.default_download_dir = non_empty_trimmed(draft);
+            SettingsInputDraftApply::Applied
+        }
         SettingsInput::InBandTransferMaxChunkBytes => parse_i64(draft)
             .map(|value| settings.terminal.in_band_transfer.max_chunk_bytes = value.max(1024))
             .into(),

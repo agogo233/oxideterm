@@ -519,7 +519,12 @@ impl WorkspaceApp {
                 }
             },
         );
-        let sftp_view = cx.new(sftp::SftpWorkspaceEntity::new);
+        let sftp_view = cx.new(|cx| {
+            sftp::SftpWorkspaceEntity::with_default_download_dir(
+                settings_store.settings().sftp.default_download_dir.clone(),
+                cx,
+            )
+        });
         let sftp_bookmarks = cx
             .new(|_| oxideterm_gpui_sftp::SftpBookmarks::new(settings_store.path().to_path_buf()));
         let sftp_subscription = cx.subscribe(

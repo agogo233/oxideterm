@@ -657,7 +657,14 @@ impl WorkspaceApp {
         self.embedded_sftp_node_id = Some(node_id.clone());
         self.active_ssh_node_id = Some(node_id.clone());
         self.expanded_ssh_nodes.insert(node_id.clone());
+        let default_download_dir = self
+            .settings_store
+            .settings()
+            .sftp
+            .default_download_dir
+            .clone();
         self.sftp_view().update(cx, |sftp, cx| {
+            sftp.set_default_download_dir(default_download_dir);
             sftp.activate_view(SftpSurfaceId::Sidebar, SftpRemoteId::Node(node_id));
             cx.notify();
         });
@@ -815,7 +822,14 @@ impl WorkspaceApp {
         self.bind_sftp_surface_lease(SftpSurfaceId::Tab(tab_id), node_id);
         self.ensure_sftp_page(tab_id, cx);
         let _scope = self.enter_sftp_surface(SftpSurfaceId::Tab(tab_id));
+        let default_download_dir = self
+            .settings_store
+            .settings()
+            .sftp
+            .default_download_dir
+            .clone();
         self.sftp_view().update(cx, |sftp, cx| {
+            sftp.set_default_download_dir(default_download_dir);
             sftp.activate_view(
                 SftpSurfaceId::Tab(tab_id),
                 SftpRemoteId::Node(node_id.clone()),

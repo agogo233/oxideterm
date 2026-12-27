@@ -101,6 +101,9 @@ impl WorkspaceApp {
                 SettingsWindowRequest::MoveSlider(event) => app.update_settings_slider_drag(&event, window, cx),
                 SettingsWindowRequest::FinishSlider => app.finish_settings_slider_drag(cx),
                 SettingsWindowRequest::PickSessionLogDirectory => app.pick_terminal_session_log_directory(cx),
+                SettingsWindowRequest::PickSftpDefaultDownloadDir => {
+                    app.pick_sftp_default_download_dir(cx)
+                }
             });
         })
     }
