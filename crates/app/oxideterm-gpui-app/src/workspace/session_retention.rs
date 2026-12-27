@@ -689,7 +689,12 @@ mod tests {
                 assert!(!ws.node_router.contains_node(&closed));
                 assert!(ws.node_router.contains_node(&fresh));
                 ws.disconnect_ssh_node(&fresh, window, cx);
-                assert_eq!(read_tree().root_ids, vec![failed.clone()]);
+                assert_eq!(ws.node_router.root_node_ids(), vec![failed.clone()]);
+                // ProxyCommand nodes are intentionally excluded from the on-disk
+                // tree (router/runtime_store.rs), so the persisted snapshot is
+                // empty even though `failed` remains in memory.
+                assert_eq!(read_tree().root_ids, Vec::new());
+                assert!(!ws.node_router.contains_node(&fresh));
             })
         });
     }
