@@ -33,7 +33,7 @@ The ignored Ctrl+J/Enter test launches an isolated console reader and exercises 
 ./scripts/ci/test-conpty.ps1
 ```
 
-The [platform workflow](../../.github/workflows/platform-checks.yml) runs both the simulated key tests and this console check.
+Run this check manually on Windows x64; no CI workflow currently runs it. The simulated key tests run under the normal focused test selection.
 
 ## Run The Intended Test
 

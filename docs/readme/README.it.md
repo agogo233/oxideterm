@@ -37,7 +37,7 @@ OxideTerm è un client SSH nativo, gratuito e open source per macOS, Windows e L
 - **Manutenzione attiva e aggiornamenti regolari.**
 - **Leggero sulla memoria.** Disegnato sulla GPU con [GPUI](https://gpui.rs/), il framework alla base di Zed. Niente Electron, niente WebView, niente GC. Circa 81 MB a riposo su macOS e 24 MB su Windows, con scrollback compresso.
 - **Su misura per te.** Temi separati per app e terminale, editor di temi integrato, effetto vetro smerigliato, sfondi immagine e video e fino a 16 riquadri divisi per scheda.
-- **Pronto per l’offline, IA facoltativa.** Un interruttore, o l’opzione `--offline`, disattiva i controlli degli aggiornamenti, la cronologia delle versioni e le richieste al marketplace dei plugin, mentre le connessioni locali e intranet continuano a funzionare: ideale per reti isolate. L’IA resta disattivata finché non la attivi. Nessun account e nessuna telemetria, in ogni caso.
+- **Pronto per l’offline, IA facoltativa.** Un interruttore, o l’opzione `--offline`, disattiva le richieste al marketplace dei plugin, mentre le connessioni locali e intranet continuano a funzionare: ideale per reti isolate. L’IA resta disattivata finché non la attivi. Nessun account e nessuna telemetria, in ogni caso.
 - **Pensato per gli agenti di programmazione.** Claude Code e Codex si collegano tramite ACP, le altre CLI per agenti si avviano con un clic e, tramite MCP, gli agenti possono leggere i terminali aperti e collegarsi agli host con permessi revocabili. Inclusi skill `SKILL.md` e un IDE remoto integrato.
 
 <details>
@@ -285,7 +285,6 @@ Le voci segnate *(plugin)* si installano dal marketplace dei plugin nell’app.
 - Backup per ripristino e recupero da sincronizzazioni interrotte
 - Pacchetti `.oxide` cifrati per connessioni, inoltri, impostazioni, comandi rapidi e chiavi; salta, rinomina, sostituisci o unisci all’importazione
 - Modalità portatile da una cartella con archivio chiavi cifrato proprio
-- Aggiornamenti nell’app tramite canali stabile o beta
 
 ### Personalizzazione
 
@@ -406,7 +405,7 @@ La [documentazione](https://oxideterm.app) descrive il resto. Per compilare, ved
 ## Domande frequenti (FAQ)
 
 - **Serve un account, telemetria o l’IA per usarlo?**
-  No. Non esistono account né telemetria e OxideSens AI è disattivato per impostazione predefinita. Con `--offline` (o la modalità offline nelle Impostazioni) disattivi controlli di aggiornamento, cronologia versioni e richieste al marketplace dei plugin mantenendo attive le connessioni locali e intranet.
+  No. Non esistono account né telemetria e OxideSens AI è disattivato per impostazione predefinita. Con `--offline` (o la modalità offline nelle Impostazioni) disattivi richieste al marketplace dei plugin mantenendo attive le connessioni locali e intranet.
 - **Dove vengono salvate password e chiavi private?**
   Le credenziali vanno nel portachiavi di sistema (macOS Keychain, Gestione credenziali di Windows o libsecret su Linux) e i segreti in memoria vengono azzerati al rilascio. I normali file di configurazione conservano solo metadati non sensibili e riferimenti sicuri.
 - **Posso importare i miei host esistenti?**

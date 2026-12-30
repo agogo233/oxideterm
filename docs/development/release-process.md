@@ -57,7 +57,7 @@ gh release create <tag> dist/portable/* sha256sums.txt \
 ## Failure Boundaries
 
 
-- Distinguish compilation, packaging, binary verification, and upload failures before changing code. macOS packages use SDK 26.2 from Xcode 26.3 with a 13.0 deployment target for both architectures. Keep the Mach-O deployment target and `LSMinimumSystemVersion` aligned through `scripts/release/package_native.py`; changing only the plist does not change the executable.
+- Distinguish compilation, packaging, binary verification, and upload failures before changing code.
 - A packaging fix must be present in the commit used by a new dispatch. Re-running a job against an old commit does not pick up a later fix.
 - If a tag exists unexpectedly, compare its annotated object and peeled commit with the intended release commit, then stop.
 - If a packaging dispatch was canceled before a GitHub Release exists and the tag still points at the intended commit, leave the tag unchanged and dispatch a new packaging run.

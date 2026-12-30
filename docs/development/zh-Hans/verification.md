@@ -14,7 +14,7 @@
 | 改动范围 | 重点验证内容 |
 | --- | --- |
 | 文档 | 检查相对路径和章节锚点，再对改过的文档运行 `git diff --check`。不编译 Rust。 |
-| 翻译键或新增翻译调用 | 更新[全部 11 个语言包](../../../crates/foundation/oxideterm-i18n/locales/)，再运行一次 [`python3 scripts/quality/audit_i18n.py`](../../../scripts/quality/audit_i18n.py)。文案、占位符或排版发生变化时，检查实际渲染的字符串。只校验语言包不需要构建 crate。 |
+| 翻译键或新增翻译调用 | 更新[全部 16 个语言包](../../../crates/foundation/oxideterm-i18n/locales/)，再运行一次 [`python3 scripts/quality/audit_i18n.py`](../../../scripts/quality/audit_i18n.py)。文案、占位符或排版发生变化时，检查实际渲染的字符串。只校验语言包不需要构建 crate。 |
 | 新增或修改 Rust 测试 | 运行一次 [`python3 scripts/quality/audit_tests.py`](../../../scripts/quality/audit_tests.py)，再运行相应测试或测试组，确认实际匹配到用例。 |
 | 功能界面、设置、IDE 或主机工具 | 从负责该功能的 `oxideterm-gpui-*` crate 入手，检查实际操作、选中项和结果。IDE 改动要操作受影响的本地、SFTP 或 Agent 文件后端。主机工具要确认操作绑定到选定的主机和运行时。只有桌面外壳的集成发生变化时才测试外壳。 |
 | 终端行为或图形 | 视图布局、选区或绘制用 `oxideterm-gpui-terminal-view`；会话和传输集成用 `oxideterm-gpui-terminal`；字节语义用负责解析或模型的 crate。操作受影响的 Shell、TUI 或图形夹具。 |
@@ -23,7 +23,7 @@
 | Public MCP 或插件 | 验证实际派发边界：Public MCP 要检查获准的请求和预期目标；插件要检查兼容包的发现或真实宿主能力。使用负责该行为的运行时或适配器测试，不要只重复测试辅助函数。 |
 | 浏览器 / Wasm | `cargo check -p oxideterm-gpui-web --target wasm32-unknown-unknown`；按[本地浏览器环境配置](local-development.md#浏览器wasm)验证受影响的浏览器路径。原生构建不检查此目标。 |
 | 框架或原生集成 | 在目标宿主上检查受影响的后端，见 [GPUI 维护](gpui.md)。实际操作发生变化的原生窗口、输入、合成器或渲染器路径。 |
-| 仓库脚本和打包 | 在 [`scripts/tests/`](../../../scripts/tests/) 或 [`scripts/quality/tests/`](../../../scripts/quality/tests/) 中运行对应测试；flake、Nix 或 Git 依赖改动按 [Nix 打包流程](../../../nix/README.md#package-verification)验证。 |
+| 仓库脚本和打包 | 在 [`scripts/tests/`](../../../scripts/tests/) 或 [`scripts/quality/tests/`](../../../scripts/quality/tests/) 中运行对应测试；Git 依赖改动构建受影响 crate 并复核锁文件变化。本 fork 不支持 Nix 打包（见 [`nix/README.md`](../../../nix/README.md)），无需 Nix 验证。 |
 
 运行时性能改动要在同一机器、环境和负载下对比改动前后的结果。参见[性能与基准测试](performance-and-benchmarking.md)。
 
@@ -39,12 +39,9 @@
 
 | 工作流 | 验证内容 |
 | --- | --- |
-| [CI](../../../.github/workflows/ci.yml) | 在 Ubuntu 22.04 上执行 Rust 工作区的编译检查、格式检查和测试（包括 Linux GPUI 后端，以及单独针对 XIM 回归的步骤）。语言包完整性、打包辅助脚本测试和仓库策略在轻量任务中检查。 |
-| [Native Platform Checks](../../../.github/workflows/platform-checks.yml) | 在对应的 Windows 和 macOS 宿主上检查 GPUI 后端和应用。Windows 还覆盖发布构建的着色器、帧与退出消息、DirectWrite、ACP 的标准输入输出、终端管道、键盘编码和实际的 ConPTY。 |
-| [Remote Agent CI](../../../.github/workflows/agent-ci.yml) | 对独立的 `agent/Cargo.toml` 执行编译检查、格式检查和测试，构建随应用打包的 Linux musl 目标。 |
-| [Background Media](../../../.github/workflows/background-media.yml) | 验证原生解码和背景界面，以及平台特定的媒体打包、GPU 上传和着色器路径。 |
-| [Nix Package](../../../.github/workflows/nix-package.yml) | 对符合条件且已就绪的 PR 或手动触发执行 Nix 打包构建和 flake 求值。 |
+| [Checks](../../../.github/workflows/checks.yml) | Rust 格式检查；工作区范围的 `cargo check --workspace --all-targets` 与 `cargo test --workspace`（由 [`scripts/ci/rust-scope.cjs`](../../../scripts/ci/rust-scope.cjs) 按范围跳过纯文档改动的 Rust 任务）；在 `windows-2022` 上编译 `gpui_platform_windows`、`oxideterm-portable-runtime`、`oxideterm-gpui-app` 并运行便携运行时测试；语言包与 crate 版本审计；仓库脚本测试。 |
+| [Windows x64 Portable](../../../.github/workflows/windows-x64-portable.yml) | 在推送到 `main` 和手动触发时构建 Windows 便携包并校验包内容。 |
 
-仅改文档的 PR 标记为可审查后，**Rust workspace (check + fmt + test)** 会判断改动范围，但跳过 Rust 环境配置、缓存、依赖和编译。**i18n completeness** 和轻量的仓库策略检查仍会执行。[`rust-scope.cjs`](../../../scripts/ci/rust-scope.cjs) 将检出的 PR 合并提交与其第一父提交比较，纳入已删除的路径和重命名前后的路径。它识别 `docs/`、根目录 Markdown、GitHub Markdown，以及常规的 README/CHANGELOG/CONTRIBUTING/AGENTS Markdown。其他子目录的夹具仍保留 Rust 检查，避免漏测。
+[`rust-scope.cjs`](../../../scripts/ci/rust-scope.cjs) 将检出的 PR 合并提交与其第一父提交比较，纳入已删除的路径和重命名前后的路径。它识别 `docs/`、根目录 Markdown、GitHub Markdown，以及常规的 README/CHANGELOG/CONTRIBUTING/AGENTS Markdown。其他子目录的夹具仍保留 Rust 检查，避免漏测。推送按路径筛选（Rust 源码、脚本、清单、工作流本身以及 `.github/actions/**`、`.github/scripts/**`），纯文档推送不启动门禁；范围判断以推送事件之前的提交为基准，必要时获取该提交，新分支和手动请求启用完整的 Rust 检查范围。
 
-草稿 PR 跳过耗时任务；`ready_for_review` 事件启动这些任务，同一引用上的新事件会取代正在运行的旧工作流。主工作流对推送到 `main` 和 `experiment/rust-native-v2` 的改动按路径筛选，纯文档推送不会启动它。对于符合条件的推送，范围判断步骤以该推送事件之前的提交为基准，必要时获取该提交。新分支和手动请求会启用完整的 Rust 检查范围。表中其他工作流有各自的 PR 筛选和手动触发方式；直接推送时，只在确需对应覆盖的情况下手动触发相关工作流。
+草稿 PR 通过 `pull_request` 活动类型跳过门禁；`ready_for_review` 启动任务，同一引用上的新推送通过并发组取代正在运行的旧工作流。Nix 构建不自动化（本 fork 不支持 Nix 打包）；`agent/` 是独立 Cargo 工作区，不在 `checks.yml` 内，发布前手动运行 `cargo check --manifest-path agent/Cargo.toml` 与 `cargo test --manifest-path agent/Cargo.toml` 验证，并明确说明实际执行了哪些检查。

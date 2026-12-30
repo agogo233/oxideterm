@@ -1,6 +1,6 @@
 # Verification Matrix
 
-Run the smallest checks that prove the changed contract, then expand only when the change crosses a repository boundary. The lightweight [`.github/workflows/checks.yml`](../../.github/workflows/checks.yml) workflow is the source of truth for the automated gate: Rust formatting, locale completeness, and the repository script tests. The Windows portable package is built by [`.github/workflows/windows-x64-portable.yml`](../../.github/workflows/windows-x64-portable.yml).
+Run the smallest checks that prove the changed contract, then expand only when the change crosses a repository boundary. [`.github/workflows/checks.yml`](../../.github/workflows/checks.yml) is the source of truth for the automated gate: Rust formatting, a workspace-wide `cargo check`/`cargo test`, a Windows build of the Windows-only crates, locale completeness audits, and the repository script tests. The Windows portable package is built by [`.github/workflows/windows-x64-portable.yml`](../../.github/workflows/windows-x64-portable.yml).
 
 ## Baseline
 
@@ -24,7 +24,7 @@ cargo fmt --check
 | Public MCP or plugins | Verify the actual dispatch boundary: approved request and intended target for Public MCP, compatible package discovery or real host capability for plugins. Use the owning runtime/adapter test rather than retesting a helper alone. |
 | Browser / Wasm | `cargo check -p oxideterm-gpui-web --target wasm32-unknown-unknown`; run the affected browser route using the [local browser setup](local-development.md#browser-wasm). A native build does not check this target. |
 | Framework or native integration | Check the affected backend on its target host; see [GPUI maintenance](gpui.md). Exercise the native window, input, compositor or renderer path that changed. |
-| Repository scripts and packages | Run the matching test in [`scripts/tests/`](../../scripts/tests/) or [`scripts/quality/tests/`](../../scripts/quality/tests/); use the [Nix packaging procedure](../../nix/README.md#package-verification) for flake, Nix or Git-dependency changes. |
+| Repository scripts and packages | Run the matching test in [`scripts/tests/`](../../scripts/tests/) or [`scripts/quality/tests/`](../../scripts/quality/tests/); for Git-dependency changes, build the affected crate and review the lockfile update. This fork does not support Nix packaging (see [`nix/README.md`](../../nix/README.md)), so no Nix verification is required. |
 
 
 Complete a coherent set of implementation, caller, and test changes before checking it. Reuse successful results while their source, dependencies, configuration, and environment are unchanged. A successful Clippy run already establishes compilation for that configuration; do not follow it with a duplicate `cargo check`. Launch the application only for the manual acceptance that needs it, not after every edit.
@@ -37,11 +37,11 @@ Complete a coherent set of implementation, caller, and test changes before check
 | Terminal behavior or rendering | `cargo test -p oxideterm-gpui-terminal` and the relevant terminal-model check | Selection, scrolling, alternate screen, resize, and the affected shell or TUI workflow |
 | SSH, SFTP, forwarding, reconnect | The focused crate tests, then `cargo check -p oxideterm-gpui-app` | Close one consumer while another remains active; explicit disconnect; reconnect and failure cleanup |
 | Settings, themes, or locale keys | `python scripts/quality/audit_i18n.py` plus the affected crate check | Inspect every changed locale in the relevant view |
-| macOS framework code | `cargo check -p gpui-pre-macos` and `cargo check -p oxideterm-gpui-app` | Native window, input, cursor, and renderer behavior |
-| Windows framework code | `cargo check -p gpui-pre-windows` and `cargo check -p oxideterm-gpui-app` on Windows | IME, pointer capture, cursor recovery, titlebar, and Direct3D behavior |
+| macOS framework code | `cargo check -p gpui_platform_macos` and `cargo check -p oxideterm-gpui-app` | Native window, input, cursor, and renderer behavior |
+| Windows framework code | `cargo check -p gpui_platform_windows` and `cargo check -p oxideterm-gpui-app` on Windows | IME, pointer capture, cursor recovery, titlebar, and Direct3D behavior |
 | Linux framework code | Relevant Linux crate and application checks | Both affected compositor paths: Wayland and/or X11 |
 | Repository scripts or workflows | The matching script test module | Dispatch only the workflow needed by the change |
-| Git dependencies, Nix package, or flake | `nix build .#oxideterm -L --show-trace` and `nix flake check -L` | Confirm `result/bin/oxideterm` builds and runs |
+| Git dependencies | Build the affected crate (`cargo check -p <crate>`) and review the `Cargo.lock` change | Confirm the pinned revision matches intent |
 | Documentation only | Relative links, referenced paths, locale/route parity, and `git diff --check`; build the docs website when changed | Inspect changed website pages; no Rust build |
 
 ## Selecting The Scope
@@ -94,13 +94,13 @@ Do not add tests merely to increase coverage. Add a focused regression test when
 
 ## CI Mapping
 
-The automated gate is deliberately lightweight. [`.github/workflows/checks.yml`](../../.github/workflows/checks.yml) runs Rust formatting, locale auditing, packaging-helper tests, and repository-policy tests. It does not compile the workspace, so a green run does not establish that the application builds on any platform.
+[`.github/workflows/checks.yml`](../../.github/workflows/checks.yml) is the automated gate. Its jobs run Rust formatting; a workspace-wide `cargo check --workspace --all-targets` and `cargo test --workspace` (scoped by [`scripts/ci/rust-scope.cjs`](../../scripts/ci/rust-scope.cjs), which skips the Rust jobs for documentation-only changes); a Windows build on `windows-2022` that compiles `gpui_platform_windows`, `oxideterm-portable-runtime`, and `oxideterm-gpui-app` and runs the portable-runtime tests; locale and crate-version audits; and the repository script tests.
 
 CI uses the following execution policy:
 
-- Pull requests to `main` and pushes to `main` run the same lightweight gate; pushes are additionally limited to Rust sources, scripts, manifests, and the workflow itself.
+- Pull requests to `main` and pushes to `main` run the same gate; pushes are additionally limited by path to Rust sources, scripts, manifests, the workflow itself, and `.github/actions/**` / `.github/scripts/**`.
 - The gate is skipped for draft pull requests only through the `pull_request` activity types; `ready_for_review` starts it and `converted_to_draft` cancels superseded work through the concurrency group.
 - Newer commits replace stale checks for the same ref, so a force-push cancels the previous run of that ref.
-- The Windows portable package is built by [`.github/workflows/windows-x64-portable.yml`](../../.github/workflows/windows-x64-portable.yml) on pushes to `main` and on manual dispatch. It compiles the application and verifies the package contents, so it is the only automated build in this fork.
+- The Windows portable package is built by [`.github/workflows/windows-x64-portable.yml`](../../.github/workflows/windows-x64-portable.yml) on pushes to `main` and on manual dispatch. It compiles the application and verifies the package contents.
 
-Compilation, workspace tests, Nix builds, and native platform checks are not automated here. Run them locally before a release, and state plainly which of them were executed.
+Nix builds are not automated (this fork does not support Nix packaging), and the `agent/` directory is a separate Cargo workspace outside `checks.yml`: verify it manually with `cargo check --manifest-path agent/Cargo.toml` and `cargo test --manifest-path agent/Cargo.toml` before a release, and state plainly which checks were executed.

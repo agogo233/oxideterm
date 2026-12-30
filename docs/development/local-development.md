@@ -39,9 +39,9 @@ To run the browser demo, use [`crates/app/oxideterm-gpui-web/dev.sh`](../../crat
 
 | Host | Setup and the boundary to check |
 | --- | --- |
-| macOS | Install Xcode Command Line Tools. [Release packaging](../../.github/workflows/native-package.yml) selects Xcode 26.3 and records its macOS SDK at build time. The [packager](../../scripts/release/package_native.py) sets the 13.0 deployment target independently of SDK version; changing only bundle metadata does not change the executable's minimum OS. Check AppKit window, IME, and cursor behavior in a real window. |
+| macOS | Install Xcode Command Line Tools. This fork publishes only the Windows x64 portable package, so there is no macOS release packaging to configure. The [packager](../../scripts/release/package_native.py) sets the 13.0 deployment target independently of SDK version; changing only bundle metadata does not change the executable's minimum OS. Check AppKit window, IME, and cursor behavior in a real window. |
 | Windows | Use a matching MSVC Rust target and Visual Studio C++ tooling with a Windows SDK. Use a Developer PowerShell when investigating compiler/linker discovery. Stage the pinned ConPTY runtime for local shells (below). Check Win32 input, DirectWrite, and Direct3D separately from type-checking. |
-| Linux | Review [`scripts/ci/install-linux-deps.sh`](../../scripts/ci/install-linux-deps.sh) for the Ubuntu dependency set; use equivalent local packages on other distributions. Linux CI and release packaging use Ubuntu 22.04. Record whether a failure is on Wayland or X11: they take different windowing paths. |
+| Linux | Review [`scripts/ci/install-linux-deps.sh`](../../scripts/ci/install-linux-deps.sh) for the Ubuntu dependency set; use equivalent local packages on other distributions. Linux CI uses Ubuntu 22.04; this fork publishes no Linux packages. Record whether a failure is on Wayland or X11: they take different windowing paths. |
 
 If startup or rendering fails under the normal profile, compare the same binary with `OXIDETERM_RENDER_PROFILE=compatibility`. Record which symptom changes; the workaround helps locate the rendering boundary. Follow [debugging and reproduction](debugging.md) to capture the exact environment and sequence.
 
@@ -55,9 +55,9 @@ python scripts/release/conpty_runtime.py --target x86_64-pc-windows-msvc --desti
 
 Use `aarch64-pc-windows-msvc` for ARM64. Match the destination to the actual executable directory when passing Cargo `--target` or using release mode. The [staging script](../../scripts/release/conpty_runtime.py) pins and verifies the Microsoft runtime downloaded from NuGet. The Windows console-input integration test lives under Cargo's `deps` directory; see the [fixture setup](testing-and-fixtures.md#windows-console-integration).
 
-### Nix And Git Dependencies
+### Git Dependencies
 
-For Git sources in [`Cargo.lock`](../../Cargo.lock), Nix's sandbox needs fixed-output entries in [`nix/package.nix`](../../nix/package.nix), for example the pinned `russh` source. Registry crates already have lockfile checksums. After intentionally updating a Git dependency, confirm the locked revision before updating its Nix hash and follow the [package verification procedure](../../nix/README.md#package-verification). RDP, VNC and SPICE engines are released out of tree; adding their engine dependencies to this workspace is not part of native app setup. See [remote desktop](remote-desktop.md).
+This fork does not support Nix packaging (see [`nix/README.md`](../../nix/README.md)), so Git-source dependencies in [`Cargo.lock`](../../Cargo.lock) need no Nix fixed-output hash maintenance here; registry crates already have lockfile checksums. After intentionally updating a Git dependency, confirm the locked revision in the lockfile diff. RDP, VNC and SPICE engines are released out of tree; adding their engine dependencies to this workspace is not part of native app setup. See [remote desktop](remote-desktop.md).
 
 ## Keep Development Data Isolated
 

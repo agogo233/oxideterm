@@ -55,7 +55,7 @@ edit an isolated worktree, run tests, and export a patch. A separate clean publi
 5. create a draft pull request using a short-lived GitHub App installation token.
 
 Automation control files under `.github/workflows/`, `.github/actions/`, and
-`scripts/automation/` are protected from agent-authored patches. Release, update, secret-store,
+`scripts/automation/` are protected from agent-authored patches. Release, secret-store,
 cloud-sync, and plugin capability boundaries require a maintainer.
 
 ## GitHub App

@@ -33,7 +33,7 @@ GPUI 测试可以触发焦点切换、弹窗按键路由和选区操作，并验
 ./scripts/ci/test-conpty.ps1
 ```
 
-[平台工作流](../../../.github/workflows/platform-checks.yml)会运行模拟按键测试和这项控制台验证。
+在 Windows x64 上手动运行这项检查；目前没有 CI 工作流执行它。模拟按键测试按常规聚焦测试筛选运行。
 
 ## 运行对应的测试
 

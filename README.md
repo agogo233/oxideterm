@@ -37,7 +37,7 @@ OxideTerm is a free, open-source native SSH client for macOS, Windows and Linux.
 - **Actively maintained and regularly updated.**
 - **Light on memory.** Drawn on the GPU with [GPUI](https://gpui.rs/), the framework behind Zed. No Electron, no WebView, no GC. About 81 MB idle on macOS and 24 MB on Windows, with compressed scrollback.
 - **Make it yours.** Separate app and terminal themes, a built-in theme editor, frosted glass, image and video backgrounds, and up to 16 split panes in one tab.
-- **Offline-ready, AI optional.** One switch, or the `--offline` flag, turns off update checks, version history and plugin marketplace requests, while local and intranet connections keep working, so it fits air-gapped networks. AI stays off until you turn it on. No account and no telemetry either way.
+- **Offline-ready, AI optional.** One switch, or the `--offline` flag, turns off plugin marketplace requests, while local and intranet connections keep working, so it fits air-gapped networks. AI stays off until you turn it on. No account and no telemetry either way.
 - **Built for coding agents.** Claude Code and Codex connect over ACP, other agent CLIs launch in one click, and MCP lets agents read your open terminals and connect to hosts, with permissions you can revoke. `SKILL.md` skills and a built-in remote IDE come with it.
 
 <details>
@@ -285,7 +285,6 @@ Items marked *(plugin)* are installed from the Plugin Marketplace inside the app
 - Rollback backups, and recovery from an interrupted sync
 - Encrypted `.oxide` bundles for connections, forwards, settings, Quick Commands and keys, with skip, rename, replace or merge on import
 - Portable mode that runs from a folder with its own encrypted keystore
-- In-app updates on the Stable or Beta channel
 
 ### Personalization
 
@@ -402,7 +401,7 @@ The [documentation](https://oxideterm.app) covers the rest of the app. To build 
 ## FAQ
 
 - **Does OxideTerm require an account, telemetry, or AI?**
-  No. There is no account system and no telemetry. OxideSens AI is off by default. Pass `--offline` (or enable offline mode in Settings) to disable update checks, release-history requests and plugin marketplace requests on air-gapped networks.
+  No. There is no account system and no telemetry. OxideSens AI is off by default. Pass `--offline` (or enable offline mode in Settings) to disable plugin marketplace requests on air-gapped networks.
 - **How are passwords and private keys stored?**
   Credentials go into your system keychain (macOS Keychain, Windows Credential Manager or Linux libsecret), and secrets held in memory are zeroized on drop. Plain settings files store only non-sensitive metadata and safe references.
 - **Can I import my existing hosts?**

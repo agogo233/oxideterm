@@ -37,7 +37,7 @@ OxideTerm là một trình khách SSH gốc, miễn phí và mã nguồn mở ch
 - **Bảo trì liên tục và cập nhật thường xuyên.**
 - **Nhẹ bộ nhớ.** Vẽ trên GPU bằng [GPUI](https://gpui.rs/), framework đứng sau Zed. Không Electron, không WebView, không GC. Khoảng 81 MB khi rảnh trên macOS và 24 MB trên Windows, kèm nén lịch sử cuộn.
 - **Theo ý bạn.** Chủ đề riêng cho ứng dụng và terminal, trình chỉnh sửa chủ đề tích hợp, kính mờ, hình nền ảnh và video, và tối đa 16 ngăn chia trong một thẻ.
-- **Dùng được ngoại tuyến, AI tùy chọn.** Một công tắc, hoặc cờ `--offline`, tắt kiểm tra cập nhật, lịch sử phiên bản và yêu cầu tới kho plugin, trong khi kết nối cục bộ và mạng nội bộ vẫn hoạt động, phù hợp với mạng cách ly. AI luôn tắt cho đến khi bạn tự bật. Dù thế nào cũng không cần tài khoản và không có telemetry.
+- **Dùng được ngoại tuyến, AI tùy chọn.** Một công tắc, hoặc cờ `--offline`, tắt yêu cầu tới kho plugin, trong khi kết nối cục bộ và mạng nội bộ vẫn hoạt động, phù hợp với mạng cách ly. AI luôn tắt cho đến khi bạn tự bật. Dù thế nào cũng không cần tài khoản và không có telemetry.
 - **Dành cho tác nhân lập trình.** Claude Code và Codex kết nối qua ACP, các CLI tác nhân khác mở bằng một cú nhấp, và qua MCP các tác nhân có thể đọc terminal đang mở và kết nối máy chủ, với quyền có thể thu hồi. Kèm kỹ năng `SKILL.md` và IDE từ xa tích hợp.
 
 <details>
@@ -285,7 +285,6 @@ Các mục đánh dấu *(plugin)* được cài từ chợ plugin trong ứng d
 - Sao lưu hoàn tác và phục hồi đồng bộ bị gián đoạn
 - Gói `.oxide` mã hóa cho kết nối, chuyển tiếp, cài đặt, lệnh nhanh và khóa; bỏ qua, đổi tên, thay thế hoặc hợp nhất khi nhập
 - Chế độ di động chạy từ thư mục với kho khóa mã hóa riêng
-- Cập nhật trong ứng dụng qua kênh ổn định hoặc beta
 
 ### Tùy chỉnh
 
@@ -406,7 +405,7 @@ yay -S oxideterm-bin
 ## Câu hỏi thường gặp (FAQ)
 
 - **OxideTerm có yêu cầu tài khoản, thu thập dữ liệu hay bật AI không?**
-  Không. Không có hệ thống tài khoản, không có telemetry và OxideSens AI mặc định tắt. Dùng `--offline` (hoặc bật chế độ ngoại tuyến trong Cài đặt) để tắt kiểm tra cập nhật, lịch sử phiên bản và truy vấn kho plugin khi làm việc trong mạng nội bộ cách ly.
+  Không. Không có hệ thống tài khoản, không có telemetry và OxideSens AI mặc định tắt. Dùng `--offline` (hoặc bật chế độ ngoại tuyến trong Cài đặt) để tắt truy vấn kho plugin khi làm việc trong mạng nội bộ cách ly.
 - **Mật khẩu và khóa riêng được lưu ở đâu?**
   Thông tin xác thực được lưu trong keychain hệ thống (macOS Keychain, Windows Credential Manager hoặc libsecret trên Linux), còn dữ liệu nhạy cảm trong bộ nhớ sẽ được xóa về 0 khi giải phóng. Tệp cấu hình thông thường chỉ giữ siêu dữ liệu không nhạy cảm và tham chiếu an toàn.
 - **Tôi có thể nhập danh sách máy chủ hiện có không?**

@@ -39,9 +39,9 @@ cargo check -p oxideterm-gpui-web --target wasm32-unknown-unknown
 
 | 主机 | 环境配置与验证边界 |
 | --- | --- |
-| macOS | 安装 Xcode Command Line Tools。[发布打包](../../../.github/workflows/native-package.yml)选择 Xcode 26.3，并在构建时记录其 macOS SDK。[打包脚本](../../../scripts/release/package_native.py)独立于 SDK 版本把部署目标设为 13.0；只改应用包元数据，不会改变可执行文件支持的最低系统版本。在真实窗口中检查 AppKit 的窗口、输入法和光标行为。 |
+| macOS | 安装 Xcode Command Line Tools。本 fork 只发布 Windows x64 便携包，没有 macOS 发布打包需要配置。[打包脚本](../../../scripts/release/package_native.py)独立于 SDK 版本把部署目标设为 13.0；只改应用包元数据，不会改变可执行文件支持的最低系统版本。在真实窗口中检查 AppKit 的窗口、输入法和光标行为。 |
 | Windows | 使用匹配的 MSVC Rust 目标、Visual Studio C++ 工具和 Windows SDK。排查编译器或链接器的发现问题时，使用 Developer PowerShell。为本地 Shell 放置锁定版本的 ConPTY 运行时（见下文）。Win32 输入、DirectWrite 和 Direct3D 要单独检查，不能由类型检查替代。 |
-| Linux | 查看 [`scripts/ci/install-linux-deps.sh`](../../../scripts/ci/install-linux-deps.sh)中的 Ubuntu 依赖项；其他发行版安装等效的软件包。Linux CI 和发布打包都使用 Ubuntu 22.04。记录故障发生在 Wayland 还是 X11，两者经由不同的窗口路径。 |
+| Linux | 查看 [`scripts/ci/install-linux-deps.sh`](../../../scripts/ci/install-linux-deps.sh)中的 Ubuntu 依赖项；其他发行版安装等效的软件包。Linux CI 使用 Ubuntu 22.04；本 fork 不发布 Linux 包。记录故障发生在 Wayland 还是 X11，两者经由不同的窗口路径。 |
 
 如果普通配置下启动或渲染失败，用同一二进制设置 `OXIDETERM_RENDER_PROFILE=compatibility` 做对照。记录哪些现象改变；兼容模式有助于定位渲染问题所在的边界。按[调试与复现](debugging.md)记下准确环境和操作顺序。
 
@@ -55,9 +55,9 @@ python scripts/release/conpty_runtime.py --target x86_64-pc-windows-msvc --desti
 
 ARM64 使用 `aarch64-pc-windows-msvc`。指定 Cargo `--target` 或使用 release 模式时，让目的目录与实际可执行文件所在目录一致。[资源准备脚本](../../../scripts/release/conpty_runtime.py)锁定并验证从 NuGet 下载的 Microsoft 运行时。Windows 控制台输入集成测试位于 Cargo 的 `deps` 目录；参见[测试夹具配置](testing-and-fixtures.md#windows-控制台集成)。
 
-### Nix 与 Git 依赖
+### Git 依赖
 
-对于 [`Cargo.lock`](../../../Cargo.lock)中来自 Git 的依赖（例如锁定的 `russh` 源码），Nix 沙盒要求在 [`nix/package.nix`](../../../nix/package.nix)中有固定输出条目。来自注册表的 crate 已有锁文件校验和。主动更新 Git 依赖后，先确认锁定的修订，再更新 Nix 哈希，并按[打包验证流程](../../../nix/README.md#package-verification)操作。RDP、VNC 和 SPICE 引擎独立于本仓库发布；配置原生应用开发环境时，无需把它们的引擎依赖加入工作区。见[远程桌面](remote-desktop.md)。
+本 fork 不支持 Nix 打包（见 [`nix/README.md`](../../../nix/README.md)），因此 [`Cargo.lock`](../../../Cargo.lock) 中来自 Git 的依赖在此无需维护 Nix 固定输出哈希；来自注册表的 crate 已有锁文件校验和。主动更新 Git 依赖后，在锁文件差异中确认锁定的修订。RDP、VNC 和 SPICE 引擎独立于本仓库发布；配置原生应用开发环境时，无需把它们的引擎依赖加入工作区。见[远程桌面](remote-desktop.md)。
 
 ## 隔离开发数据
 
