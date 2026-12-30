@@ -1522,9 +1522,10 @@ impl WorkspaceApp {
         workspace.refresh_terminal_trigger_runtime(cx);
         // Complete full local-shell discovery (including bounded WSL probing on Windows)
         // off the UI thread and merge results once ready. Gated to Windows where the
-        // `local_shells_scan` field exists; the guard is released when the scan finishes.
+        // `local_shells_scan` field exists; the completed scan stays as the
+        // one-shot guard, so every later entry point reuses this discovery.
         #[cfg(target_os = "windows")]
-        workspace.run_local_shells_full_scan(cx);
+        workspace.ensure_wsl_shells(cx);
         // Direct launch can bypass the shell picker. Start discovery immediately
         // for saved WSL targets, including profiles restored at startup.
         #[cfg(target_os = "windows")]
