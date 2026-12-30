@@ -168,7 +168,9 @@ pub fn persisted_settings_input_value(
         SettingsInput::NetworkProxyPassword => String::new(),
         SettingsInput::NetworkProxyTestHost
         | SettingsInput::NetworkProxyTestPort
-        | SettingsInput::PublicMcpPort => return None,
+        | SettingsInput::PublicMcpPort
+        | SettingsInput::PublicMcpNewName
+        | SettingsInput::PublicMcpEditName => return None,
         SettingsInput::SftpSpeedLimitKbps => settings.sftp.speed_limit_kbps.to_string(),
         SettingsInput::SftpDefaultDownloadDir => settings
             .sftp
@@ -655,7 +657,9 @@ pub fn apply_persisted_settings_input_draft(
         SettingsInput::NetworkProxyPassword => SettingsInputDraftApply::Unhandled,
         SettingsInput::NetworkProxyTestHost
         | SettingsInput::NetworkProxyTestPort
-        | SettingsInput::PublicMcpPort => SettingsInputDraftApply::Unhandled,
+        | SettingsInput::PublicMcpPort
+        | SettingsInput::PublicMcpNewName
+        | SettingsInput::PublicMcpEditName => SettingsInputDraftApply::Unhandled,
         SettingsInput::SftpSpeedLimitKbps => parse_i64(draft)
             .map(|value| settings.sftp.speed_limit_kbps = value.max(0))
             .into(),

@@ -141,6 +141,7 @@ pub enum SettingsSelect {
     LoginManagedKey,
     ConnectionIdleTimeout,
     ClosedSessionRetention,
+    DesktopVideoDecode,
     MonitorSamplingInterval,
     GpuSamplingInterval,
     ProcessesSamplingInterval,
@@ -282,8 +283,9 @@ pub enum SettingsInput {
     NetworkProxyTestHost,
     NetworkProxyTestPort,
     PublicMcpPort,
+    PublicMcpNewName,
+    PublicMcpEditName,
     SftpSpeedLimitKbps,
-    SftpDefaultDownloadDir,
     SftpEditorName,
     SftpEditorExecutable,
     SftpEditorArgs,
@@ -302,6 +304,10 @@ pub enum SettingsInput {
     TerminalTriggerName,
     TerminalTriggerDescription,
     TerminalTriggerPattern,
+    SftpDefaultDownloadDir,
+    TerminalTriggerPreviousPattern,
+    TerminalTriggerPreviousLines,
+    TerminalTriggerBinding(usize),
     TerminalTriggerActionValue,
     TerminalTriggerMenuLabel,
     TerminalTriggerTooltipText,
@@ -571,7 +577,12 @@ impl SettingsTab {
     }
 
     pub fn from_id(id: &str) -> Option<Self> {
-        Self::all().iter().copied().find(|tab| tab.id() == id)
+        match id {
+            // Preserve persisted custom sidebar layouts saved before Portable
+            // was merged into General.
+            "portable" => Some(Self::General),
+            _ => Self::all().iter().copied().find(|tab| tab.id() == id),
+        }
     }
 
     pub fn groups() -> &'static [&'static [Self]] {
@@ -785,6 +796,8 @@ impl SettingsInput {
             Self::NetworkProxyTestHost => 32_005,
             Self::NetworkProxyTestPort => 32_006,
             Self::PublicMcpPort => 32_007,
+            Self::PublicMcpNewName => 32_008,
+            Self::PublicMcpEditName => 32_009,
             Self::SftpSpeedLimitKbps => 12,
             Self::SftpDefaultDownloadDir => 33_400,
             Self::SftpEditorName => 33_300,
@@ -805,6 +818,9 @@ impl SettingsInput {
             Self::TerminalTriggerName => 33_100,
             Self::TerminalTriggerDescription => 33_101,
             Self::TerminalTriggerPattern => 33_102,
+            Self::TerminalTriggerPreviousPattern => 33_112,
+            Self::TerminalTriggerPreviousLines => 33_113,
+            Self::TerminalTriggerBinding(index) => 33_114 + index as u64,
             Self::TerminalTriggerActionValue => 33_103,
             Self::TerminalTriggerMenuLabel => 33_110,
             Self::TerminalTriggerTooltipText => 33_111,

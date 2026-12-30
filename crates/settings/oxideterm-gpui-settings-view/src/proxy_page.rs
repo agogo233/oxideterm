@@ -207,7 +207,7 @@ impl ProxyPresentation<'_> {
                 .gap(px(self.tokens.metrics.settings_card_gap))
                 .child(self.network_checkbox_row(
                     "settings_view.network.disclaimer",
-                    "settings_view.network.disclaimer_hint",
+                    "",
                     disclaimer_accepted,
                     true,
                     ProxyRequest::Disclaimer,
@@ -258,7 +258,7 @@ impl ProxyPresentation<'_> {
                             SETTINGS_NETWORK_FIELD_WIDTH,
                             self.network_select_field(
                                 "settings_view.network.protocol",
-                                "settings_view.network.protocol_hint",
+                                "",
                                 SettingsSelect::NetworkProxyProtocol,
                                 network_proxy_protocol_label(proxy.protocol, &self.i18n),
                                 true,
@@ -269,7 +269,7 @@ impl ProxyPresentation<'_> {
                             SETTINGS_NETWORK_PORT_FIELD_WIDTH,
                             self.network_input_field(
                                 "settings_view.network.port",
-                                "settings_view.network.port_hint",
+                                "",
                                 SettingsInput::NetworkProxyPort,
                                 proxy.port.to_string(),
                                 "1080".to_string(),
@@ -280,7 +280,7 @@ impl ProxyPresentation<'_> {
                 )
                 .child(self.network_full_width_input(
                     "settings_view.network.host",
-                    "settings_view.network.host_hint",
+                    "",
                     SettingsInput::NetworkProxyHost,
                     proxy.host.clone(),
                     "127.0.0.1".to_string(),
@@ -289,7 +289,7 @@ impl ProxyPresentation<'_> {
                 ))
                 .child(self.network_full_width_input(
                     "settings_view.network.no_proxy",
-                    "settings_view.network.no_proxy_hint",
+                    "",
                     SettingsInput::NetworkProxyNoProxy,
                     proxy.no_proxy.clone(),
                     "localhost,127.0.0.1,*.internal".to_string(),
@@ -298,7 +298,7 @@ impl ProxyPresentation<'_> {
                 ))
                 .child(self.network_checkbox_row(
                     "settings_view.network.remote_dns",
-                    "settings_view.network.remote_dns_hint",
+                    "",
                     proxy.remote_dns,
                     true,
                     ProxyRequest::RemoteDns,
@@ -331,11 +331,7 @@ impl ProxyPresentation<'_> {
                 ))
                 .into_any_element();
 
-        self.settings_card(
-            "settings_view.network.shared_proxy",
-            "settings_view.network.shared_proxy_hint",
-            vec![content],
-        )
+        self.settings_card("settings_view.network.shared_proxy", "", vec![content])
     }
 
     fn settings_network_auth_content(
@@ -379,7 +375,7 @@ impl ProxyPresentation<'_> {
                         SETTINGS_NETWORK_FIELD_WIDTH,
                         self.network_select_field(
                             "settings_view.network.auth",
-                            "settings_view.network.auth_hint",
+                            "",
                             SettingsSelect::NetworkProxyAuth,
                             network_proxy_auth_label(auth_mode, &self.i18n),
                             proxy.is_some(),
@@ -392,7 +388,7 @@ impl ProxyPresentation<'_> {
             section = section
                 .child(self.network_full_width_input(
                     "settings_view.network.username",
-                    "settings_view.network.username_hint",
+                    "",
                     SettingsInput::NetworkProxyUsername,
                     auth_username,
                     String::new(),
@@ -438,10 +434,7 @@ impl ProxyPresentation<'_> {
             .flex_col()
             .gap(px(self.tokens.metrics.settings_card_gap))
             .opacity(if proxy_enabled { 1.0 } else { 0.4 })
-            .child(self.network_subsection_heading(
-                "settings_view.network.test_title",
-                "settings_view.network.test_hint",
-            ))
+            .child(self.network_subsection_heading("settings_view.network.test_title", ""))
             .child(
                 div()
                     .w_full()
@@ -453,7 +446,7 @@ impl ProxyPresentation<'_> {
                         SETTINGS_NETWORK_FIELD_WIDTH,
                         self.network_input_field(
                             "settings_view.network.test_host",
-                            "settings_view.network.test_host_hint",
+                            "",
                             SettingsInput::NetworkProxyTestHost,
                             host_value,
                             "server.example.com".to_string(),
@@ -465,7 +458,7 @@ impl ProxyPresentation<'_> {
                         SETTINGS_NETWORK_PORT_FIELD_WIDTH,
                         self.network_input_field(
                             "settings_view.network.test_port",
-                            "settings_view.network.test_port_hint",
+                            "",
                             SettingsInput::NetworkProxyTestPort,
                             port_value,
                             "22".to_string(),
@@ -526,12 +519,12 @@ impl ProxyPresentation<'_> {
         let mut rows = self.separated_settings_rows(vec![
             self.network_static_route_row(
                 "settings_view.network.ssh_route",
-                "settings_view.network.ssh_route_hint",
+                "",
                 "settings_view.network.per_connection",
             ),
             self.network_route_select_row(
                 "settings_view.network.application_route",
-                "settings_view.network.application_route_hint",
+                "",
                 SettingsSelect::NetworkApplicationProxyMode,
                 network_application_proxy_mode_label(application_mode, &self.i18n),
                 cx,
@@ -546,11 +539,7 @@ impl ProxyPresentation<'_> {
                 .into_any_element(),
         );
 
-        self.settings_card(
-            "settings_view.network.routing",
-            "settings_view.network.routing_hint",
-            rows,
-        )
+        self.settings_card("settings_view.network.routing", "", rows)
     }
 
     fn network_subsection_heading(&self, label_key: &str, hint_key: &str) -> AnyElement {
