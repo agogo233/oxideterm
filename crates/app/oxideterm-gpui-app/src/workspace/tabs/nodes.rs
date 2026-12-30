@@ -2469,7 +2469,7 @@ mod session_retention_tests {
                 let sftp_tab = open_sftp_tab(ws, cx);
                 ws.open_sftp_sidebar_surface(node.clone(), None, cx);
                 assert!(ws.sftp_tab_nodes.values().any(|bound| bound == &node));
-                assert_eq!(ws.embedded_sftp_node_id.as_ref(), Some(&node));
+                assert_eq!(ws.embedded_sftp.bound_node(), Some(&node));
 
                 // Passive disconnect: snapshot the open surfaces, then close
                 // them the way the disconnect cleanup does.
@@ -2477,7 +2477,10 @@ mod session_retention_tests {
                 ws.close_tab_by_id(sftp_tab, window, cx);
                 ws.close_embedded_sftp_for_node(&node, cx);
                 assert!(ws.sftp_tab_nodes.values().all(|bound| bound != &node));
-                assert_eq!(ws.embedded_sftp_node_id, None);
+                assert!(matches!(
+                    ws.embedded_sftp,
+                    oxideterm_gpui_sftp::EmbeddedSftpSidebar::Closed
+                ));
                 assert!(ws.sftp_reconnect_restore.contains_key(&node));
 
                 // The reconnect brings both surfaces back and consumes the snapshot.
@@ -2495,7 +2498,7 @@ mod session_retention_tests {
                     cx,
                 );
                 assert!(ws.sftp_tab_nodes.values().any(|bound| bound == &node));
-                assert_eq!(ws.embedded_sftp_node_id.as_ref(), Some(&node));
+                assert_eq!(ws.embedded_sftp.bound_node(), Some(&node));
                 assert!(!ws.sftp_reconnect_restore.contains_key(&node));
 
                 // A dropped snapshot stays dropped: the next reconnect keeps
@@ -2519,7 +2522,10 @@ mod session_retention_tests {
                     cx,
                 );
                 assert!(ws.sftp_tab_nodes.values().all(|bound| bound != &node));
-                assert_eq!(ws.embedded_sftp_node_id, None);
+                assert!(matches!(
+                    ws.embedded_sftp,
+                    oxideterm_gpui_sftp::EmbeddedSftpSidebar::Closed
+                ));
             })
         });
     }

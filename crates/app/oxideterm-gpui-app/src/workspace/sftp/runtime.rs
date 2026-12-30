@@ -103,8 +103,8 @@ impl WorkspaceApp {
     /// (network drop, idle timeout) can restore them after the node reconnects.
     pub(in crate::workspace) fn snapshot_sftp_surfaces_for_reconnect(&mut self, node_id: &NodeId) {
         let tab = self.sftp_tab_nodes.values().any(|bound| bound == node_id);
-        let sidebar = (self.embedded_sftp_node_id.as_ref() == Some(node_id))
-            .then_some(self.embedded_sftp_pinned);
+        let sidebar = (self.embedded_sftp.bound_node() == Some(node_id))
+            .then_some(self.embedded_sftp.is_pinned());
         if tab || sidebar.is_some() {
             self.sftp_reconnect_restore
                 .insert(node_id.clone(), SftpReconnectRestore { tab, sidebar });
@@ -128,7 +128,11 @@ impl WorkspaceApp {
             // Re-open the sidebar without prompting: the user already chose it
             // before the disconnect, and the pin state is restored as-is.
             self.open_sftp_sidebar_surface(node_id.clone(), None, cx);
-            self.embedded_sftp_pinned = pinned;
+            self.embedded_sftp = if pinned {
+                EmbeddedSftpSidebar::Pinned(node_id.clone())
+            } else {
+                EmbeddedSftpSidebar::FollowFocus(Some(node_id.clone()))
+            };
         }
         if restore.tab {
             self.restore_sftp_tab_surface(node_id, cx);

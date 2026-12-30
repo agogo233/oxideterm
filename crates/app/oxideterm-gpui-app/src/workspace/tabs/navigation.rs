@@ -536,7 +536,7 @@ impl WorkspaceApp {
                 .has_ssh_terminal_for_node(&node_id)
             // A pinned panel is an explicit user choice that outlives the
             // terminal sessions; only the user's own close may retire it.
-            && !self.embedded_sftp_pinned
+            && !self.embedded_sftp.is_pinned()
         {
             self.close_embedded_sftp_for_node(&node_id, cx);
         }
@@ -2016,17 +2016,22 @@ mod tests {
                 // A pinned panel is an explicit user choice: closing the last
                 // terminal of the node must not retire it.
                 ws.open_sftp_sidebar_surface(node_id.clone(), None, cx);
-                ws.embedded_sftp_pinned = true;
+                ws.embedded_sftp =
+                    oxideterm_gpui_sftp::EmbeddedSftpSidebar::Pinned(node_id.clone());
                 ws.unregister_ssh_terminal_session(session_id, cx);
-                assert_eq!(ws.embedded_sftp_node_id.as_ref(), Some(&node_id));
-                assert!(ws.embedded_sftp_pinned);
+                assert_eq!(ws.embedded_sftp.bound_node(), Some(&node_id));
+                assert!(ws.embedded_sftp.is_pinned());
 
                 // An unpinned panel still closes with its last terminal.
                 let follow_session = register_terminal(ws, cx);
-                ws.embedded_sftp_pinned = false;
+                ws.embedded_sftp =
+                    oxideterm_gpui_sftp::EmbeddedSftpSidebar::FollowFocus(Some(node_id.clone()));
                 ws.unregister_ssh_terminal_session(follow_session, cx);
-                assert_eq!(ws.embedded_sftp_node_id, None);
-                assert!(!ws.embedded_sftp_pinned);
+                assert!(matches!(
+                    ws.embedded_sftp,
+                    oxideterm_gpui_sftp::EmbeddedSftpSidebar::Closed
+                ));
+                assert!(!ws.embedded_sftp.is_pinned());
             })
         });
     }
