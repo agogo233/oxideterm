@@ -577,12 +577,7 @@ impl SettingsTab {
     }
 
     pub fn from_id(id: &str) -> Option<Self> {
-        match id {
-            // Preserve persisted custom sidebar layouts saved before Portable
-            // was merged into General.
-            "portable" => Some(Self::General),
-            _ => Self::all().iter().copied().find(|tab| tab.id() == id),
-        }
+        Self::all().iter().copied().find(|tab| tab.id() == id)
     }
 
     pub fn groups() -> &'static [&'static [Self]] {
