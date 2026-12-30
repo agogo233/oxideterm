@@ -233,9 +233,10 @@ impl SettingsWorkspaceEntity {
         enabled: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        use oxideterm_portable_runtime::keystore::PortableAutoUnlockMode;
         let apply = if enabled {
-            PortableAutoUnlockApply::Enable(PortableAutoUnlockMode::Machine)
+            // Re-enabling must keep the protection the token already has;
+            // only a fresh enable (nothing stored) defaults to machine.
+            PortableAutoUnlockApply::EnablePreservingStored
         } else {
             PortableAutoUnlockApply::Disable
         };
@@ -272,6 +273,13 @@ impl SettingsWorkspaceEntity {
                     }
                     PortableAutoUnlockApply::Enable(mode) => {
                         oxideterm_portable_runtime::keystore::enable_portable_auto_unlock(mode)
+                    }
+                    PortableAutoUnlockApply::EnablePreservingStored => {
+                        // Recall the last chosen protection on re-enable; a
+                        // mode read failure aborts here and surfaces as an
+                        // action error instead of silently overwriting it.
+                        oxideterm_portable_runtime::keystore::enable_portable_auto_unlock_preferred(
+                        )
                     }
                 })
                 .await
@@ -325,6 +333,8 @@ impl SettingsWorkspaceEntity {
 enum PortableAutoUnlockApply {
     Disable,
     Enable(oxideterm_portable_runtime::keystore::PortableAutoUnlockMode),
+    /// Enable keeping whatever protection the stored token already has.
+    EnablePreservingStored,
 }
 
 /// Maps a backend failure to the tag the render layer translates; the tag

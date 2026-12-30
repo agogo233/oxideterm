@@ -355,9 +355,9 @@ fn portable_auto_unlock_account(path: &Path) -> String {
 // The CNG key name for one vault. The salt is a per-vault random that
 // travels inside the cleartext envelope, so the identity survives folder
 // moves on the same Windows account, while a fresh machine has no key
-// under it. The URL-safe alphabet and `-` separator keep the name free
-// of `+`, `/`, and `:`, which would corrupt the file name the CNG store
-// derives for the key.
+// under it. The URL-safe alphabet is a conservative choice: the CNG key
+// name is a store property rather than a file name, but a plain alphabet
+// keeps it valid under every store's naming rules.
 fn portable_vault_identity(salt: &[u8; PORTABLE_KEYSTORE_SALT_LEN]) -> String {
     format!("v2-{}", BASE64_URL.encode(salt))
 }
@@ -420,7 +420,7 @@ pub fn portable_auto_unlock_enabled() -> Result<bool, PortableKeystoreError> {
 pub fn portable_auto_unlock_mode() -> Result<Option<PortableAutoUnlockMode>, PortableKeystoreError>
 {
     let path = portable_keystore_path()?;
-    if !path.exists() {
+    if !path.try_exists()? {
         return Ok(None);
     }
     autounlock_store::auto_unlock_token_mode(&path, &portable_auto_unlock_account(&path))
@@ -442,6 +442,17 @@ pub fn enable_portable_auto_unlock(
         &portable_auto_unlock_account(&path),
         token.as_str(),
     )
+}
+
+/// Enables automatic unlock with the mode the user last chose, falling back to
+/// machine mode on a first enable. A stored envelope stays authoritative; the
+/// remembered preference fills in after a disable removed the envelope.
+pub fn enable_portable_auto_unlock_preferred() -> Result<(), PortableKeystoreError> {
+    let path = portable_keystore_path()?;
+    let mode = portable_auto_unlock_mode()?
+        .or_else(|| autounlock_store::remembered_auto_unlock_mode(&path))
+        .unwrap_or(PortableAutoUnlockMode::Machine);
+    enable_portable_auto_unlock(mode)
 }
 
 pub fn disable_portable_auto_unlock() -> Result<(), PortableKeystoreError> {
@@ -578,6 +589,11 @@ pub fn change_portable_keystore_password(
                 &current_session.salt,
                 auto_unlock_mode,
             );
+            // The just-published new identity is now orphaned; drop its CNG
+            // key so failed password changes cannot leak one key per attempt.
+            let _ = autounlock_store::delete_stale_auto_unlock_key(&portable_vault_identity(
+                &next_session.salt,
+            ));
         }
     })?;
     *RwLockUpgradableReadGuard::upgrade(guard) = Vault::Unlocked(next_session);
@@ -609,6 +625,8 @@ pub fn delete_portable_keystore() -> Result<(), PortableKeystoreError> {
         identity.as_deref(),
         &portable_auto_unlock_account(&path),
     );
+    // A reset vault is a fresh start, so the remembered mode preference goes too.
+    autounlock_store::forget_auto_unlock_mode(&path);
     published.into_result()?;
     tracing::info!("portable keystore deleted");
     Ok(())
