@@ -692,15 +692,18 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(order, ["2", "3", "save", "4"]);
-        for i in 4..64 {
+        // Fill the queue to its 256-entry capacity: the four seeded entries plus
+        // 252 alternating-registration snapshots never coalesce, so each append
+        // advances toward overflow.
+        for i in 4..256 {
             assert!(queue.push(event(if i % 2 == 0 { "a" } else { "b" }, i + 1)));
         }
-        assert!(!queue.push(event("a", 65)));
-        assert!(queue.push(event("b", 66)));
+        assert!(!queue.push(event("a", 257)));
+        assert!(queue.push(event("b", 258)));
         let Invocation::Event(event) = &queue.pending.back().unwrap().invocation else {
             panic!("missing snapshot")
         };
-        assert_eq!(event.0.payload["sequence"], 66);
+        assert_eq!(event.0.payload["sequence"], 258);
         let lifetime = queue.lifetime.clone();
         drop(queue);
         assert!(lifetime.is_cancelled());
