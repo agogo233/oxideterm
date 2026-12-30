@@ -12,7 +12,16 @@ impl WorkspaceApp {
             let Some(selected_directory) = selection.await else {
                 return;
             };
-            let directory = selected_directory.to_string_lossy().to_string();
+            // The picker already restricts to directories; re-check at
+            // apply time and refuse non-UTF-8 results so a stale or
+            // unrepresentable selection never lands in settings.
+            if !selected_directory.is_dir() {
+                return;
+            }
+            let Some(directory) = selected_directory.to_str() else {
+                return;
+            };
+            let directory = directory.to_string();
             let _ = workspace.update(cx, |this, cx| {
                 this.edit_settings(
                     |settings| {
