@@ -445,7 +445,7 @@ impl WorkspaceApp {
                 self.request_application_quit(cx);
             }
             WindowIntentAction::OpenNativeConnection(launch) => {
-                oxideterm_desktop_presence::show_main_window();
+                oxideterm_desktop_presence::show_main_window_for_launch();
                 if let Err(error) = self.open_native_connection_handoff(launch, window, cx) {
                     let redacted = oxideterm_audit::redact(&format!("{error:#}"));
                     tracing::warn!(
@@ -457,7 +457,7 @@ impl WorkspaceApp {
             }
             WindowIntentAction::OpenExternalConnectionUri(launch) => {
                 if self.app_lock.locked {
-                    oxideterm_desktop_presence::show_main_window();
+                    oxideterm_desktop_presence::show_main_window_for_launch();
                     self.defer_locked_launch(WindowIntentAction::OpenExternalConnectionUri(launch));
                     return;
                 }
@@ -469,7 +469,7 @@ impl WorkspaceApp {
                 {
                     return;
                 }
-                oxideterm_desktop_presence::show_main_window();
+                oxideterm_desktop_presence::show_main_window_for_launch();
                 if let Err(error) = self.open_native_connection_launch(launch, window, cx) {
                     let redacted = oxideterm_audit::redact(&format!("{error:#}"));
                     tracing::warn!(
@@ -480,7 +480,7 @@ impl WorkspaceApp {
                 window.activate_window();
             }
             WindowIntentAction::OpenOxideFile(path) => {
-                oxideterm_desktop_presence::show_main_window();
+                oxideterm_desktop_presence::show_main_window_for_launch();
                 self.open_oxide_import_dialog_for_path(path, cx);
                 window.activate_window();
             }

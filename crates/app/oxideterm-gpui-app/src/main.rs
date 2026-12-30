@@ -402,6 +402,8 @@ fn open_primary_window(
     initial: bool,
 ) {
     cx.set_global(OpeningPrimaryWindow);
+    #[cfg(target_os = "macos")]
+    let external_launch = launch.is_some();
     let pending = begin_primary_window(cx, launch, receiver, store);
     cx.spawn(async move |cx| {
         let result = match pending {
@@ -410,6 +412,10 @@ fn open_primary_window(
         };
         cx.update(|cx| {
             cx.remove_global::<OpeningPrimaryWindow>();
+            #[cfg(target_os = "macos")]
+            if external_launch && result.is_ok() {
+                oxideterm_desktop_presence::show_main_window_for_launch();
+            }
             match result {
                 Ok(_) => {}
                 Err(error) => {

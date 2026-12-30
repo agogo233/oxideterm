@@ -81,8 +81,8 @@ pub enum CornerStyle {
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum UiStyle {
-    #[default]
     Classic,
+    #[default]
     Modern,
 }
 
@@ -273,6 +273,8 @@ fn default_in_app_frosted_glass_blur_strength() -> f64 {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionDefaults {
+    #[serde(default)]
+    pub video_decode: oxideterm_remote_desktop::VideoDecodePreference,
     pub username: String,
     pub port: i64,
     #[serde(flatten)]
@@ -282,6 +284,7 @@ pub struct ConnectionDefaults {
 impl Default for ConnectionDefaults {
     fn default() -> Self {
         Self {
+            video_decode: Default::default(),
             username: "root".to_string(),
             port: 22,
             extra: ExtraFields::new(),
@@ -321,6 +324,10 @@ fn default_show_app_lock_icon() -> bool {
 }
 
 fn default_show_connection_type_badges() -> bool {
+    true
+}
+
+fn default_group_host_tools() -> bool {
     true
 }
 
@@ -379,6 +386,10 @@ pub struct HiddenToolbarItems {
 pub struct SidebarUiState {
     #[serde(default)]
     pub hidden_toolbar_items: HiddenToolbarItems,
+    #[serde(default = "default_group_host_tools")]
+    pub group_host_tools: bool,
+    #[serde(default)]
+    pub pinned_host_tools: Vec<String>,
     #[serde(default)]
     pub swap_sidebars: bool,
     #[serde(default)]
@@ -431,6 +442,8 @@ impl Default for SidebarUiState {
     fn default() -> Self {
         Self {
             hidden_toolbar_items: Default::default(),
+            group_host_tools: default_group_host_tools(),
+            pinned_host_tools: Vec::new(),
             swap_sidebars: false,
             navigation_hidden: Default::default(),
             tools_hidden: Default::default(),

@@ -103,6 +103,7 @@ impl WorkspaceApp {
                 open_links_with_modifier,
                 detect_file_paths_as_links,
                 timestamp_hover,
+                timestamp_precision,
                 application_mouse_first,
                 selection_requires_shift,
                 free_type_mode,
@@ -478,6 +479,13 @@ impl WorkspaceApp {
         if visual || typography || locale_changed || previous_settings.ide != settings.ide {
             self.apply_ide_runtime_settings_to_surfaces(cx);
         }
+        if previous_settings.connection_defaults.video_decode
+            != settings.connection_defaults.video_decode
+        {
+            self.remote_desktop.update(cx, |desktops, cx| {
+                desktops.sync_decode_preference(settings.connection_defaults.video_decode, cx);
+            });
+        }
         if visual
             || locale_changed
             || previous_settings.keybindings.remote_desktop != settings.keybindings.remote_desktop
@@ -519,6 +527,7 @@ impl WorkspaceApp {
         // A new settings update supersedes an in-flight appearance transition.
         self.theme_transition = None;
         self.tokens = tokens_from_settings(&settings, self.system_dark);
+        oxideterm_gpui_ui::app_prompt::sync_app_prompt_tokens(self.tokens, cx);
         self.active_background = settings.resolved_background(self.system_dark);
         self.render_policy = compute_render_policy(
             self.render_profile_override

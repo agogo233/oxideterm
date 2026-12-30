@@ -441,8 +441,14 @@ pub struct NativePluginDeclarativeUiControl {
     pub language: Option<String>,
     #[serde(default)]
     pub options: Option<Vec<NativePluginDeclarativeUiOption>>,
+    /// Optional host-managed option catalog (e.g. `"sshConnections"`) appended
+    /// to `select` controls by the host when rendering plugin connection forms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options_source: Option<String>,
     #[serde(default)]
     pub rows: Option<Vec<Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nodes: Option<Vec<Value>>,
     #[serde(default)]
     pub row_key: Option<String>,
     #[serde(default)]
@@ -451,8 +457,26 @@ pub struct NativePluginDeclarativeUiControl {
     pub columns: Option<Vec<String>>,
     #[serde(default)]
     pub column_defs: Option<Vec<NativePluginDeclarativeUiColumn>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_row_numbers: Option<bool>,
     #[serde(default)]
     pub children: Vec<NativePluginDeclarativeUiControl>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ratio: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar_width: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
+    #[serde(default)]
+    pub line_numbers: bool,
+    #[serde(default)]
+    pub collapsed: bool,
     #[serde(default)]
     pub min: Option<f64>,
     #[serde(default)]
@@ -484,6 +508,26 @@ pub struct NativePluginDeclarativeUiColumn {
     pub label: String,
     #[serde(default)]
     pub style: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub align: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sortable: Option<bool>,
+}
+
+impl NativePluginDeclarativeUiControl {
+    /// Array rows use the same column order for validation and selection events.
+    pub fn grid_row_key_index(&self) -> Option<usize> {
+        let field = self.row_key.as_ref()?;
+        if let Some(defs) = &self.column_defs {
+            defs.iter().position(|col| &col.key == field)
+        } else {
+            self.columns.as_ref()?.iter().position(|key| key == field)
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]

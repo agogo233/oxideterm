@@ -11,14 +11,42 @@ use oxideterm_theme::ThemeTokens;
 use std::{cell::Cell, rc::Rc};
 pub const TERMINAL_SENDER_MODERN_COMPACT_HEIGHT: f32 = 38.0;
 const TERMINAL_SENDER_CLASSIC_HORIZONTAL_PADDING: f32 = 12.0;
-const TERMINAL_SENDER_MODERN_HORIZONTAL_PADDING: f32 = 12.0;
-/// Shared horizontal inset for both the Modern toolbar and flush Modern input
-/// row so the collapse chevron and prompt chevron stay vertically aligned.
+const TERMINAL_SENDER_MODERN_HORIZONTAL_PADDING: f32 = 10.0;
+const TERMINAL_DOCK_MODERN_OUTER_INSET_X: f32 = 10.0;
+const TERMINAL_DOCK_MODERN_OUTER_INSET_TOP: f32 = 4.0;
+const TERMINAL_DOCK_MODERN_OUTER_INSET_BOTTOM: f32 = 10.0;
+/// Shared horizontal inset for both the Modern toolbar and floating Modern
+/// input row so the collapse chevron and prompt chevron stay vertically aligned.
 pub(crate) const TERMINAL_SENDER_MODERN_CONTENT_INSET: f32 =
     TERMINAL_SENDER_MODERN_HORIZONTAL_PADDING;
 pub const TERMINAL_SENDER_COMPACT_EDITOR_HEIGHT: f32 = 24.0;
 pub const TERMINAL_SENDER_COMPACT_BACKGROUND_ALPHA: u32 = 0xf2;
 const TERMINAL_SENDER_COMPACT_BORDER_ALPHA: u32 = 0x36;
+
+/// Outer corner radius for the Modern floating terminal bottom dock card.
+pub fn modern_floating_dock_radius(tokens: &ThemeTokens) -> f32 {
+    tokens.radii.modern_scaled(14.0, 18.0)
+}
+
+/// Surface fill for the Modern floating terminal bottom dock card, balancing
+/// separation above the terminal canvas with frosted-glass translucency.
+fn modern_floating_dock_background(tokens: &ThemeTokens) -> Rgba {
+    let theme = tokens.ui;
+    let surface = if theme.is_light() {
+        theme.bg_elevated
+    } else {
+        theme.bg_card
+    };
+    if oxideterm_gpui_ui::in_app_frosted_glass_enabled() {
+        let opacity = (oxideterm_gpui_ui::in_app_frosted_glass_opacity() + 0.10).clamp(0.18, 1.0);
+        rgba((surface << 8) | (opacity * 255.0).round() as u32)
+    } else if tokens.metrics.panel_vibrancy_alpha < 0.99 {
+        let opacity = tokens.metrics.panel_vibrancy_alpha.max(0.80);
+        rgba((surface << 8) | (opacity * 255.0).round() as u32)
+    } else {
+        rgb(surface)
+    }
+}
 
 /// Soft pill fill for Modern context chips (directory, git, project, latency).
 pub fn modern_context_chip_fill(tokens: &ThemeTokens, active: bool) -> Rgba {
@@ -30,15 +58,10 @@ pub fn modern_context_chip_fill(tokens: &ThemeTokens, active: bool) -> Rgba {
     }
 }
 
-/// Subtle hairline used on the Modern bottom command dock and its internal
-/// split between the context row and the flush input row.
-pub(crate) fn modern_dock_hairline(tokens: &ThemeTokens, focused: bool) -> Rgba {
-    let theme = tokens.ui;
-    if focused {
-        rgba((theme.accent << 8) | if theme.is_light() { 0x66 } else { 0x7a })
-    } else {
-        rgba((theme.border << 8) | if theme.is_light() { 0x66 } else { 0x52 })
-    }
+/// Subtle neutral hairline used inside the Modern floating bottom dock
+/// between stacked rows (quick bar, context toolbar, and command input).
+pub(crate) fn modern_dock_hairline(tokens: &ThemeTokens) -> Rgba {
+    oxideterm_gpui_ui::hairline_divider_color(tokens, false)
 }
 
 pub fn compact_sender_height(tokens: &ThemeTokens) -> f32 {
@@ -87,7 +110,11 @@ pub fn compact_submit_button(
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(7.0))
+        .rounded(px(if tokens.is_modern_shell() {
+            tokens.radii.modern_row()
+        } else {
+            tokens.radii.md
+        }))
         .cursor_pointer()
         .bg(bg)
         .hover(move |style| style.bg(hover_bg))
@@ -128,6 +155,7 @@ impl DockMeasurements {
     pub fn stack(
         &self,
         tokens: &ThemeTokens,
+        has_window_background: bool,
         quick_bar: Option<AnyElement>,
         toolbar: AnyElement,
         drawer: AnyElement,
@@ -135,22 +163,43 @@ impl DockMeasurements {
     ) -> Div {
         let panel_own_height_writer = self.panel_own_height.clone();
         let sender_own_height_writer = self.sender_own_height.clone();
+        let modern = tokens.is_modern_shell();
         // Composite the bottom dock stack behind one backdrop_blur pass instead of
         // emitting separate full-pass-breaking blurs for the command bar and sender.
-        div()
+        // Never clip overflow on this container so upward-anchored popovers and
+        // autocomplete menus stay visible above the floating card.
+        let card = div()
             .w_full()
             .flex_none()
             .flex()
             .flex_col()
+            .when(modern, |card| {
+                card.rounded(px(modern_floating_dock_radius(tokens)))
+                    .border_1()
+                    .border_color(oxideterm_gpui_ui::surface::modern_popover_border_color(
+                        tokens,
+                    ))
+                    .bg(modern_floating_dock_background(tokens))
+                    .shadow(oxideterm_gpui_ui::surface::modern_sheet_shadow(tokens))
+            })
             .when_some(
                 oxideterm_gpui_ui::in_app_frosted_glass_blur(14.0),
                 |dock, radius| dock.backdrop_blur(radius),
             )
             .when_some(quick_bar, |surface, quick_bar| {
+                let quick_bar = if modern {
+                    div()
+                        .flex_none()
+                        .border_b_1()
+                        .border_color(modern_dock_hairline(tokens))
+                        .child(quick_bar)
+                } else {
+                    div().flex_none().child(quick_bar)
+                };
                 surface.child(oxideterm_gpui_ui::motion::slide_fade_in_y(
                     tokens,
                     "terminal-quick-bar-enter",
-                    div().flex_none().child(quick_bar),
+                    quick_bar,
                     6.0,
                     oxideterm_gpui_ui::motion::MotionDuration::Micro,
                 ))
@@ -171,7 +220,23 @@ impl DockMeasurements {
                     panel_own_height_writer.set(f32::from(bounds[bounds.len() - 2].size.height));
                     sender_own_height_writer.set(f32::from(bounds[bounds.len() - 1].size.height));
                 }
-            })
+            });
+        if modern {
+            div()
+                .w_full()
+                .flex_none()
+                // Match the terminal canvas background around the floating dock so
+                // no two-tone seam appears between the terminal and the dock gutter.
+                .when(!has_window_background, |gutter| {
+                    gutter.bg(rgb(tokens.terminal.background))
+                })
+                .px(px(TERMINAL_DOCK_MODERN_OUTER_INSET_X))
+                .pt(px(TERMINAL_DOCK_MODERN_OUTER_INSET_TOP))
+                .pb(px(TERMINAL_DOCK_MODERN_OUTER_INSET_BOTTOM))
+                .child(card)
+        } else {
+            card
+        }
     }
 
     pub fn wrap(
@@ -277,21 +342,32 @@ impl SenderLayout {
         on_up: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,
     ) -> AnyElement {
         let theme = tokens.ui;
+        let modern = tokens.is_modern_shell();
+        let inner_radius =
+            oxideterm_theme::UiRadii::modern_concentric(modern_floating_dock_radius(tokens), 1.0);
         let panel_height = self.height;
         let sender_is_resizing = self.resizing;
         let panel = div()
             .relative()
-            .when(panel_height < TERMINAL_SENDER_MIN_HEIGHT, |panel| {
-                panel.overflow_hidden()
-            })
+            .when(
+                modern || panel_height < TERMINAL_SENDER_MIN_HEIGHT,
+                |panel| panel.overflow_hidden(),
+            )
+            .when(modern, |panel| panel.rounded_b(px(inner_radius)))
             .flex_none()
             .h(px(panel_height))
             .min_h(px(0.0))
             .flex()
             .flex_col()
             .border_t_1()
-            .border_color(divider)
-            .bg(if has_background {
+            .border_color(if modern {
+                modern_dock_hairline(tokens)
+            } else {
+                divider
+            })
+            .bg(if modern {
+                rgba(0x00000000)
+            } else if has_background {
                 rgba(
                     (theme.bg << 8)
                         | oxideterm_gpui_ui::surface::theme_glass_card_background_alpha(tokens),
@@ -367,7 +443,7 @@ pub fn compact_sender(
         rgb(theme.bg_hover)
     };
     let prompt_color = if modern && focused {
-        rgb(theme.accent)
+        rgb(theme.text)
     } else {
         rgb(theme.text_muted)
     };
@@ -414,7 +490,11 @@ pub fn compact_sender(
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(if modern { 7.0 } else { tokens.radii.md }))
+            .rounded(px(if modern {
+                tokens.radii.modern_row()
+            } else {
+                tokens.radii.md
+            }))
             .cursor_pointer()
             .bg(if quick_commands_open {
                 rgba((theme.accent << 8) | 0x1a)
@@ -443,17 +523,10 @@ pub fn compact_sender(
             ))
     });
     if modern {
-        // Full-width flush input band separated from the context row above by a
-        // soft internal hairline instead of a nested bordered capsule.
-        let row_bg = if focused && background.a >= 0.9 {
-            if theme.is_light() {
-                rgb(theme.bg_card)
-            } else {
-                rgb(theme.bg_elevated)
-            }
-        } else {
-            background
-        };
+        // Bottom band of the floating Modern dock shares the outer card's
+        // single unified surface without focus tint washes or bright inner seams.
+        let inner_radius =
+            oxideterm_theme::UiRadii::modern_concentric(modern_floating_dock_radius(tokens), 1.0);
         div()
             .relative()
             .flex_none()
@@ -462,9 +535,9 @@ pub fn compact_sender(
             .flex()
             .items_center()
             .gap(px(6.0))
+            .rounded_b(px(inner_radius))
             .border_t_1()
-            .border_color(modern_dock_hairline(tokens, focused))
-            .bg(row_bg)
+            .border_color(modern_dock_hairline(tokens))
             .children(suggestions)
             .child(input_row)
             .children(quick_button)

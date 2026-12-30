@@ -11,6 +11,9 @@ use oxideterm_theme::ThemeTokens;
 use oxideterm_workspace::TabId;
 use std::rc::Rc;
 
+#[cfg(test)]
+mod tests;
+
 pub enum ShellTabRequest {
     Select(TabId),
     CloseTab { tab: TabId, select_first: bool },
@@ -20,12 +23,42 @@ pub enum ShellTabRequest {
     Detach(TabDragState),
     ShowTitle(TabId, String, Point<Pixels>),
     HideTitle(TabId),
+    LeadingEdgeChanged,
     DragChanged,
     CancelDrag(TabId),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TabActivityBadge {
+    pub icon: LucideIcon,
+    pub color: u32,
+    pub progress: Option<u8>,
+    pub attention: bool,
+}
+
+impl TabActivityBadge {
+    /// Width occupied by this compact pill in logical pixels (excluding outer flex gap).
+    pub fn layout_width(self) -> f32 {
+        match self.progress {
+            Some(p) => {
+                let digits = if p >= 100 {
+                    3.0
+                } else if p >= 10 {
+                    2.0
+                } else {
+                    1.0
+                };
+                // 5px left/right padding + 10.5px icon + 3px gap + tabular digits + "%"
+                10.0 + 10.5 + 3.0 + (digits + 1.0) * 6.4 + 2.0
+            }
+            None => 18.0,
+        }
+    }
+}
+
 pub struct TabVisual {
     pub progress: Option<(Option<u8>, u32)>,
+    pub activity: Option<TabActivityBadge>,
     pub title: String,
     pub tooltip: Option<String>,
     pub icon: AnyElement,
@@ -108,6 +141,12 @@ impl MeasuredTabStrip {
         }
     }
 
+    /// True when the strip is at its leading scroll edge and not actively dragging.
+    pub fn leading_edge_settled(&self) -> bool {
+        let scroll_x = f32::from(-self.state.scroll_handle.offset().x);
+        scroll_x <= 1.0 && !self.state.drag.as_ref().is_some_and(|drag| drag.active)
+    }
+
     pub fn live_tab_at(&self, position: Point<Pixels>) -> Option<TabId> {
         let viewport = self.state.scroll_handle.bounds();
         if !viewport.contains(&position) {
@@ -159,7 +198,7 @@ impl MeasuredTabStrip {
                     }
                     let Some(strip) = owner.upgrade() else { return };
                     if strip.read(cx).scrollbar_grab.is_some() {
-                        strip.update(cx, |strip, cx| strip.drag_scrollbar(event, cx));
+                        strip.update(cx, |strip, cx| strip.drag_scrollbar(event, window, cx));
                         cx.stop_propagation();
                         return;
                     }
@@ -252,21 +291,44 @@ impl MeasuredTabStrip {
             self.state.offset(max),
         )
     }
-    fn scroll_thumb(&self, x: f32, g: TabbarScrollbarGeometry) {
+    fn scroll_to(&self, next: f32, max: f32, window: &Window, cx: &mut Context<Self>) {
+        let settled = self.leading_edge_settled();
+        self.state.set_offset(next, max);
+        if settled != self.leading_edge_settled() {
+            // The host measures the strip when joining the leading tab to the sheet.
+            // Release this listener's entity lease before handing control back.
+            let dispatch = self.dispatch.clone();
+            window.defer(cx, move |window, cx| {
+                dispatch(ShellTabRequest::LeadingEdgeChanged, window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    fn scroll_thumb(
+        &self,
+        x: f32,
+        g: TabbarScrollbarGeometry,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(grab) = self.scrollbar_grab {
             let left = x - g.viewport_left - grab;
-            self.state
-                .set_offset(tabbar_scroll_x_for_thumb_left(left, g), g.max_scroll);
+            self.scroll_to(
+                tabbar_scroll_x_for_thumb_left(left, g),
+                g.max_scroll,
+                window,
+                cx,
+            );
         }
     }
-    pub fn drag_scrollbar(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+    fn drag_scrollbar(&mut self, event: &MouseMoveEvent, window: &Window, cx: &mut Context<Self>) {
         if self.scrollbar_grab.is_none() {
             return;
         }
         if let Some(g) = self.scrollbar_geometry().filter(|_| event.dragging()) {
-            self.scroll_thumb(f32::from(event.position.x), g);
+            self.scroll_thumb(f32::from(event.position.x), g, window, cx);
             cx.stop_propagation();
-            cx.notify()
         } else {
             self.finish_scrollbar(cx)
         }
@@ -317,7 +379,7 @@ impl MeasuredTabStrip {
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, _window, cx| {
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     let Some(g) = this.scrollbar_geometry() else {
                         return;
                     };
@@ -328,8 +390,7 @@ impl MeasuredTabStrip {
                     } else {
                         g.thumb_width / 2.
                     });
-                    this.scroll_thumb(x, g);
-                    cx.notify();
+                    this.scroll_thumb(x, g, window, cx);
                     cx.stop_propagation();
                 }),
             )
@@ -481,7 +542,7 @@ impl Render for MeasuredTabStrip {
             .flex()
             .flex_row()
             .items_center()
-            .pl(px(if modern {
+            .pl(px(if modern && !in_titlebar {
                 tokens.metrics.tabbar_leading_offset.max(10.0)
             } else {
                 tokens.metrics.tabbar_leading_offset
@@ -498,7 +559,7 @@ impl Render for MeasuredTabStrip {
                     cx.notify();
                 }
             }))
-            .on_scroll(cx.listener(move |this, event: &ScrollEvent, _window, cx| {
+            .on_scroll(cx.listener(move |this, event: &ScrollEvent, window, cx| {
                 let max = (this.content_width
                     - f32::from(this.state.scroll_handle.bounds().size.width))
                 .max(0.);
@@ -515,8 +576,7 @@ impl Render for MeasuredTabStrip {
                     tabbar_scroll_x_after_wheel(current, delta, max)
                 };
                 if (current - next).abs() >= 0.01 {
-                    this.state.set_offset(next, max);
-                    cx.notify()
+                    this.scroll_to(next, max, window, cx);
                 }
                 if delta != 0. || max <= 1. {
                     cx.stop_propagation()
@@ -618,7 +678,7 @@ impl Render for MeasuredTabStrip {
             let tab_group = gpui::SharedString::from(format!("workspace-tab-group-{}", tab_id.0));
             let next_tab_active = next_is_active[item_index];
             let modern_tab_radius = if in_titlebar {
-                8.0
+                tokens.radii.modern_row()
             } else {
                 (sheet_radius - 4.0).max(8.0)
             };
@@ -631,8 +691,10 @@ impl Render for MeasuredTabStrip {
             };
             let modern_tab_border = if show_reconnect_progress {
                 rgb(theme.warning)
+            } else if in_titlebar {
+                crate::frame::modern_sheet_border_and_seam(&tokens, !frame.translucent).0
             } else {
-                rgba((theme.border_strong << 8) | if theme.is_light() { 0x99 } else { 0x80 })
+                rgba((theme.border_strong << 8) | if theme.is_light() { 0x48 } else { 0x28 })
             };
             // Fill the full 34px strip height with top-rounded modern tabs that
             // connect seamlessly down into the workbench sheet below.
@@ -663,16 +725,18 @@ impl Render for MeasuredTabStrip {
             .debug_selector(move || format!("workspace-tab-{}", tab_id.0))
             .w_full()
             .h_full()
-            .px(px(if modern {
-                tokens.metrics.tab_padding_x.max(10.0)
-            } else {
-                tokens.metrics.tab_padding_x
-            }))
+            .when_else(
+                modern,
+                |tab| tab.pl(px(9.0)).pr(px(5.0)).gap(px(4.0)),
+                |tab| {
+                    tab.px(px(tokens.metrics.tab_padding_x))
+                        .gap(px(tokens.metrics.tab_gap))
+                },
+            )
             .relative()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(tokens.metrics.tab_gap))
             .when(modern, |tab| {
                 tab.rounded_t(px(modern_tab_radius))
                     .when(show_reconnect_progress && !active, |tab| {
@@ -812,21 +876,42 @@ impl Render for MeasuredTabStrip {
             .when_some(
                 visual.progress.filter(|_| !show_reconnect_progress),
                 |tab, (percent, color)| {
-                    let bar = div()
+                    let inset = if modern { 8.0 } else { 2.0 };
+                    let track_alpha = if theme.is_light() { 0x1e } else { 0x26 };
+                    let track = div()
                         .absolute()
-                        .bottom_0()
-                        .left(px(if modern { tokens.radii.sm } else { 0.0 }))
-                        .h(px(tokens.metrics.tab_active_accent_height))
-                        .when(modern, |bar| bar.rounded_full());
+                        .bottom(px(if modern { 2.0 } else { 0.0 }))
+                        .left(px(inset))
+                        .right(px(inset))
+                        .h(px(2.0))
+                        .rounded_full()
+                        .overflow_hidden()
+                        .bg(rgba((color << 8) | track_alpha));
                     if let Some(p) = percent {
-                        tab.child(bar.w(gpui::relative(f32::from(p) / 100.)).bg(rgb(color)))
-                    } else {
-                        // An unknown duration is not a percentage. Avoid an idle animation clock.
+                        let ratio = f32::from(p.min(100)) / 100.0;
                         tab.child(
-                            bar.right(px(if modern { tokens.radii.sm } else { 0.0 }))
-                                .flex()
-                                .gap(px(3.))
-                                .children((0..12).map(|_| div().flex_1().h_full().bg(rgb(color)))),
+                            track.child(
+                                div()
+                                    .h_full()
+                                    .w(gpui::relative(ratio))
+                                    .rounded_full()
+                                    .bg(rgb(color)),
+                            ),
+                        )
+                    } else {
+                        // Calm luminous centered energy bar for indeterminate OSC 7501
+                        // / 9;4 tasks without spawning an idle animation clock.
+                        tab.child(
+                            track.child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .bottom_0()
+                                    .left(gpui::relative(0.22))
+                                    .w(gpui::relative(0.56))
+                                    .rounded_full()
+                                    .bg(rgba((color << 8) | 0xd6)),
+                            ),
                         )
                     }
                 },
@@ -866,6 +951,58 @@ impl Render for MeasuredTabStrip {
                         })
                     })
                     .child(tab_text),
+            )
+            .when_some(
+                visual.activity.filter(|_| !show_reconnect_progress),
+                |tab, badge| {
+                    let light = theme.is_light();
+                    let bg_alpha = if badge.attention {
+                        if light { 0x22 } else { 0x2e }
+                    } else if light {
+                        0x18
+                    } else {
+                        0x24
+                    };
+                    let border_alpha = if badge.attention {
+                        if light { 0x52 } else { 0x66 }
+                    } else if light {
+                        0x36
+                    } else {
+                        0x46
+                    };
+                    let pill = div()
+                        .flex_none()
+                        .h(px(16.0))
+                        .when_else(
+                            badge.progress.is_some(),
+                            |pill| pill.px(px(5.0)).gap(px(3.0)),
+                            |pill| pill.w(px(18.0)),
+                        )
+                        .when_else(
+                            modern,
+                            |pill| pill.rounded_full(),
+                            |pill| pill.rounded(px(tokens.radii.sm)),
+                        )
+                        .border_1()
+                        .border_color(rgba((badge.color << 8) | border_alpha))
+                        .bg(rgba((badge.color << 8) | bg_alpha))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon(badge.icon, 10.5, rgb(badge.color)));
+                    tab.child(match badge.progress {
+                        Some(p) => pill.child(
+                            div()
+                                .text_size(px(10.0))
+                                .line_height(px(12.0))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .font_features(oxideterm_gpui_ui::tabular_nums_features())
+                                .text_color(rgb(badge.color))
+                                .child(format!("{p}%")),
+                        ),
+                        None => pill,
+                    })
+                },
             )
             .when(has_bell_highlight && !active, |tab| {
                 tab.child(
@@ -929,7 +1066,10 @@ impl Render for MeasuredTabStrip {
                     .relative()
                     .flex()
                     .items_center()
-                    .when(modern, |slot| slot.px(px(2.0)).pt(px(3.0)))
+                    .when(modern, |slot| slot.px(px(1.0)).pt(px(3.0)))
+                    // Only adjacent tabs need a gutter. The first titlebar slot
+                    // shares its leading edge with the workbench below.
+                    .when(in_titlebar && item_index == 0, |slot| slot.pl(px(0.0)))
                     .when(
                         insertion_slot == Some(current_visible_index) || after_last,
                         |slot| {
@@ -983,14 +1123,16 @@ fn return_placeholder(
     let placeholder = div()
         .w_full()
         .h_full()
-        .px(px(if modern {
-            tokens.metrics.tab_padding_x.max(10.0)
-        } else {
-            tokens.metrics.tab_padding_x
-        }))
+        .when_else(
+            modern,
+            |tab| tab.pl(px(9.0)).pr(px(5.0)).gap(px(4.0)),
+            |tab| {
+                tab.px(px(tokens.metrics.tab_padding_x))
+                    .gap(px(tokens.metrics.tab_gap))
+            },
+        )
         .flex()
         .items_center()
-        .gap(px(tokens.metrics.tab_gap))
         .when_else(
             modern,
             |tab| {
@@ -1025,7 +1167,7 @@ fn return_placeholder(
         .w(px(tab_width))
         .h_full()
         .flex_none()
-        .when(modern, |slot| slot.px(px(2.0)).pt(px(3.0)))
+        .when(modern, |slot| slot.px(px(1.0)).pt(px(3.0)))
         .flex()
         .items_center()
         .child(placeholder)
@@ -1045,21 +1187,23 @@ fn exit_visual(
     let modern = tokens.is_modern_shell();
     let tab = div()
         .w(px(if modern {
-            (exiting.width - 4.0).max(0.0)
+            (exiting.width - 2.0).max(0.0)
         } else {
             exiting.width
         }))
         .h_full()
         .flex_none()
         .relative()
-        .px(px(if modern {
-            tokens.metrics.tab_padding_x.max(10.0)
-        } else {
-            tokens.metrics.tab_padding_x
-        }))
+        .when_else(
+            modern,
+            |tab| tab.pl(px(9.0)).pr(px(5.0)).gap(px(4.0)),
+            |tab| {
+                tab.px(px(tokens.metrics.tab_padding_x))
+                    .gap(px(tokens.metrics.tab_gap))
+            },
+        )
         .flex()
         .items_center()
-        .gap(px(tokens.metrics.tab_gap))
         .when(modern, |tab| {
             tab.rounded_t(px(8.0)).when(exiting.was_active, |tab| {
                 tab.border_t_1()

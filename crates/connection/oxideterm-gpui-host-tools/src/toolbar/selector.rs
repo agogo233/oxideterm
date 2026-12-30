@@ -155,6 +155,12 @@ impl HostToolsToolbar {
             .map_or_else(|| label.clone(), |endpoint| format!("{label}\n{endpoint}"));
         let tokens = *tokens;
         let theme = tokens.ui;
+        let modern = tokens.is_modern_shell();
+        let hover_bg = if modern {
+            oxideterm_gpui_ui::control_soft_hover_color(&tokens)
+        } else {
+            rgb(theme.bg_hover)
+        };
         let trigger = div()
             .id(host_tools_row_id(
                 "host-tools-connection",
@@ -162,40 +168,48 @@ impl HostToolsToolbar {
                 "trigger",
             ))
             .debug_selector(|| "host-tools-connection".into())
-            .w_full()
+            .flex_initial()
             .min_w_0()
+            .max_w_full()
+            .overflow_hidden()
             .h(px(24.))
-            .px_1()
+            .px(px(if modern { 7.0 } else { 5.0 }))
             .flex()
             .items_center()
-            .gap_1()
-            .rounded(px(tokens.radii.md))
+            .gap(px(5.0))
+            .rounded(px(if modern {
+                tokens.radii.modern_capsule(24.0)
+            } else {
+                tokens.radii.md
+            }))
             .text_size(px(tokens.metrics.titlebar_label_font_size))
             .text_color(rgb(theme.text))
             .tooltip(move |_, cx| tooltip_view(tokens, tooltip.clone(), None, cx))
             .child(div().flex_none().child(render_lucide_icon(
                 "lucide/server.svg",
                 12.,
-                rgb(if running {
-                    theme.success
-                } else {
-                    theme.text_muted
-                }),
+                rgb(if running { theme.success } else { theme.text }),
             )))
-            .child(div().flex_1().min_w_0().truncate().child(label.clone()))
+            .child(
+                div()
+                    .flex_initial()
+                    .min_w_0()
+                    .truncate()
+                    .child(label.clone()),
+            )
             .when(can_open, |trigger| {
                 trigger
                     .role(gpui::Role::Button)
                     .aria_label(label.clone())
                     .track_focus(&self.selector_focus)
                     .cursor_pointer()
-                    .hover(move |hover| hover.bg(rgb(theme.bg_hover)))
-                    .when(open || focused, |trigger| trigger.bg(rgb(theme.bg_hover)))
+                    .hover(move |hover| hover.bg(hover_bg))
+                    .when(open || focused, |trigger| trigger.bg(hover_bg))
                     .child(
                         div().flex_none().child(
                             svg()
                                 .path(LucideIcon::ChevronDown.path())
-                                .size(px(12.))
+                                .size(px(11.))
                                 .text_color(rgb(theme.text_muted))
                                 .when(open, |icon| {
                                     icon.with_transformation(gpui::Transformation::rotate(
@@ -293,8 +307,10 @@ impl HostToolsToolbar {
                         14.0,
                         if selected {
                             rgb(tokens.ui.accent)
+                        } else if highlighted {
+                            rgb(tokens.ui.text_heading)
                         } else {
-                            rgb(tokens.ui.text_muted)
+                            rgb(tokens.ui.text)
                         },
                     )))
                     .child(
@@ -385,10 +401,23 @@ impl HostToolsToolbar {
                         }
                     }))
                     .overflow_hidden()
-                    .rounded(px(tokens.radii.md))
+                    .rounded(px(if tokens.is_modern_shell() {
+                        tokens.radii.modern_menu()
+                    } else {
+                        tokens.radii.md
+                    }))
+                    .when(tokens.is_modern_shell(), |popup| popup.clip_rounded())
                     .border_1()
-                    .border_color(rgb(tokens.ui.border))
-                    .bg(rgb(tokens.ui.bg_panel))
+                    .border_color(if tokens.is_modern_shell() {
+                        oxideterm_gpui_ui::surface::modern_popover_border_color(tokens)
+                    } else {
+                        rgb(tokens.ui.border)
+                    })
+                    .bg(rgb(if tokens.is_modern_shell() {
+                        tokens.ui.bg_elevated
+                    } else {
+                        tokens.ui.bg_panel
+                    }))
                     .shadow(oxideterm_gpui_ui::surface::theme_overlay_shadow(tokens)),
             )
             .child(options)

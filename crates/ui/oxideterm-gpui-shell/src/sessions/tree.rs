@@ -12,6 +12,7 @@ use oxideterm_workspace::TerminalSessionId;
 pub const SESSION_TREE_ICON_SIZE: f32 = 14.0;
 pub const SESSION_TREE_CHILD_ICON_SIZE: f32 = 12.0;
 pub const SESSION_ROW_SELECTED_BG_ALPHA: u32 = 0x1a;
+const SESSION_ROW_PARENT_ACTIVE_BG_ALPHA: u32 = 0x10;
 #[derive(Clone, Copy)]
 pub enum SessionActionVariant {
     Primary,
@@ -82,7 +83,7 @@ pub fn node_row(tokens: &ThemeTokens, selected: bool, accent_bar: bool, height: 
     let theme = tokens.ui;
     let modern = tokens.is_modern_shell();
     let radius = if modern {
-        tokens.radii.md.max(8.0)
+        tokens.radii.modern_row()
     } else {
         tokens.radii.sm
     };
@@ -99,8 +100,16 @@ pub fn node_row(tokens: &ThemeTokens, selected: bool, accent_bar: bool, height: 
         } else {
             div().hover(move |style| style.bg(hover_bg))
         }
+    } else if accent_bar {
+        div().bg(rgba((theme.accent << 8) | SESSION_ROW_SELECTED_BG_ALPHA))
+    } else if selected {
+        div()
+            .bg(rgba(
+                (theme.accent << 8) | SESSION_ROW_PARENT_ACTIVE_BG_ALPHA,
+            ))
+            .hover(move |style| style.bg(rgb(theme.bg_hover)))
     } else {
-        session_item_surface(tokens, selected)
+        div().hover(move |style| style.bg(rgb(theme.bg_hover)))
     };
     surface
         .group("session-node-row")
@@ -126,9 +135,11 @@ pub fn node_hover_actions(tokens: &ThemeTokens, buttons: Vec<AnyElement>) -> Any
         rgb(theme.bg_elevated)
     };
     let capsule_border = oxideterm_gpui_ui::control_border_color(tokens);
+    // Anchor left of the trailing 6px status dot (8px row padding + 6px dot +
+    // 6px gap) so hovering quick actions never cover the live connection dot.
     div()
         .absolute()
-        .right(px(4.0))
+        .right(px(20.0))
         .top_0()
         .bottom_0()
         .flex()
@@ -142,7 +153,7 @@ pub fn node_hover_actions(tokens: &ThemeTokens, buttons: Vec<AnyElement>) -> Any
                 .flex()
                 .items_center()
                 .gap(px(1.0))
-                .rounded(px(6.0))
+                .rounded(px(tokens.radii.modern_scaled(6.0, 10.0)))
                 .bg(capsule_bg)
                 .border_1()
                 .border_color(capsule_border)
@@ -167,7 +178,10 @@ pub fn node_hover_action_button(
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(4.0))
+        .rounded(px(oxideterm_theme::UiRadii::modern_concentric(
+            tokens.radii.modern_scaled(6.0, 10.0),
+            2.0,
+        )))
         .role(gpui::Role::Button)
         .aria_label(label)
         .cursor_pointer()
@@ -249,6 +263,7 @@ impl NodeHeader<'_> {
         } else {
             terminal_count > 0
         };
+        let has_hover_actions = trailing_actions.is_some();
         row.child(
             div()
                 .id(gpui::SharedString::from(format!(
@@ -334,6 +349,9 @@ impl NodeHeader<'_> {
                     .flex_row()
                     .items_center()
                     .gap(px(3.0))
+                    .when(has_hover_actions, |el| {
+                        el.group_hover("session-node-row", |el| el.opacity(0.0))
+                    })
                     .when(!local_group && !modern, |count| {
                         count.child(glyph(
                             LucideIcon::Terminal,
@@ -352,11 +370,14 @@ impl NodeHeader<'_> {
                     )),
             )
         })
-        .when(!modern && show_ssh_badge, |row| {
+        .when(show_ssh_badge, |row| {
             row.child(
                 div()
                     .ml(px(6.0))
                     .flex_none()
+                    .when(has_hover_actions, |el| {
+                        el.group_hover("session-node-row", |el| el.opacity(0.0))
+                    })
                     .child(oxideterm_gpui_ui::protocol_micro_badge(
                         tokens,
                         "SSH",
@@ -396,9 +417,10 @@ pub fn node(
                     tokens,
                     div()
                         .w_full()
+                        .pt(px(2.0))
                         .flex()
                         .flex_col()
-                        .when(tokens.is_modern_shell(), |list| list.gap(px(2.0)))
+                        .gap(px(2.0))
                         .children(children),
                     None,
                 ),
@@ -407,12 +429,22 @@ pub fn node(
         .into_any_element()
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TerminalRowBadge {
+    pub icon: LucideIcon,
+    pub color: u32,
+    pub progress: Option<u8>,
+    pub attention: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn terminal(
     tokens: &ThemeTokens,
     session_id: TerminalSessionId,
     active: bool,
     text: String,
     icon: AnyElement,
+    activity: Option<TerminalRowBadge>,
     close: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     focus: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
@@ -438,11 +470,14 @@ pub fn terminal(
         .flex_row()
         .items_center()
         .rounded(px(if modern {
-            tokens.radii.md.max(8.0)
+            tokens.radii.modern_row()
         } else {
             tokens.radii.sm
         }))
         .cursor_pointer()
+        .when(!modern && active, |row| {
+            row.child(session_row_accent_bar(theme))
+        })
         .child(
             div()
                 .w(px(14.0))
@@ -472,6 +507,40 @@ pub fn terminal(
                 .debug_selector(move || label_selector)
                 .child(text),
         )
+        .when_some(activity, |row, badge| {
+            let bg_alpha = if badge.attention {
+                if modern { 0x26 } else { 0x20 }
+            } else if modern {
+                0x1c
+            } else {
+                0x16
+            };
+            let border_alpha = if badge.attention { 0x4d } else { 0x33 };
+            row.child(
+                div()
+                    .h(px(15.0))
+                    .px(px(if badge.progress.is_some() { 5.0 } else { 3.5 }))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.5))
+                    .rounded(px(if modern { 999.0 } else { tokens.radii.sm }))
+                    .bg(rgba((badge.color << 8) | bg_alpha))
+                    .border_1()
+                    .border_color(rgba((badge.color << 8) | border_alpha))
+                    .child(glyph(badge.icon, 9.5, rgb(badge.color)))
+                    .when_some(badge.progress, |pill, pct| {
+                        pill.child(
+                            div()
+                                .text_size(px(9.5))
+                                .line_height(px(11.0))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(rgb(badge.color))
+                                .child(format!("{pct}%")),
+                        )
+                    }),
+            )
+        })
         .child(
             div()
                 .id(SharedString::from(format!(
@@ -528,11 +597,14 @@ pub fn open_page(
         .flex_row()
         .items_center()
         .rounded(px(if modern {
-            tokens.radii.md.max(8.0)
+            tokens.radii.modern_row()
         } else {
             tokens.radii.sm
         }))
         .cursor_pointer()
+        .when(!modern && active, |row| {
+            row.child(session_row_accent_bar(theme))
+        })
         .child(
             div()
                 .w(px(14.0))
@@ -683,7 +755,7 @@ pub fn action(
         .items_center()
         .relative()
         .rounded(px(if modern {
-            tokens.radii.md.max(8.0)
+            tokens.radii.modern_row()
         } else {
             tokens.radii.sm
         }))
@@ -711,6 +783,7 @@ pub fn action(
         })
         .when(active && !modern, |row| {
             row.bg(rgba((theme.accent << 8) | SESSION_ROW_SELECTED_BG_ALPHA))
+                .child(session_row_accent_bar(theme))
         })
         .when(!active || !modern, |row| {
             row.hover(move |row| row.bg(hover_bg).text_color(rgb(hover_fg)))

@@ -700,6 +700,7 @@ impl WorkspaceApp {
             );
             self.close_embedded_sftp_for_node(affected_node_id, cx);
             self.notify_sftp_consoles_for_node(affected_node_id, false);
+            self.disconnect_plugin_sessions_for_ssh_node(affected_node_id, cx);
         }
         for affected_node_id in &nodes_to_disconnect {
             self.forwarding.update(cx, |forwarding, cx| {
@@ -1281,6 +1282,21 @@ impl WorkspaceApp {
     }
 
     fn close_tab_at_index(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs(cx).get(index)
+            && tab.kind == TabKind::Sqlite
+            && self.guard_sqlite_close(tab.id, false, window, cx)
+        {
+            return;
+        }
+        self.close_checked_tab_at_index(index, window, cx);
+    }
+
+    pub(in crate::workspace) fn close_checked_tab_at_index(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(tab) = self.tabs(cx).get(index) {
             tracing::debug!(tab_id = ?tab.id, kind = ?tab.kind, index, "closing workspace tab");
         }
@@ -1366,6 +1382,8 @@ impl WorkspaceApp {
         } = transition;
         self.close_plugin_connection_tab(tab.id, cx);
         if tab.kind == TabKind::Settings {
+            self.public_mcp.dismiss_revealed_credential();
+            self.close_public_mcp_client_editor(cx);
             self.finish_settings_slider_drag(cx);
             if self
                 .settings_workspace
@@ -1444,6 +1462,12 @@ impl WorkspaceApp {
                 standalone_connections::StandaloneConnectionSurface::RemoteDesktop(tab.id),
             );
             self.close_remote_desktop_tab(tab.id, window.as_deref_mut(), cx);
+        }
+        if tab.kind == TabKind::Sqlite {
+            self.standalone_connections.release_surface(
+                standalone_connections::StandaloneConnectionSurface::Sqlite(tab.id),
+            );
+            self.close_sqlite_tab(tab.id, cx);
         }
         // Tauri keeps node SFTP alive when the SFTP tab is closed; the tab is
         // only a view over the node-owned ConnectionEntry session.
@@ -1779,7 +1803,7 @@ impl WorkspaceApp {
             TabTitleSource::I18nKey(key) => self.i18n.t(key),
         }
         .replace(['\r', '\n'], " ");
-        if self.privacy_mode && matches!(tab.title_source, TabTitleSource::Static) {
+        if self.privacy_mode {
             title = oxideterm_gpui_ui::mask_text_endpoints(&title);
         }
         if is_terminal_tab_kind(&tab.kind) {
@@ -1842,6 +1866,7 @@ impl WorkspaceApp {
                 }
                 cx.notify()
             }
+            ShellTabRequest::LeadingEdgeChanged => cx.notify(),
             ShellTabRequest::DragChanged => {
                 if self.drag_strip(cx).read(cx).state.drag.is_none() {
                     self.split_drop_target = None

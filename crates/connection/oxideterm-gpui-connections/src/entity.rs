@@ -16,7 +16,7 @@ use super::{
 use crate::launch::PendingStandaloneSftpPairLaunch;
 use gpui::{Context, EventEmitter, Task};
 use oxideterm_connections::{SaveConnectionWithSftpPolicy, SecretString};
-use oxideterm_editor_core::utf16::replace_utf16;
+use oxideterm_editor_core::utf16::replace_secret_utf16;
 use oxideterm_ssh::{
     HostKeyStatus, KeyboardInteractivePromptRequest, NativeSessionTreeConnectAction,
     NativeSessionTreeConnectPlan, SshConfig, SshPromptError, UpstreamProxyConfig,
@@ -110,6 +110,7 @@ pub struct ConnectionFlowEntity {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ConnectionFlowEvent {
     ConnectionFormClosed,
+    LoginInputFocusChanged,
     WorkerResultsReady,
     ModalBoundaryChanged,
 }
@@ -883,6 +884,7 @@ impl ConnectionFlowEntity {
 
     pub fn focus_form_input(&mut self, field: crate::NewConnectionField, cx: &mut Context<Self>) {
         if let Some(form) = self.form.form.as_mut() {
+            form.login_editor.variable_menu = false;
             form.field_focused = true;
             form.focused_field = field;
             crate::form_state::clear_connection_selection(form);
@@ -892,6 +894,9 @@ impl ConnectionFlowEntity {
     }
 
     pub(crate) fn clear_form_after_submit(&mut self, cx: &mut Context<Self>) {
+        if self.form.staging_profile {
+            return;
+        }
         let was_open = self.form.form.is_some();
         self.form.clear();
         if was_open {
@@ -1433,7 +1438,7 @@ impl ConnectionFlowEntity {
         let Some(response) = challenge.responses.get_mut(challenge.focused_prompt) else {
             return false;
         };
-        response.push_str(text);
+        replace_secret_utf16(response, None, text);
         cx.emit(AuthenticationChanged);
         true
     }
@@ -1454,7 +1459,7 @@ impl ConnectionFlowEntity {
         let Some(response) = challenge.responses.get_mut(index) else {
             return false;
         };
-        replace_utf16(response, replacement_range, text);
+        replace_secret_utf16(response, replacement_range, text);
         cx.emit(AuthenticationChanged);
         true
     }

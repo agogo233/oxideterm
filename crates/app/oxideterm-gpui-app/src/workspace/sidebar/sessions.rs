@@ -232,6 +232,19 @@ impl WorkspaceApp {
                     standalone.insert(connection_id);
                     removed += 1;
                 }
+                ActiveSessionSelectionTarget::Plugin(instance_id) => {
+                    if !self
+                        .plugin_entity
+                        .read(cx)
+                        .connections
+                        .sessions
+                        .contains_key(&instance_id)
+                    {
+                        continue;
+                    }
+                    self.remove_plugin_connection(&instance_id, window, cx);
+                    removed += 1;
+                }
             }
         }
 
@@ -440,6 +453,7 @@ impl WorkspaceApp {
                 .iter()
                 .map(|record| self.standalone_active_session_sidebar_row(record, cx)),
         );
+        self.append_plugin_active_session_rows(&mut rows, cx);
         let host = self.tab_host.read(cx);
         let mut local_instances = host.local_sessions.iter().collect::<Vec<_>>();
         local_instances.sort_by_key(|(id, _)| id.0);
@@ -524,6 +538,13 @@ impl WorkspaceApp {
                         .active_session_status(),
                 )
             },
+            |tab_id| {
+                self.sqlite
+                    .entity
+                    .read(cx)
+                    .session(tab_id)
+                    .map(|_| ActiveSessionReadiness::Ready)
+            },
             |session_id| {
                 let host = self.tab_host.read(cx);
                 let location = host.terminal_location(session_id)?;
@@ -537,6 +558,134 @@ impl WorkspaceApp {
             },
         )
     }
+
+    fn append_plugin_active_session_rows(&self, rows: &mut Vec<ActiveSessionSidebarRow>, cx: &App) {
+        let plugins = self.plugin_entity.read(cx);
+        if plugins.connections.sessions.is_empty() {
+            return;
+        }
+        let host = self.tab_host.read(cx);
+        let mut by_terminal: std::collections::HashMap<_, _> = plugins
+            .connections
+            .sessions
+            .values()
+            .filter_map(|session| {
+                session
+                    .terminal
+                    .as_ref()
+                    .map(|term| (Arc::as_ptr(term), None))
+            })
+            .collect();
+        let mut remaining = by_terminal.len();
+        for (pane_id, pane) in host.panes() {
+            if remaining == 0 {
+                break;
+            }
+            if let Some(slot) = by_terminal.get_mut(&Arc::as_ptr(&pane.read(cx).shared_session()))
+                && slot.is_none()
+                && let Some(session) = host.terminal_session_id_for_pane(*pane_id)
+            {
+                *slot = Some(session);
+                remaining -= 1;
+            }
+        }
+        let mut entries: Vec<_> = plugins
+            .connections
+            .sessions
+            .iter()
+            .map(|(instance_id, session)| {
+                let terminal = session
+                    .terminal
+                    .as_ref()
+                    .and_then(|shared| by_terminal.get(&Arc::as_ptr(shared)).copied().flatten());
+                let title = if session.title.is_empty() {
+                    session
+                        .definition
+                        .as_ref()
+                        .map(|def| def.title.clone())
+                        .unwrap_or_else(|| session.plugin_id.clone())
+                } else {
+                    session.title.clone()
+                };
+                let plugin_session =
+                    oxideterm_gpui_connections::active_sessions::PluginActiveSession {
+                        instance_id: instance_id.clone(),
+                        plugin_id: session.plugin_id.clone(),
+                        profile_id: session.profile_id.clone(),
+                        icon: session.icon_name().to_string(),
+                        badge: session.badge().map(str::to_string),
+                        summary: session.summary.clone(),
+                        error_message: session.error_message.clone(),
+                        status: session.status.to_string(),
+                        busy: session.busy,
+                        has_unsaved_changes: session.has_unsaved_changes,
+                        supports_reconnect: session.supports_reconnect(),
+                        tab: session.tab,
+                        terminal,
+                    };
+                (title, session.parent_node_id.clone(), plugin_session)
+            })
+            .collect();
+        entries.sort_by_cached_key(|(title, _, session)| {
+            (title.to_lowercase(), session.instance_id.clone())
+        });
+        let known = rows
+            .iter()
+            .map(|r| r.node_id.clone())
+            .collect::<std::collections::HashSet<_>>();
+        let mut nested = std::collections::HashMap::<_, Vec<_>>::new();
+        let mut roots = Vec::new();
+        for (title, parent, session) in entries {
+            if let Some(id) = parent.filter(|id| known.contains(id)) {
+                nested.entry(id).or_default().push((title, session));
+            } else {
+                roots.push(ActiveSessionSidebarRow::plugin(title, None, 0, session));
+            }
+        }
+        // Descendants precede their parent's plugin children, even for jump chains.
+        if !nested.is_empty() {
+            let original = std::mem::take(rows);
+            rows.reserve(original.len() + plugins.connections.sessions.len());
+            let mut ends = Vec::<(usize, NodeId)>::new();
+            let parents = nested
+                .keys()
+                .cloned()
+                .collect::<std::collections::HashSet<_>>();
+            let mut flush = |depth: usize,
+                             rows: &mut Vec<ActiveSessionSidebarRow>,
+                             ends: &mut Vec<(usize, NodeId)>| {
+                while ends.last().is_some_and(|(level, _)| *level >= depth) {
+                    let (level, id) = ends.pop().unwrap();
+                    let children = nested.remove(&id).unwrap();
+                    let count = children.len();
+                    for (i, (title, session)) in children.into_iter().enumerate() {
+                        let mut child = ActiveSessionSidebarRow::plugin(
+                            title,
+                            Some(id.clone()),
+                            level + 1,
+                            session,
+                        );
+                        child.is_last = i + 1 == count;
+                        rows.push(child);
+                    }
+                }
+            };
+            for mut row in original {
+                flush(row.depth, rows, &mut ends);
+                if row.parent_id.as_ref().is_some_and(|p| parents.contains(p)) {
+                    row.is_last = false;
+                }
+                if parents.contains(&row.node_id) {
+                    row.has_children = true;
+                    ends.push((row.depth, row.node_id.clone()));
+                }
+                rows.push(row);
+            }
+            flush(0, rows, &mut ends);
+        }
+        rows.extend(roots);
+    }
+
     pub(in crate::workspace) fn toggle_active_session_sidebar_view(
         &mut self,
         cx: &mut Context<Self>,
@@ -604,19 +753,30 @@ impl SessionMetadata for WorkspaceApp {
                 super::super::session_icons::session_icon_from_id(profile.icon.as_deref())
             })
             .unwrap_or(LucideIcon::Terminal.into());
-        let mut text = text;
-        let host = self.tab_host.read(cx);
-        if !self.privacy_mode
-            && !self.app_lock.locked
-            && let Some(location) = host.terminal_location(session_id)
-            && let Some(pane) = host.panes().get(&location.pane_id)
-        {
-            text.insert_str(
-                0,
-                &oxideterm_gpui_terminal::activity::badge(&pane.read(cx).program_activity),
-            );
-        }
         (text, icon)
+    }
+
+    fn terminal_activity(
+        &self,
+        session_id: TerminalSessionId,
+        cx: &App,
+    ) -> Option<oxideterm_gpui_shell::sessions::tree::TerminalRowBadge> {
+        if self.privacy_mode || self.app_lock.locked {
+            return None;
+        }
+        let host = self.tab_host.read(cx);
+        let location = host.terminal_location(session_id)?;
+        let pane = host.panes().get(&location.pane_id)?;
+        let indicator = oxideterm_gpui_terminal::activity::indicator(
+            &pane.read(cx).program_activity,
+            &self.tokens,
+        )?;
+        Some(oxideterm_gpui_shell::sessions::tree::TerminalRowBadge {
+            icon: indicator.icon,
+            color: indicator.color,
+            progress: indicator.progress,
+            attention: indicator.attention,
+        })
     }
     fn open_node_pages(&self, id: &NodeId, cx: &App) -> Vec<OpenNodePage> {
         let active_tab_id = self.active_content_tab_id(cx);
@@ -835,6 +995,19 @@ impl SessionPanelHost for WorkspaceApp {
                 SessionNodeRowAction::Remove => self.remove_standalone_connection(&id, window, cx),
                 _ => self.reconnect_standalone_connection(&id, window, cx),
             },
+            Plugin(instance_id, action) => match action {
+                SessionNodeRowAction::Disconnect => {
+                    self.disconnect_plugin_connection(&instance_id, cx)
+                }
+                SessionNodeRowAction::Remove => {
+                    self.remove_plugin_connection(&instance_id, window, cx)
+                }
+                _ => self.reconnect_plugin_connection(&instance_id, cx),
+            },
+            OpenPluginTab(instance_id) => {
+                self.focus_or_reopen_plugin_connection_tab(&instance_id, window, cx);
+                self.dismiss_sidebar_overlay(cx);
+            }
             Lifecycle(id, SessionNodeRowAction::Remove) => {
                 self.remove_inactive_session_tree_node(&id, window, cx)
             }

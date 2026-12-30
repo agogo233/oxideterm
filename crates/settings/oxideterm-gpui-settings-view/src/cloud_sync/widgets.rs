@@ -14,10 +14,14 @@ use oxideterm_gpui_ui::button::{
     ButtonOptions, ButtonRadius, ButtonSize, ButtonVariant, ToolbarButtonOptions,
 };
 use oxideterm_gpui_ui::select::{
-    select_inline_menu, select_inline_option_row, select_inline_trigger_chrome,
-    select_option_action,
+    select_inline_menu, select_inline_trigger_chrome, select_option_action,
+    select_option_element_highlighted, with_select_chevron,
 };
-use oxideterm_gpui_ui::{SurfaceKind, SurfaceOptions, SurfacePadding, semantic_surface};
+use oxideterm_gpui_ui::{
+    StatusPillOptions, StatusTone, SurfaceKind, SurfaceOptions, SurfacePadding,
+    control_border_color, control_field_fill_color, control_soft_hover_color, semantic_surface,
+    status_pill_element,
+};
 use oxideterm_theme::ThemeTokens;
 
 // Panel padding is the horizontal gutter around every section inside the
@@ -27,12 +31,12 @@ pub const CLOUD_SYNC_PANEL_PADDING: f32 = 16.0;
 pub const CLOUD_SYNC_GRID_GAP: f32 = 12.0;
 pub const CLOUD_SYNC_FORM_GRID_GAP: f32 = 14.0;
 pub const CLOUD_SYNC_FORM_FIELD_MIN_WIDTH: f32 = 320.0;
-pub const CLOUD_SYNC_STAT_PADDING: f32 = 10.0;
+pub const CLOUD_SYNC_STAT_PADDING: f32 = 12.0;
 pub const CLOUD_SYNC_SECTION_GAP: f32 = 14.0;
-pub const CLOUD_SYNC_TOGGLE_GRID_GAP: f32 = 8.0;
+pub const CLOUD_SYNC_TOGGLE_GRID_GAP: f32 = 4.0;
 pub const CLOUD_SYNC_TOGGLE_OPTION_MIN_WIDTH: f32 = 240.0;
-pub const CLOUD_SYNC_TOGGLE_OPTION_PADDING_X: f32 = 10.0;
-pub const CLOUD_SYNC_TOGGLE_OPTION_PADDING_Y: f32 = 4.0;
+pub const CLOUD_SYNC_TOGGLE_OPTION_PADDING_X: f32 = 8.0;
+pub const CLOUD_SYNC_TOGGLE_OPTION_PADDING_Y: f32 = 2.0;
 
 // Alpha values for translucent soft-surface layering.
 pub const CLOUD_SYNC_LIST_BORDER_ALPHA: u32 = 0x5C;
@@ -41,6 +45,56 @@ pub const CLOUD_SYNC_SOFT_SURFACE_ALPHA: u32 = 0x73;
 pub const CLOUD_SYNC_ACCENT_TINT_ALPHA: u32 = 0x1F;
 pub const CLOUD_SYNC_ACCENT_BORDER_ALPHA: u32 = 0x66;
 pub const CLOUD_SYNC_ERROR_TINT_ALPHA: u32 = 0x14;
+pub const CLOUD_SYNC_WARNING_TINT_ALPHA: u32 = 0x18;
+pub const CLOUD_SYNC_WARNING_BORDER_ALPHA: u32 = 0x4D;
+
+pub fn cloud_sync_hairline_color(tokens: &ThemeTokens) -> gpui::Rgba {
+    if tokens.is_modern_shell() {
+        control_border_color(tokens)
+    } else {
+        rgba((tokens.ui.border << 8) | 0x66)
+    }
+}
+
+pub fn cloud_sync_nested_radius(tokens: &ThemeTokens) -> f32 {
+    if tokens.is_modern_shell() {
+        tokens.radii.modern_scaled(8.0, 12.0)
+    } else {
+        tokens.radii.md
+    }
+}
+
+pub fn cloud_sync_chip_radius(tokens: &ThemeTokens) -> f32 {
+    if tokens.is_modern_shell() {
+        tokens.radii.modern_capsule(20.0)
+    } else {
+        tokens.radii.sm
+    }
+}
+
+pub fn cloud_sync_nested_fill(tokens: &ThemeTokens) -> gpui::Rgba {
+    if tokens.is_modern_shell() {
+        control_field_fill_color(tokens)
+    } else {
+        rgba((tokens.ui.bg_panel << 8) | CLOUD_SYNC_SOFT_SURFACE_ALPHA)
+    }
+}
+
+pub fn cloud_sync_nested_border(tokens: &ThemeTokens) -> gpui::Rgba {
+    if tokens.is_modern_shell() {
+        control_border_color(tokens)
+    } else {
+        rgba((tokens.ui.border << 8) | CLOUD_SYNC_LIST_BORDER_ALPHA)
+    }
+}
+
+pub fn cloud_sync_button_radius(tokens: &ThemeTokens, height: f32) -> f32 {
+    if tokens.is_modern_shell() {
+        tokens.radii.modern_capsule(height)
+    } else {
+        tokens.radii.md
+    }
+}
 
 /// Base card surface.
 ///
@@ -254,12 +308,9 @@ pub struct CloudSyncGuideExampleElements {
     pub value: AnyElement,
 }
 
-/// Builds the Cloud Sync quick-start card while the app supplies localized text nodes.
-pub fn cloud_sync_guide_card(
+/// Builds the Cloud Sync quick-start content inside the collapsible guide card.
+pub fn cloud_sync_guide_body(
     tokens: &ThemeTokens,
-    has_background_image: bool,
-    title: AnyElement,
-    heading: AnyElement,
     description: AnyElement,
     steps: AnyElement,
     examples_title: Option<AnyElement>,
@@ -268,14 +319,12 @@ pub fn cloud_sync_guide_card(
     mono_font_family: gpui::SharedString,
 ) -> AnyElement {
     let theme = tokens.ui;
-    let mut card = cloud_sync_card(tokens, has_background_image)
-        .child(
-            div()
-                .text_size(px(tokens.metrics.ui_text_sm))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(theme.text_heading))
-                .child(heading),
-        )
+    let mut body = div()
+        .w_full()
+        .min_w(px(0.0))
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
         .child(
             div()
                 .text_size(px(tokens.metrics.ui_text_sm))
@@ -288,17 +337,18 @@ pub fn cloud_sync_guide_card(
     let examples = examples.into_iter().collect::<Vec<_>>();
     if let Some(examples_title) = examples_title.filter(|_| !examples.is_empty()) {
         let mut example_card = div()
-            .rounded(px(tokens.radii.md))
+            .rounded(px(cloud_sync_nested_radius(tokens)))
             .border_1()
-            .border_color(rgba((theme.border << 8) | CLOUD_SYNC_LIST_BORDER_ALPHA))
-            .bg(rgba((theme.bg_panel << 8) | CLOUD_SYNC_SOFT_SURFACE_ALPHA))
-            .p(px(CLOUD_SYNC_STAT_PADDING))
+            .border_color(cloud_sync_nested_border(tokens))
+            .bg(cloud_sync_nested_fill(tokens))
+            .px(px(12.0))
+            .py(px(10.0))
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(px(6.0))
             .child(
                 div()
-                    .text_size(px(tokens.metrics.ui_text_sm))
+                    .text_size(px(tokens.metrics.ui_text_xs))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(theme.text_heading))
                     .child(examples_title),
@@ -307,10 +357,11 @@ pub fn cloud_sync_guide_card(
             example_card = example_card.child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(px(6.0))
-                    .text_size(px(tokens.metrics.ui_text_sm))
-                    .line_height(px(20.0))
+                    .text_size(px(tokens.metrics.ui_text_xs))
+                    .line_height(px(18.0))
                     .text_color(rgb(theme.text_muted))
                     .child(example.label)
                     .child(
@@ -321,19 +372,19 @@ pub fn cloud_sync_guide_card(
                     ),
             );
         }
-        card = card.child(example_card);
+        body = body.child(example_card);
     }
 
     if let Some(warning) = warning {
-        card = card.child(
+        body = body.child(
             div()
-                .text_size(px(tokens.metrics.ui_text_sm))
-                .line_height(px(20.0))
+                .text_size(px(tokens.metrics.ui_text_xs))
+                .line_height(px(18.0))
                 .text_color(rgb(theme.accent))
                 .child(warning),
         );
     }
-    cloud_sync_titled_card(tokens, title, None, None, card)
+    body.into_any_element()
 }
 
 pub fn cloud_sync_section_title(tokens: &ThemeTokens, title: AnyElement) -> AnyElement {
@@ -352,10 +403,12 @@ pub fn cloud_sync_action_grid(children: impl IntoIterator<Item = AnyElement>) ->
             div()
                 .w_full()
                 .min_w(px(0.0))
-                .grid()
-                .grid_cols(2)
-                .gap(px(CLOUD_SYNC_GRID_GAP)),
-            |grid, child| grid.child(child),
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_end()
+                .gap(px(8.0)),
+            |row, child| row.child(child),
         )
         .into_any_element()
 }
@@ -432,33 +485,39 @@ pub fn cloud_sync_tab_button(tokens: &ThemeTokens, active: bool, child: AnyEleme
         .child(child)
 }
 
-pub fn cloud_sync_form_grid(children: impl IntoIterator<Item = AnyElement>) -> AnyElement {
-    children
-        .into_iter()
-        .fold(
-            div()
-                .w_full()
-                .min_w(px(0.0))
-                .flex()
-                .flex_wrap()
-                .gap(px(CLOUD_SYNC_FORM_GRID_GAP)),
-            |grid, child| {
-                grid.child(
-                    div()
-                        .min_w(px(CLOUD_SYNC_FORM_FIELD_MIN_WIDTH))
-                        .flex_1()
-                        .child(child),
-                )
-            },
-        )
-        .into_any_element()
+pub fn cloud_sync_form_grid(children: impl IntoIterator<Item = AnyElement>) -> Div {
+    children.into_iter().fold(
+        div()
+            .w_full()
+            .min_w(px(0.0))
+            .flex()
+            .flex_wrap()
+            .gap(px(CLOUD_SYNC_FORM_GRID_GAP)),
+        |grid, child| {
+            grid.child(
+                div()
+                    .min_w(px(CLOUD_SYNC_FORM_FIELD_MIN_WIDTH))
+                    .flex_1()
+                    .child(child),
+            )
+        },
+    )
 }
 
 pub fn cloud_sync_toggle_grid(
     tokens: &ThemeTokens,
     children: impl IntoIterator<Item = AnyElement>,
 ) -> AnyElement {
-    let theme = tokens.ui;
+    let hover_bg = if tokens.is_modern_shell() {
+        control_soft_hover_color(tokens)
+    } else {
+        rgb(tokens.ui.bg_hover)
+    };
+    let row_radius = if tokens.is_modern_shell() {
+        tokens.radii.modern_row()
+    } else {
+        tokens.radii.sm
+    };
     children
         .into_iter()
         .fold(
@@ -467,16 +526,17 @@ pub fn cloud_sync_toggle_grid(
                 .min_w(px(0.0))
                 .flex()
                 .flex_wrap()
-                .gap(px(CLOUD_SYNC_TOGGLE_GRID_GAP)),
+                .gap_x(px(14.0))
+                .gap_y(px(CLOUD_SYNC_TOGGLE_GRID_GAP)),
             |grid, child| {
                 grid.child(
                     div()
                         .min_w(px(CLOUD_SYNC_TOGGLE_OPTION_MIN_WIDTH))
                         .flex_1()
-                        .rounded(px(tokens.radii.sm))
-                        .bg(rgba((theme.bg_panel << 8) | CLOUD_SYNC_SOFT_SURFACE_ALPHA))
+                        .rounded(px(row_radius))
                         .px(px(CLOUD_SYNC_TOGGLE_OPTION_PADDING_X))
                         .py(px(CLOUD_SYNC_TOGGLE_OPTION_PADDING_Y))
+                        .hover(move |item| item.bg(hover_bg))
                         .child(child),
                 )
             },
@@ -537,30 +597,17 @@ pub fn cloud_sync_status_row(
                 }),
         )
         .child(
-            div()
-                .flex_shrink_0()
-                .rounded(px(999.0))
-                .border_1()
-                .border_color(if accent {
-                    rgba((theme.accent << 8) | CLOUD_SYNC_ACCENT_BORDER_ALPHA)
+            status_pill_element(
+                tokens,
+                status,
+                StatusPillOptions::new(if accent {
+                    StatusTone::Accent
                 } else {
-                    rgba((theme.border << 8) | CLOUD_SYNC_LIST_BORDER_ALPHA)
+                    StatusTone::Neutral
                 })
-                .bg(if accent {
-                    rgba((theme.accent << 8) | CLOUD_SYNC_ACCENT_TINT_ALPHA)
-                } else {
-                    rgba((theme.bg_panel << 8) | CLOUD_SYNC_SOFT_SURFACE_ALPHA)
-                })
-                .px(px(8.0))
-                .py(px(2.0))
-                .text_size(px(tokens.metrics.ui_text_xs))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if accent {
-                    rgb(theme.accent)
-                } else {
-                    rgb(theme.text_muted)
-                })
-                .child(status),
+                .compact(),
+            )
+            .flex_shrink_0(),
         )
         .into_any_element()
 }
@@ -578,7 +625,6 @@ pub fn cloud_sync_button_options(variant: ButtonVariant, disabled: bool) -> Tool
 }
 
 pub fn cloud_sync_inline_button_options(tokens: &ThemeTokens) -> ToolbarButtonOptions {
-    let theme = tokens.ui;
     ToolbarButtonOptions {
         button: ButtonOptions {
             variant: ButtonVariant::Outline,
@@ -586,15 +632,17 @@ pub fn cloud_sync_inline_button_options(tokens: &ThemeTokens) -> ToolbarButtonOp
             radius: ButtonRadius::Md,
             disabled: false,
         },
-        background: Some(rgb(theme.bg_panel)),
-        border: Some(rgb(theme.border)),
-        text_color: Some(rgb(theme.text_muted)),
-        hover_background: Some(rgb(theme.bg_hover)),
-        hover_text_color: Some(rgb(theme.text)),
-        height: Some(36.0),
-        padding_x: Some(12.0),
+        padding_x: Some(10.0),
         font_size: Some(tokens.metrics.ui_text_xs),
         ..ToolbarButtonOptions::default()
+    }
+}
+
+pub fn cloud_sync_secret_clear_button_options(tokens: &ThemeTokens) -> ToolbarButtonOptions {
+    ToolbarButtonOptions {
+        height: Some(tokens.metrics.ui_control_height),
+        padding_x: Some(12.0),
+        ..cloud_sync_inline_button_options(tokens)
     }
 }
 
@@ -716,9 +764,9 @@ pub fn cloud_sync_error_view(
 ) -> AnyElement {
     let theme = tokens.ui;
     div()
-        .rounded(px(tokens.radii.md))
+        .rounded(px(cloud_sync_nested_radius(tokens)))
         .border_1()
-        .border_color(rgb(theme.error))
+        .border_color(rgba((theme.error << 8) | 0x66))
         .bg(rgba((theme.error << 8) | CLOUD_SYNC_ERROR_TINT_ALPHA))
         .px(px(12.0))
         .py(px(8.0))
@@ -770,22 +818,35 @@ pub fn cloud_sync_preview_card(
 ) -> AnyElement {
     let theme = tokens.ui;
     let card = fact_rows.into_iter().fold(
-        cloud_sync_card(tokens, has_background_image).gap(px(8.0)),
+        cloud_sync_card(tokens, has_background_image).gap(px(12.0)),
         |card, row| card.child(row),
     );
     let card = warning.into_iter().fold(card, |card, warning| {
         card.child(
             div()
-                .text_size(px(tokens.metrics.ui_text_sm))
-                .line_height(px(20.0))
-                .text_color(rgb(theme.accent))
+                .rounded(px(cloud_sync_nested_radius(tokens)))
+                .border_1()
+                .border_color(rgba((theme.warning << 8) | CLOUD_SYNC_WARNING_BORDER_ALPHA))
+                .bg(rgba((theme.warning << 8) | CLOUD_SYNC_WARNING_TINT_ALPHA))
+                .px(px(12.0))
+                .py(px(8.0))
+                .text_size(px(tokens.metrics.ui_text_xs))
+                .line_height(px(18.0))
+                .text_color(rgb(theme.text))
                 .child(warning),
         )
     });
     let card = body
         .into_iter()
         .fold(card, |card, child| card.child(child))
-        .child(actions);
+        .child(
+            div()
+                .w_full()
+                .pt(px(10.0))
+                .border_t_1()
+                .border_color(cloud_sync_hairline_color(tokens))
+                .child(actions),
+        );
     cloud_sync_titled_card(tokens, title, None, None, card)
 }
 
@@ -794,10 +855,10 @@ pub fn cloud_sync_preview_block(tokens: &ThemeTokens, title: AnyElement) -> Div 
     div()
         .w_full()
         .min_w(px(0.0))
-        .rounded(px(tokens.radii.md))
+        .rounded(px(cloud_sync_nested_radius(tokens)))
         .border_1()
-        .border_color(rgba((theme.border << 8) | CLOUD_SYNC_LIST_BORDER_ALPHA))
-        .bg(rgba((theme.bg_panel << 8) | CLOUD_SYNC_SOFT_SURFACE_ALPHA))
+        .border_color(cloud_sync_nested_border(tokens))
+        .bg(cloud_sync_nested_fill(tokens))
         .p(px(CLOUD_SYNC_STAT_PADDING))
         .flex()
         .flex_col()
@@ -805,7 +866,7 @@ pub fn cloud_sync_preview_block(tokens: &ThemeTokens, title: AnyElement) -> Div 
         .child(
             div()
                 .text_size(px(tokens.metrics.ui_text_xs))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(theme.text_heading))
                 .child(title),
         )
@@ -887,7 +948,13 @@ pub fn cloud_sync_check_row(
         })
         .child(
             div()
-                .size(px(16.0))
+                .flex_none()
+                .size(px(tokens.metrics.ui_checkbox_size))
+                .p(px(((tokens.metrics.ui_checkbox_size
+                    - 2.0
+                    - tokens.metrics.ui_checkbox_icon_size)
+                    / 2.0)
+                    .max(0.0)))
                 .rounded(px(999.0))
                 .border_1()
                 .border_color(if checked {
@@ -896,12 +963,14 @@ pub fn cloud_sync_check_row(
                     rgb(theme.border)
                 })
                 .when(checked, |mark| mark.bg(rgb(theme.accent)))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(tokens.metrics.ui_text_2xs))
-                .text_color(rgb(theme.bg))
-                .child(if checked { "✓" } else { "" }),
+                .when(checked, |mark| {
+                    mark.child(
+                        gpui::svg()
+                            .path(oxideterm_gpui_ui::icons::LucideIcon::Check.path())
+                            .size_full()
+                            .text_color(rgb(theme.accent_text)),
+                    )
+                }),
         )
         .child(
             div()
@@ -929,49 +998,46 @@ pub fn cloud_sync_check_row(
 
 pub fn cloud_sync_rollback_backup_row(
     tokens: &ThemeTokens,
+    show_top_divider: bool,
     created_at: AnyElement,
     summary: AnyElement,
     action: AnyElement,
 ) -> AnyElement {
     let theme = tokens.ui;
     div()
-        .pb(px(8.0))
+        .w_full()
+        .min_w(px(0.0))
+        .py(px(10.0))
+        .when(show_top_divider, |row| {
+            row.border_t_1()
+                .border_color(cloud_sync_hairline_color(tokens))
+        })
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
         .child(
             div()
-                .w_full()
                 .min_w(px(0.0))
-                .rounded(px(tokens.radii.md))
-                .border_1()
-                .border_color(rgba((theme.border << 8) | CLOUD_SYNC_LIST_BORDER_ALPHA))
-                .bg(rgba((theme.bg_panel << 8) | CLOUD_SYNC_SOFT_SURFACE_ALPHA))
-                .p(px(CLOUD_SYNC_STAT_PADDING))
+                .flex_1()
                 .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(12.0))
+                .flex_col()
+                .gap(px(2.0))
                 .child(
                     div()
-                        .min_w(px(0.0))
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .text_size(px(tokens.metrics.ui_text_sm))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(theme.text))
-                                .child(created_at),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(tokens.metrics.ui_text_xs))
-                                .text_color(rgb(theme.text_muted))
-                                .child(summary),
-                        ),
+                        .text_size(px(tokens.metrics.ui_text_sm))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(theme.text_heading))
+                        .child(created_at),
                 )
-                .child(action),
+                .child(
+                    div()
+                        .text_size(px(tokens.metrics.ui_text_xs))
+                        .text_color(rgb(theme.text_muted))
+                        .child(summary),
+                ),
         )
+        .child(action)
         .into_any_element()
 }
 
@@ -1002,38 +1068,96 @@ pub fn cloud_sync_history_empty(tokens: &ThemeTokens, label: AnyElement) -> AnyE
 
 pub fn cloud_sync_history_entry(
     tokens: &ThemeTokens,
+    has_error: bool,
+    show_top_divider: bool,
     action: AnyElement,
-    summary: AnyElement,
+    timestamp: AnyElement,
+    chips: Vec<AnyElement>,
     error: Option<AnyElement>,
 ) -> AnyElement {
     let theme = tokens.ui;
+    let dot_color = if has_error {
+        theme.error
+    } else {
+        theme.success
+    };
+    let chip_radius = cloud_sync_chip_radius(tokens);
+    let chip_bg = cloud_sync_nested_fill(tokens);
     div()
+        .w_full()
         .min_w(px(0.0))
-        .rounded(px(tokens.radii.md))
-        .border_1()
-        .border_color(rgba((theme.border << 8) | CLOUD_SYNC_LIST_BORDER_ALPHA))
-        .bg(rgba((theme.bg_panel << 8) | CLOUD_SYNC_LIST_BG_ALPHA))
-        .p(px(10.0))
+        .py(px(10.0))
+        .when(show_top_divider, |row| {
+            row.border_t_1()
+                .border_color(cloud_sync_hairline_color(tokens))
+        })
         .flex()
         .flex_col()
-        .gap(px(4.0))
-        .text_size(px(tokens.metrics.ui_text_xs))
+        .gap(px(6.0))
         .child(
             div()
-                .text_size(px(13.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(theme.text))
-                .child(action),
+                .w_full()
+                .min_w(px(0.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .min_w(px(0.0))
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .size(px(7.0))
+                                .rounded_full()
+                                .bg(rgb(dot_color)),
+                        )
+                        .child(
+                            div()
+                                .min_w(px(0.0))
+                                .text_size(px(tokens.metrics.ui_text_sm))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(theme.text_heading))
+                                .child(action),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(tokens.metrics.ui_text_xs))
+                        .text_color(rgb(theme.text_muted))
+                        .child(timestamp),
+                ),
         )
-        .child(
-            div()
-                .line_height(px(18.0))
-                .text_color(rgb(theme.text_muted))
-                .child(summary),
-        )
+        .when(!chips.is_empty(), |row| {
+            row.child(
+                div()
+                    .pl(px(15.0))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.0))
+                    .children(chips.into_iter().map(move |chip| {
+                        div()
+                            .rounded(px(chip_radius))
+                            .bg(chip_bg)
+                            .px(px(8.0))
+                            .py(px(2.0))
+                            .text_size(px(tokens.metrics.ui_text_xs))
+                            .text_color(rgb(theme.text_muted))
+                            .child(chip)
+                    })),
+            )
+        })
         .when_some(error, |item, error| {
             item.child(
                 div()
+                    .pl(px(15.0))
+                    .text_size(px(tokens.metrics.ui_text_xs))
                     .line_height(px(18.0))
                     .text_color(rgb(theme.error))
                     .child(error),
@@ -1097,43 +1221,9 @@ pub fn cloud_sync_secret_row(input: AnyElement, action: Option<AnyElement>) -> A
 /// Clean toggle row matching the settings row pattern — no individual border.
 pub fn cloud_sync_toggle(
     tokens: &ThemeTokens,
+    id: impl Into<gpui::ElementId>,
     label: AnyElement,
     checked: bool,
-    listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    cloud_sync_toggle_with_layout(
-        tokens,
-        label,
-        checked,
-        tokens.metrics.ui_text_sm,
-        5.0,
-        listener,
-    )
-}
-
-/// Aligns a toggle with the label baseline used by neighboring form fields.
-pub fn cloud_sync_form_toggle(
-    tokens: &ThemeTokens,
-    label: AnyElement,
-    checked: bool,
-    listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    cloud_sync_toggle_with_layout(
-        tokens,
-        label,
-        checked,
-        tokens.metrics.ui_text_xs,
-        0.0,
-        listener,
-    )
-}
-
-fn cloud_sync_toggle_with_layout(
-    tokens: &ThemeTokens,
-    label: AnyElement,
-    checked: bool,
-    text_size: f32,
-    vertical_padding: f32,
     listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let theme = tokens.ui;
@@ -1144,47 +1234,33 @@ fn cloud_sync_toggle_with_layout(
         .items_center()
         .justify_between()
         .gap(px(12.0))
-        .py(px(vertical_padding))
+        .py(px(5.0))
         .cursor_pointer()
         .on_mouse_down(MouseButton::Left, listener)
         .child(
             div()
                 .min_w(px(0.0))
                 .flex_1()
-                .text_size(px(text_size))
+                .text_size(px(tokens.metrics.ui_text_sm))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(theme.text))
                 .child(label),
         )
-        .child(
-            div()
-                .flex_shrink_0()
-                .w(px(18.0))
-                .h(px(18.0))
-                .rounded(px(tokens.radii.xs))
-                .border_1()
-                .border_color(if checked {
-                    rgb(theme.accent)
-                } else {
-                    rgb(theme.border)
-                })
-                .bg(if checked {
-                    rgb(theme.accent)
-                } else {
-                    rgba(0x00000000)
-                })
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(checked, |box_el: Div| {
-                    box_el.child(
-                        div()
-                            .text_size(px(tokens.metrics.ui_text_2xs))
-                            .text_color(rgb(theme.bg))
-                            .child("✓"),
-                    )
-                }),
-        )
+        .child(oxideterm_gpui_ui::checkbox(tokens, id, String::new(), checked).flex_none())
+        .into_any_element()
+}
+
+pub fn cloud_sync_form_toggle(
+    tokens: &ThemeTokens,
+    id: impl Into<gpui::ElementId>,
+    label: String,
+    checked: bool,
+    listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    oxideterm_gpui_ui::checkbox(tokens, id, label, checked)
+        .w_full()
+        .h(px(tokens.metrics.ui_control_height))
+        .on_mouse_down(MouseButton::Left, listener)
         .into_any_element()
 }
 
@@ -1220,33 +1296,12 @@ pub fn cloud_sync_select_trigger(
     value: AnyElement,
     listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    select_inline_trigger_chrome(tokens, open, focused, focus_visible)
+    let trigger = select_inline_trigger_chrome(tokens, open, focused, focus_visible)
         .on_mouse_down(MouseButton::Left, listener)
         // Match the shared SelectTrigger primitive: the value owns the flexible
         // width and truncates instead of being measured at one-character width.
-        .child(div().flex_1().min_w(px(0.0)).truncate().child(value))
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_size(px(tokens.metrics.ui_text_sm))
-                .text_color(rgb(tokens.ui.text_muted))
-                .child({
-                    // The bundled browser fonts lack U+2304.
-                    #[cfg(target_family = "wasm")]
-                    {
-                        gpui::svg()
-                            .path("lucide/chevron-down.svg")
-                            .size(px(tokens.metrics.ui_select_check_size))
-                            .text_color(rgb(tokens.ui.text_muted))
-                            .into_any_element()
-                    }
-                    #[cfg(not(target_family = "wasm"))]
-                    {
-                        "⌄".into_any_element()
-                    }
-                }),
-        )
-        .into_any_element()
+        .child(div().flex_1().min_w(px(0.0)).truncate().child(value));
+    with_select_chevron(tokens, trigger).into_any_element()
 }
 
 pub fn cloud_sync_select_menu(
@@ -1268,9 +1323,7 @@ pub fn cloud_sync_select_option(
     on_mouse_move: impl Fn(&MouseMoveEvent, &mut Window, &mut App) + 'static,
     on_select: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let option_row = select_inline_option_row(tokens, selected, highlighted)
-        .on_mouse_move(on_mouse_move)
-        .child(label)
-        .when(selected, |row| row.child("✓"));
+    let option_row = select_option_element_highlighted(tokens, label, selected, highlighted)
+        .on_mouse_move(on_mouse_move);
     select_option_action(option_row, false, false, on_select).into_any_element()
 }

@@ -1,7 +1,7 @@
 mod groups;
 use super::{chrome::glyph, *};
 use oxideterm_gpui_connections::session_manager::SessionManagerOpenTarget;
-use oxideterm_gpui_host_tools::rail::{ToolOrder, view::ToolRail};
+use oxideterm_gpui_host_tools::rail::{RailEntry, ToolOrder, view::ToolRail};
 use oxideterm_gpui_shell::{
     activity::{self, PRIMARY_SIDEBAR_CONTENT_TOP_INSET},
     chrome::{
@@ -381,10 +381,10 @@ impl Workspace {
 
     fn tool_rail(&self, cx: &App) -> ToolRail<'_> {
         let m = self.tokens.metrics;
-        let zen = self.settings.read(cx).settings(cx).sidebar_ui.zen_mode;
+        let sidebar = &self.settings.read(cx).settings(cx).sidebar_ui;
         let edge_inset = if oxideterm_gpui_shell::modern_context_panel_in_sheet(
             &self.tokens,
-            zen,
+            sidebar.zen_mode,
             self.rails.right.floating(),
         ) {
             oxideterm_gpui_shell::MODERN_SHEET_GUTTER
@@ -392,15 +392,7 @@ impl Workspace {
             0.0
         };
         ToolRail {
-            order: ToolOrder::new(
-                &self
-                    .settings
-                    .read(cx)
-                    .settings(cx)
-                    .sidebar_ui
-                    .hidden_toolbar_items
-                    .tools,
-            ),
+            order: ToolOrder::from_sidebar(sidebar),
             tokens: &self.tokens,
             header_height: if self.onboarding_locked() {
                 0.0
@@ -412,14 +404,40 @@ impl Workspace {
             lock_visible: false,
         }
     }
-    fn context_tool_active(&self, tool: ContextSidebarTool, cx: &App) -> bool {
-        !self.rails.right.collapsed()
-            && self.rails.context_panel == ContextSidebarPanel::HostTools
-            && self
+
+    fn context_entry_active(&self, entry: RailEntry, rail: &ToolRail<'_>, cx: &App) -> bool {
+        if self.rails.right.collapsed()
+            || self.rails.context_panel != ContextSidebarPanel::HostTools
+        {
+            return false;
+        }
+        let Some(active_tool) = self
+            .tools
+            .monitor
+            .as_ref()
+            .map(|m| m.read(cx).active_tool(cx))
+        else {
+            return false;
+        };
+        match entry {
+            RailEntry::Tool(tool) => active_tool == tool,
+            RailEntry::Group(group) => {
+                active_tool.group() == group && !rail.order.has_pinned_tool(active_tool)
+            }
+        }
+    }
+
+    fn activate_context_entry(&mut self, entry: RailEntry, w: &mut Window, cx: &mut Context<Self>) {
+        let tool = match entry {
+            RailEntry::Tool(tool) => tool,
+            RailEntry::Group(group) => self
                 .tools
                 .monitor
                 .as_ref()
-                .is_some_and(|m| m.read(cx).active_tool(cx) == tool)
+                .map(|m| m.read(cx).last_tool_in_group(group, cx))
+                .unwrap_or_else(|| group.tools()[0]),
+        };
+        self.action(Action::HostTool(tool), w, cx);
     }
 
     pub(super) fn right_activity_rail(
@@ -447,23 +465,42 @@ impl Workspace {
             assistant,
             self.tools.monitor.is_some(),
             || activity::separator(&self.tokens, self.chrome_divider()),
-            |tool| {
-                let active = tool.map_or_else(
+            |entry| {
+                let active = entry.map_or_else(
                     || {
                         self.context_tools_menu.is_some()
                             || rail
                                 .overflow(w)
                                 .iter()
-                                .any(|t| self.context_tool_active(*t, cx))
+                                .any(|e| self.context_entry_active(*e, &rail, cx))
                     },
-                    |t| self.context_tool_active(t, cx),
+                    |e| self.context_entry_active(e, &rail, cx),
                 );
-                let (icon, id, key) = match tool {
-                    Some(tool) => (tool.icon(), tool.label_key(), tool.label_key()),
+                let (icon, id, tooltip) = match entry {
+                    Some(RailEntry::Group(group)) => {
+                        let last = self
+                            .tools
+                            .monitor
+                            .as_ref()
+                            .map(|m| m.read(cx).last_tool_in_group(group, cx))
+                            .unwrap_or_else(|| group.tools()[0]);
+                        (
+                            group.icon(),
+                            group.label_key(),
+                            format!(
+                                "{} · {}",
+                                self.i18n.t(group.label_key()),
+                                self.i18n.t(last.label_key())
+                            ),
+                        )
+                    }
+                    Some(RailEntry::Tool(tool)) => {
+                        (tool.icon(), tool.label_key(), self.i18n.t(tool.label_key()))
+                    }
                     None => (
                         LucideIcon::MoreVertical,
                         "context-tools-more",
-                        "sidebar.panels.more_tools",
+                        self.i18n.t("sidebar.panels.more_tools"),
                     ),
                 };
                 let t = &self.tokens;
@@ -481,10 +518,10 @@ impl Workspace {
                         dimmed,
                     ),
                 );
-                self.bind_button(button, id, self.i18n.t(key), None, cx, move |h, w, cx| {
-                    if let Some(tool) = tool {
+                self.bind_button(button, id, tooltip, None, cx, move |h, w, cx| {
+                    if let Some(entry) = entry {
                         h.context_tools_menu = None;
-                        h.action(Action::HostTool(tool), w, cx);
+                        h.activate_context_entry(entry, w, cx);
                         return;
                     }
                     if h.context_tools_menu.is_some() {
@@ -498,7 +535,12 @@ impl Workspace {
                                 h.tools.monitor.as_ref().map(|m| m.read(cx).active_tool(cx));
                             let index = overflow
                                 .iter()
-                                .position(|tool| Some(*tool) == current)
+                                .position(|entry| match entry {
+                                    RailEntry::Tool(tool) => Some(*tool) == current,
+                                    RailEntry::Group(group) => {
+                                        current.is_some_and(|t| t.group() == *group)
+                                    }
+                                })
                                 .unwrap_or(0);
                             let highlighted = overflow[index];
                             h.popover_generation = h.popover_generation.wrapping_add(1);
@@ -554,7 +596,7 @@ impl Workspace {
         let count = rail.visible_count(w);
         let order = rail.order;
         match overflow_key(
-            order.overflow_tools(count),
+            order.overflow_entries(count),
             key,
             &mut self.context_tools_menu,
             &self.context_tools_menu_scroll,
@@ -562,8 +604,8 @@ impl Workspace {
         ) {
             OverflowKey::Inactive => false,
             OverflowKey::Consumed => true,
-            OverflowKey::Activate(tool) => {
-                self.action(Action::HostTool(tool), w, cx);
+            OverflowKey::Activate(entry) => {
+                self.activate_context_entry(entry, w, cx);
                 cx.notify();
                 true
             }
@@ -580,18 +622,19 @@ impl Workspace {
             self.context_tools_menu = None;
             return None;
         }
-        let menu = self.tool_rail(cx).menu(
+        let rail = self.tool_rail(cx);
+        let menu = rail.menu(
             w,
             &self.i18n,
             highlighted,
             &self.context_tools_menu_scroll,
             false,
             ("context-tools-menu-motion", self.popover_generation),
-            |tool| self.context_tool_active(tool, cx),
-            |h, tool, w, cx| {
+            |entry| self.context_entry_active(entry, &rail, cx),
+            |h, entry, w, cx| {
                 h.context_tools_menu = None;
-                if let Some(tool) = tool {
-                    h.action(Action::HostTool(tool), w, cx);
+                if let Some(entry) = entry {
+                    h.activate_context_entry(entry, w, cx);
                 }
             },
             cx,
@@ -604,13 +647,13 @@ impl Workspace {
 
     pub(super) fn right_drawer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = self.tokens;
-        let zen = self.settings.read(cx).settings(cx).sidebar_ui.zen_mode;
+        let sidebar = self.settings.read(cx).settings(cx).sidebar_ui.clone();
         let in_sheet = oxideterm_gpui_shell::modern_context_panel_in_sheet(
             &t,
-            zen,
+            sidebar.zen_mode,
             self.rails.right.floating(),
         );
-        let (icon, key, content, toggle) = match self.rails.context_panel {
+        let (title, content, toggle) = match self.rails.context_panel {
             ContextSidebarPanel::Assistant => {
                 let writable = self
                     .active_session()
@@ -619,37 +662,45 @@ impl Workspace {
                 self.assistant.update(cx, |a, cx| {
                     a.panel(self.rails.right.width(), writable, in_sheet, cx)
                 });
-                (
-                    LucideIcon::Sparkles,
-                    "sidebar.panels.ai",
-                    self.assistant.clone().into_any_element(),
-                    None,
-                )
+                let title = oxideterm_gpui_shell::context_panel::title(
+                    &t,
+                    glyph(
+                        LucideIcon::Sparkles,
+                        t.metrics.tab_icon_size,
+                        t.ui.text_secondary,
+                    ),
+                    self.i18n.t("sidebar.panels.ai").into_any_element(),
+                );
+                (title, self.assistant.clone().into_any_element(), None)
             }
             ContextSidebarPanel::HostTools => {
                 let monitor = self.tools.monitor.as_ref()?;
                 let width = self.rails.right.width();
-                if monitor.read(cx).width != width {
+                let needs_sync = {
+                    let m = monitor.read(cx);
+                    m.width != width
+                        || m.group_host_tools != sidebar.group_host_tools
+                        || m.pinned_host_tools != sidebar.pinned_host_tools
+                };
+                if needs_sync {
                     monitor.update(cx, |m, cx| {
                         m.width = width;
+                        m.group_host_tools = sidebar.group_host_tools;
+                        m.pinned_host_tools = sidebar.pinned_host_tools.clone();
                         cx.notify();
                     });
                 }
-                let tool = monitor.read(cx).active_tool(cx);
-                let toggle = Some(monitor.read(cx).toolbar.clone().into_any_element());
+                let toolbar = monitor.read(cx).toolbar.clone();
+                let title = toolbar.update(cx, |tb, cx| {
+                    tb.render_tool_switcher_trigger(&t, &self.i18n, cx)
+                });
                 (
-                    tool.icon(),
-                    tool.label_key(),
+                    title,
                     monitor.clone().into_any_element(),
-                    toggle,
+                    Some(toolbar.into_any_element()),
                 )
             }
         };
-        let title = oxideterm_gpui_shell::context_panel::title(
-            &t,
-            glyph(icon, t.metrics.tab_icon_size, t.ui.text_secondary),
-            self.i18n.t(key).into_any_element(),
-        );
         let base_color = if in_sheet { t.ui.bg } else { t.ui.shell_bg() };
         Some(oxideterm_gpui_shell::context_panel::panel(
             &t,
@@ -923,18 +974,33 @@ impl Workspace {
     fn active_session_groups(&self, cx: &App) -> Vec<ActiveNodeGroup> {
         let mut by_node: Vec<ActiveNodeGroup> = Vec::new();
         let mut indices = HashMap::<&str, usize>::new();
+        let mut profiles = HashMap::new();
+        let mut needed: std::collections::HashSet<_> = self
+            .sessions
+            .values()
+            .filter(|s| !s.is_ble() && s.node != "local")
+            .map(|s| s.node.as_str())
+            .collect();
+        for row in &self.catalog_data.items {
+            if needed.is_empty() {
+                break;
+            }
+            if let SessionManagerOpenTarget::Connection(id) = &row.target
+                && needed.remove(id.as_str())
+            {
+                profiles.insert(id.as_str(), row);
+            }
+        }
         for (_, tab) in self.layout.unfiltered_main_tabs() {
             let Some(root) = &tab.root_pane else {
                 continue;
             };
-            let mut panes = Vec::new();
-            root.collect_pane_ids(&mut panes);
-            for pane in panes {
-                let Some(session_id) = root.session_id_for_pane(pane) else {
-                    continue;
+            root.visit_leaves(&mut |pane, session_id| {
+                let Some(session_id) = session_id else {
+                    return;
                 };
                 let Some(session) = self.sessions.get(&session_id) else {
-                    continue;
+                    return;
                 };
                 if let Some(&index) = indices.get(session.node.as_str()) {
                     let group = &mut by_node[index];
@@ -943,9 +1009,7 @@ impl Workspace {
                 } else {
                     let local_group = session.node == "local";
                     let ble_group = session.is_ble();
-                    let profile = self.catalog_data.items.iter().find(|row| {
-                        matches!(&row.target, SessionManagerOpenTarget::Connection(id) if id == &session.node)
-                    });
+                    let profile = profiles.get(session.node.as_str()).copied();
                     let title = if local_group {
                         self.i18n
                             .t("modals.new_connection.transport_local_terminal")
@@ -983,7 +1047,7 @@ impl Workspace {
                         terminals: vec![(tab.id, pane, session_id)],
                     });
                 }
-            }
+            });
         }
         match self
             .settings
@@ -994,18 +1058,14 @@ impl Workspace {
         {
             SessionSortOrder::Default => {}
             SessionSortOrder::NameAscending => {
-                by_node.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+                by_node.sort_by_cached_key(|n| n.title.to_lowercase());
             }
             SessionSortOrder::NameDescending => {
-                by_node.sort_by(|a, b| b.title.to_lowercase().cmp(&a.title.to_lowercase()));
+                by_node.sort_by_cached_key(|n| std::cmp::Reverse(n.title.to_lowercase()));
             }
             SessionSortOrder::ConnectedFirst => {
-                by_node.sort_by(|a, b| {
-                    b.connected
-                        .cmp(&a.connected)
-                        .then_with(|| a.local_group.cmp(&b.local_group))
-                        .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-                });
+                by_node
+                    .sort_by_cached_key(|n| (!n.connected, n.local_group, n.title.to_lowercase()));
             }
         }
         by_node
@@ -1180,17 +1240,11 @@ impl Workspace {
                 cx.notify();
             };
         let selected = self.session_list.selected.contains(&group.node_id);
-        let show_bar = selected && (!t.is_modern_shell() || self.session_list.selected.len() > 1);
-        let row = tree::node_row(
-            &t,
-            owns_active_tab || show_bar,
-            show_bar,
-            tree::node_height(&t),
-        )
-        .id(SharedString::from(format!(
-            "session-node-header-{}",
-            group.node_id
-        )));
+        let show_bar = selected && self.session_list.selected.len() > 1;
+        let highlight_parent = (owns_active_tab && !expanded) || show_bar;
+        let row = tree::node_row(&t, highlight_parent, show_bar, tree::node_height(&t)).id(
+            SharedString::from(format!("session-node-header-{}", group.node_id)),
+        );
         tree::NodeHeader {
             id: &group.node_id,
             title: display_title,
@@ -1291,12 +1345,28 @@ impl Workspace {
                         theme.text_muted
                     },
                 );
+                let activity = (!oxideterm_gpui_ui::privacy_mode_enabled())
+                    .then(|| {
+                        let session = self.sessions.get(&session_id)?;
+                        let indicator = oxideterm_gpui_terminal_view::activity::indicator(
+                            &session.view.read(cx).program_activity,
+                            &self.tokens,
+                        )?;
+                        Some(tree::TerminalRowBadge {
+                            icon: indicator.icon,
+                            color: indicator.color,
+                            progress: indicator.progress,
+                            attention: indicator.attention,
+                        })
+                    })
+                    .flatten();
                 tree::terminal(
                     &self.tokens,
                     session_id,
                     active,
                     label,
                     icon,
+                    activity,
                     cx.listener(move |h, _, w, cx| {
                         h.pane_request(
                             ShellPaneRequest::ClosePane(

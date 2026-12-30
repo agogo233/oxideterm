@@ -809,13 +809,16 @@ async fn listener_starts_on_first_enabled_client() {
 
 #[tokio::test]
 async fn node_lease_quota_and_revocation_are_client_scoped() {
-    let path = tempfile::tempdir().unwrap();
-    let host = PublicMcpHost::start(
-        &path.path().join("settings.json"),
-        &tokio::runtime::Handle::current(),
-    );
-    let alice = ClientRef::new();
-    let bob = ClientRef::new();
+    let (_path, mut host, backend, alice, _receiver) = dispatch_fixture(&[ToolGroup::NodeSession]);
+    host.change_client(
+        &backend,
+        &alice,
+        PublicMcpClientChange::CopyPermissions("Bob".into()),
+    )
+    .unwrap();
+    let bob = host.credential_owner().unwrap().clone();
+    assert_ne!(alice, bob);
+    host.dismiss_revealed_credential();
     let lease = |client_ref: ClientRef, node: &str| PublicMcpNodeRegistration {
         client_ref,
         node_id: NodeId::new(node),
@@ -837,7 +840,20 @@ async fn node_lease_quota_and_revocation_are_client_scoped() {
         NodeId::new("alice-first")
     );
     assert!(host.node_lease(&bob, &first).is_none());
-    host.revoke_client_runtime(&alice);
+    host.change_client(
+        &backend,
+        &alice,
+        PublicMcpClientChange::Rename("Alice".into()),
+    )
+    .unwrap();
+    assert_eq!(
+        host.node_lease(&alice, &first).unwrap().node_id,
+        NodeId::new("alice-first")
+    );
+    assert!(host.revealed_credential().is_none());
+    host.change_client(&backend, &alice, PublicMcpClientChange::RotateCredential)
+        .unwrap();
+    assert_eq!(host.credential_owner(), Some(&alice));
     assert!(host.node_lease(&alice, &first).is_none());
     let handles = host.runtime_handles.lock();
     assert_eq!(
@@ -1991,11 +2007,10 @@ async fn local_path_directory_transfer_streams_tar_archive_both_directions() {
         .to_string();
     let server_root = remote_root_path.clone();
     let server = tokio::spawn(async move {
-        let config = Arc::new(server::Config {
-            keys: vec![key],
-            auth_rejection_time: Duration::ZERO,
-            ..Default::default()
-        });
+        let mut config = server::Config::default();
+        config.keys = vec![key];
+        config.auth_rejection_time = Duration::ZERO;
+        let config = Arc::new(config);
         let mut conns = tokio::task::JoinSet::new();
         loop {
             let (socket, _) = listener.accept().await.unwrap();

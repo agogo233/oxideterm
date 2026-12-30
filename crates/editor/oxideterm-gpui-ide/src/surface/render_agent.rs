@@ -117,23 +117,45 @@ impl IdeSurface {
             status,
             AgentStatus::ManualUploadRequired { .. } | AgentStatus::ManualUpdateRequired { .. }
         );
-        let width = if manual {
+        let update = oxideterm_ide_fs::AgentUpdate::for_status(&status);
+        let width = if manual || update.is_some() {
             IDE_AGENT_MENU_MANUAL_WIDTH
         } else {
             IDE_AGENT_MENU_WIDTH
         };
-        let height = self.agent_status_menu_height(&status);
+        let height = self.agent_status_menu_height(&status)
+            + if update.is_some() {
+                IDE_AGENT_MENU_ITEM_HEIGHT
+            } else {
+                0.0
+            };
         let x = f32::from(menu.trigger_bounds.left())
             .min(f32::from(_window.viewport_size().width) - width - 8.0)
             .max(8.0);
         let y = (f32::from(menu.trigger_bounds.top()) - height - 6.0).max(8.0);
+        let modern = self.tokens.is_modern_shell();
+        let popup_radius = if modern {
+            self.tokens.radii.modern_menu()
+        } else {
+            self.tokens.radii.md
+        };
+        let popup_border = if modern {
+            oxideterm_gpui_ui::surface::modern_popover_border_color(&self.tokens)
+        } else {
+            rgb(self.tokens.ui.border)
+        };
         let popup = div()
             .w(px(width))
             .py(px(IDE_AGENT_MENU_PADDING_Y))
-            .rounded(px(self.tokens.radii.md))
+            .rounded(px(popup_radius))
+            .when(modern, |popup| popup.clip_rounded())
             .border_1()
-            .border_color(rgb(self.tokens.ui.border))
-            .bg(rgb(self.tokens.ui.bg_panel))
+            .border_color(popup_border)
+            .bg(rgb(if modern {
+                self.tokens.ui.bg_elevated
+            } else {
+                self.tokens.ui.bg_panel
+            }))
             .shadow(oxideterm_gpui_ui::surface::theme_overlay_shadow(
                 &self.tokens,
             ))
@@ -170,7 +192,23 @@ impl IdeSurface {
                     false,
                     cx.listener(|this, _event, _window, cx| {
                         this.desktop.agent_status_menu = None;
-                        this.start_deploy_agent(cx);
+                        this.start_deploy_agent(None, cx);
+                        cx.stop_propagation();
+                    }),
+                ))
+            })
+            .when_some(update, |this, pack| {
+                this.child(self.render_status_menu_item(
+                    if self.desktop.agent_action == Some(AgentActionKind::Deploy) {
+                        self.spinner_icon("ide-agent-update-loading", 12.0, self.tokens.ui.text)
+                    } else {
+                        self.icon("lucide/rocket.svg", 12.0, self.tokens.ui.text)
+                    },
+                    self.labels.agent_update_label(pack),
+                    false,
+                    cx.listener(move |this, _event, _window, cx| {
+                        this.desktop.agent_status_menu = None;
+                        this.start_deploy_agent(Some(pack), cx);
                         cx.stop_propagation();
                     }),
                 ))
@@ -434,8 +472,15 @@ impl IdeSurface {
         self.render_modal_overlay(dialog)
     }
 
-    fn start_deploy_agent(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.desktop.agent_action, Some(AgentActionKind::Deploy)) {
+    fn start_deploy_agent(
+        &mut self,
+        update: Option<oxideterm_ide_fs::AgentUpdate>,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(
+            self.desktop.agent_action,
+            Some(AgentActionKind::Deploy | AgentActionKind::Remove)
+        ) {
             return;
         }
         let Some(node_id) = self.node_id.clone() else {
@@ -443,20 +488,26 @@ impl IdeSurface {
         };
         self.cancel_agent_sampling();
         self.desktop.agent_action = Some(AgentActionKind::Deploy);
-        self.runtime_settings.agent_mode = NodeAgentMode::Enabled;
-        self.fs.set_mode(NodeAgentMode::Enabled);
+        if update.is_none() {
+            self.runtime_settings.agent_mode = NodeAgentMode::Enabled;
+            self.fs.set_mode(NodeAgentMode::Enabled);
+        }
         let fs = self.fs.clone();
         let backend_runtime = self.backend_runtime.clone();
         let generation = self.generation;
         let expected_node_id = node_id.clone();
         cx.notify();
         cx.spawn(async move |weak, cx| {
-            let status = backend_runtime
-                .spawn(async move { fs.deploy_agent_for_node(node_id).await })
-                .await
-                .unwrap_or_else(|error| AgentStatus::Failed {
-                    reason: error.to_string(),
-                });
+            let result = backend_runtime
+                .spawn(async move {
+                    if let Some(pack) = update {
+                        fs.update_agent_for_node(node_id, pack).await
+                    } else {
+                        fs.deploy_agent_for_node(node_id).await;
+                        Ok(())
+                    }
+                })
+                .await;
             let _ = weak.update(cx, |this, cx| {
                 if this.generation != generation
                     || this.node_id.as_deref() != Some(expected_node_id.as_str())
@@ -464,7 +515,14 @@ impl IdeSurface {
                     return;
                 }
                 this.desktop.agent_action = None;
-                let _ = status;
+                if update.is_some() {
+                    if matches!(result, Ok(Ok(()))) {
+                        this.clear_search_cache();
+                        this.stop_agent_watch_with_restart(this.mount.is_visible(), cx);
+                    } else {
+                        this.last_error = Some(this.labels.i18n.t("ide.agent_update_failed"));
+                    }
+                }
                 if this.mount.is_visible() {
                     this.start_agent_watch_if_ready(cx);
                     this.schedule_next_agent_status_poll(cx);
@@ -476,7 +534,10 @@ impl IdeSurface {
     }
 
     fn start_remove_agent(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.desktop.agent_action, Some(AgentActionKind::Remove)) {
+        if matches!(
+            self.desktop.agent_action,
+            Some(AgentActionKind::Deploy | AgentActionKind::Remove)
+        ) {
             return;
         }
         let Some(node_id) = self.node_id.clone() else {

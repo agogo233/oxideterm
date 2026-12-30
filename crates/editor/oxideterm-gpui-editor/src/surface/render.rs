@@ -1159,10 +1159,17 @@ impl TextEditorView {
             .max(8.0);
         let has_selection = self.has_primary_or_secondary_selection();
         let can_edit = !self.read_only;
+        let modern = self.language_notice_tokens.is_modern_shell();
+        let popup_radius = if modern {
+            self.language_notice_tokens.radii.modern_menu()
+        } else {
+            self.language_notice_tokens.radii.lg
+        };
         let popup = div()
             .w(px(menu_width))
             .p(px(CM_CONTEXT_MENU_PADDING))
-            .rounded(px(10.0))
+            .rounded(px(popup_radius))
+            .when(modern, |menu| menu.clip_rounded())
             .border_1()
             .border_color(rgba((self.appearance.border_hex << 8) | 0x99))
             .bg(rgba((self.appearance.gutter_background_hex << 8) | 0xf2))
@@ -1268,7 +1275,11 @@ impl TextEditorView {
             .items_center()
             .gap(px(8.0))
             .px(px(8.0))
-            .rounded(px(6.0))
+            .rounded(px(if self.language_notice_tokens.is_modern_shell() {
+                self.language_notice_tokens.radii.modern_row()
+            } else {
+                self.language_notice_tokens.radii.sm
+            }))
             .text_size(px(12.0))
             .text_color(rgb(text_hex))
             .opacity(if enabled { 1.0 } else { 0.45 })
@@ -1404,17 +1415,27 @@ impl TextEditorView {
         let canvas = gpui::canvas(
             |_, _, _| (),
             move |bounds, _, window, cx| {
-                layout
-                    .paint(
-                        bounds.origin,
-                        height,
-                        gpui::TextAlign::Left,
-                        None,
-                        &colors,
-                        window,
-                        cx,
-                    )
-                    .expect("editor text painting failed");
+                if let Err(error) = layout.paint(
+                    bounds.origin,
+                    height,
+                    gpui::TextAlign::Left,
+                    None,
+                    &colors,
+                    window,
+                    cx,
+                ) {
+                    use std::sync::atomic::{AtomicUsize, Ordering};
+
+                    // A failed glyph can recur on every row and frame. Let the next
+                    // normal repaint retry without flooding the log or forcing a redraw.
+                    static PAINT_FAILURES: AtomicUsize = AtomicUsize::new(0);
+                    let failures = PAINT_FAILURES
+                        .fetch_add(1, Ordering::Relaxed)
+                        .wrapping_add(1);
+                    if failures.is_power_of_two() {
+                        tracing::warn!(%error, failures, "Editor text painting failed");
+                    }
+                }
             },
         )
         .w(width)

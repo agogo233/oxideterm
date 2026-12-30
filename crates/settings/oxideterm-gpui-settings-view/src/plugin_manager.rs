@@ -109,6 +109,7 @@ pub struct Listing<'a> {
     pub license_url: Option<String>,
     pub failed: bool,
     pub notice: Option<(String, u32)>,
+    pub header_action: Option<AnyElement>,
     pub actions: Vec<AnyElement>,
 }
 
@@ -137,7 +138,7 @@ pub fn plugin_icon_tile(tokens: &ThemeTokens, icon: LucideIcon, tint: u32) -> Di
         div()
             .flex_none()
             .size(px(36.0))
-            .rounded(px(tokens.radii.md.max(9.0)))
+            .rounded(px(tokens.radii.modern_scaled(9.0, 14.0)))
             .border_1()
             .border_color(plugin_manager_theme_alpha(tint, 0x33))
             .bg(plugin_manager_theme_alpha(tint, 0x1a))
@@ -165,7 +166,7 @@ pub fn plugin_card_container(tokens: &ThemeTokens, has_background: bool) -> Div 
     let theme = tokens.ui;
     let modern = tokens.is_modern_shell();
     let radius = if modern {
-        tokens.radii.lg.max(10.0)
+        tokens.radii.lg
     } else {
         tokens.radii.md
     };
@@ -197,7 +198,7 @@ pub fn plugin_inset_details_tray(tokens: &ThemeTokens, has_background: bool) -> 
     let theme = tokens.ui;
     let modern = tokens.is_modern_shell();
     let radius = if modern {
-        tokens.radii.md.max(8.0)
+        oxideterm_theme::UiRadii::modern_concentric(tokens.radii.lg, 4.0)
     } else {
         tokens.radii.sm
     };
@@ -220,7 +221,8 @@ pub fn plugin_inset_details_tray(tokens: &ThemeTokens, has_background: bool) -> 
         } else {
             plugin_manager_panel_fill(theme.bg_sunken, has_background)
         })
-        .p(px(if modern { 12.0 } else { 10.0 }))
+        .when(modern, |tray| tray.px(px(14.0)).py(px(12.0)))
+        .when(!modern, |tray| tray.p(px(10.0)))
 }
 
 fn plugin_grid_ghost_spacer() -> Div {
@@ -571,7 +573,7 @@ impl PluginPage<'_> {
         let theme = self.tokens.ui;
         let modern = self.tokens.is_modern_shell();
         let radius = if modern {
-            self.tokens.radii.lg.max(10.0)
+            self.tokens.radii.lg
         } else {
             self.tokens.radii.md
         };
@@ -671,7 +673,7 @@ impl PluginPage<'_> {
         let theme = self.tokens.ui;
         let modern = self.tokens.is_modern_shell();
         let radius = if modern {
-            self.tokens.radii.lg.max(10.0)
+            self.tokens.radii.lg
         } else {
             self.tokens.radii.md
         };
@@ -995,6 +997,7 @@ impl PluginPage<'_> {
             license_url,
             failed,
             notice,
+            header_action,
             actions,
         } = data;
         let theme = self.tokens.ui;
@@ -1003,16 +1006,8 @@ impl PluginPage<'_> {
         let tags = entry.tags.as_deref().unwrap_or_default();
         let (icon, icon_tint) = plugin_category_icon_and_color(&self.tokens, tags);
         let primary_category = tags.first().map(|tag| self.plugin_tag_label(tag));
-        let status_badge = if update_available {
-            Some((self.i18n.t("plugin.update"), theme.accent))
-        } else if installed_version.is_some() {
-            Some((self.i18n.t("plugin.installed"), theme.success))
-        } else {
-            None
-        };
 
-        let mut meta_parts = Vec::with_capacity(3);
-        meta_parts.push(format!("v{}", entry.version));
+        let mut meta_parts = Vec::with_capacity(2);
         if let Some(category) = primary_category {
             meta_parts.push(category);
         }
@@ -1030,61 +1025,36 @@ impl PluginPage<'_> {
             .flex_1()
             .flex()
             .flex_col()
-            .gap(px(if modern { 3.0 } else { 2.0 }))
+            .gap(px(if modern { 2.0 } else { 1.0 }))
             .child(
                 div()
                     .w_full()
                     .min_w_0()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(self.tokens.metrics.ui_text_sm))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(theme.text_heading))
-                            .child(entry.name.clone()),
-                    )
-                    .when_some(status_badge, |row, (label, badge_color)| {
-                        row.child(if modern {
-                            div()
-                                .flex_none()
-                                .rounded_full()
-                                .bg(plugin_manager_theme_alpha(badge_color, 0x1a))
-                                .px(px(7.0))
-                                .py(px(1.0))
-                                .text_size(px(11.0))
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(rgb(badge_color))
-                                .child(label)
-                        } else {
-                            div()
-                                .flex_none()
-                                .rounded(px(self.tokens.radii.sm))
-                                .border_1()
-                                .border_color(plugin_manager_theme_alpha(badge_color, 0x66))
-                                .bg(plugin_manager_theme_alpha(badge_color, 0x16))
-                                .px(px(6.0))
-                                .py(px(1.0))
-                                .text_size(px(11.0))
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(rgb(badge_color))
-                                .child(label)
-                        })
-                    }),
-            )
-            .child(
-                div()
-                    .min_w_0()
                     .truncate()
-                    .text_size(px(11.0))
-                    .font_features(oxideterm_gpui_ui::tabular_nums_features())
-                    .text_color(rgb(theme.text_muted))
-                    .child(meta_parts.join(" · ")),
-            );
+                    .text_size(px(self.tokens.metrics.ui_text_sm))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(theme.text_heading))
+                    .child(entry.name.clone()),
+            )
+            .when(!meta_parts.is_empty(), |col| {
+                col.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(11.0))
+                        .text_color(rgb(theme.text_muted))
+                        .child(meta_parts.join(" · ")),
+                )
+            });
+
+        let description_block = div()
+            .w_full()
+            .min_w_0()
+            .when(!expanded, |text| text.min_h(px(36.0)).line_clamp(2))
+            .text_size(px(self.tokens.metrics.ui_text_xs))
+            .line_height(px(18.0))
+            .text_color(rgb(theme.text_muted))
+            .children(entry.description.clone());
 
         let top_block = div()
             .w_full()
@@ -1100,20 +1070,12 @@ impl PluginPage<'_> {
                     .items_start()
                     .gap(px(if modern { 12.0 } else { 10.0 }))
                     .child(plugin_icon_tile(&self.tokens, icon, icon_tint))
-                    .child(header_meta),
+                    .child(header_meta)
+                    .when_some(header_action, |row, action| {
+                        row.child(div().flex_none().child(action))
+                    }),
             )
-            .when_some(entry.description.clone(), |body, description| {
-                body.child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .text_size(px(self.tokens.metrics.ui_text_xs))
-                        .line_height(px(18.0))
-                        .text_color(rgb(theme.text_muted))
-                        .when(!expanded, |text| text.line_clamp(2))
-                        .child(description),
-                )
-            })
+            .child(description_block)
             .when_some(notice, |body, (message, color)| {
                 body.child(
                     div()
@@ -1153,21 +1115,14 @@ impl PluginPage<'_> {
                 )
             });
 
-        let footer_meta = if let Some(installed) = installed_version
+        let version_upgrade = installed_version
             .as_deref()
             .filter(|version| *version != entry.version.as_str())
-        {
-            format!("v{installed} → v{}", entry.version)
-        } else if let Some(license) = entry
-            .license
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            license.to_string()
-        } else {
-            entry.id.clone()
-        };
+            .map(|installed| format!("v{installed} → v{}", entry.version));
+        let footer_meta = version_upgrade
+            .clone()
+            .unwrap_or_else(|| format!("v{}", entry.version));
+        let highlight_version = update_available && version_upgrade.is_some();
 
         let footer_content = div()
             .w_full()
@@ -1183,17 +1138,25 @@ impl PluginPage<'_> {
                     .truncate()
                     .text_size(px(11.0))
                     .font_features(oxideterm_gpui_ui::tabular_nums_features())
-                    .text_color(rgb(theme.text_muted))
+                    .when(highlight_version, |el| {
+                        el.font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(rgb(theme.accent))
+                    })
+                    .when(!highlight_version, |el| {
+                        el.text_color(rgb(theme.text_muted))
+                    })
                     .child(footer_meta),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .children(actions),
-            );
+            .when(!actions.is_empty(), |row| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .children(actions),
+                )
+            });
 
         let footer = if modern {
             footer_content
@@ -1227,61 +1190,52 @@ impl PluginPage<'_> {
                 .text_size(px(self.tokens.metrics.ui_text_xs))
                 .line_height(px(self.tokens.metrics.ui_text_xs + 6.0))
                 .text_color(rgb(theme.text_muted))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(self.tokens.spacing.three))
-                        .when_some(entry.author.clone(), |metadata, author| {
-                            metadata.child(
-                                self.i18n
-                                    .t("plugin.by_author")
-                                    .replace("{{author}}", &author),
-                            )
-                        })
-                        .when_some(homepage, |metadata, homepage| {
-                            metadata.child(
-                                oxideterm_gpui_ui::button::button_with(
-                                    &self.tokens,
-                                    self.i18n.t("plugin.marketplace_homepage"),
-                                    oxideterm_gpui_ui::button::ButtonOptions {
-                                        variant: oxideterm_gpui_ui::button::ButtonVariant::Link,
-                                        size: oxideterm_gpui_ui::button::ButtonSize::Sm,
-                                        ..Default::default()
-                                    },
-                                )
-                                .h_auto()
-                                .px_0()
-                                .gap(px(self.tokens.spacing.one))
-                                .text_size(px(self.tokens.metrics.ui_text_xs))
-                                .child(Self::render_lucide_icon(
-                                    LucideIcon::ExternalLink,
-                                    self.tokens.metrics.ui_text_xs,
-                                    rgb(theme.accent),
-                                ))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    move |_event, _window, cx| {
-                                        cx.open_url(&homepage);
-                                        cx.stop_propagation();
-                                    },
-                                ),
-                            )
-                        }),
-                )
-                .child(self.license(entry.license.as_deref(), license_url, None))
                 .child(self.detail(self.i18n.t("plugin.create_plugin_id"), entry.id.clone()))
                 .when_some(
-                    installed_version.filter(|version| version != &entry.version),
-                    |details, version| {
+                    entry
+                        .author
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty()),
+                    |details, author| {
                         details.child(
-                            self.i18n
-                                .t("plugin.marketplace_installed_version")
-                                .replace("{{version}}", &version),
+                            self.detail(self.i18n.t("plugin.detail_author"), author.to_string()),
                         )
                     },
                 )
+                .child(self.license_detail_row(entry.license.as_deref(), license_url, None))
+                .when_some(homepage, |details, homepage| {
+                    details.child(
+                        self.detail_row(
+                            self.i18n.t("plugin.marketplace_homepage"),
+                            oxideterm_gpui_ui::button::button_with(
+                                &self.tokens,
+                                homepage.clone(),
+                                oxideterm_gpui_ui::button::ButtonOptions {
+                                    variant: oxideterm_gpui_ui::button::ButtonVariant::Link,
+                                    size: oxideterm_gpui_ui::button::ButtonSize::Sm,
+                                    ..Default::default()
+                                },
+                            )
+                            .h_auto()
+                            .px_0()
+                            .gap(px(self.tokens.spacing.one))
+                            .text_size(px(self.tokens.metrics.ui_text_xs))
+                            .child(Self::render_lucide_icon(
+                                LucideIcon::ExternalLink,
+                                self.tokens.metrics.ui_text_xs,
+                                rgb(theme.accent),
+                            ))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                move |_event, _window, cx| {
+                                    cx.open_url(&homepage);
+                                    cx.stop_propagation();
+                                },
+                            ),
+                        ),
+                    )
+                })
                 .when_some(capabilities, |details, label| details.child(label))
                 .when(
                     entry
@@ -1351,7 +1305,7 @@ impl PluginPage<'_> {
         };
         div()
             .rounded(px(if modern {
-                self.tokens.radii.md.max(8.0)
+                self.tokens.radii.md
             } else {
                 self.tokens.radii.md
             }))
@@ -1447,23 +1401,95 @@ impl PluginPage<'_> {
             .into_any_element()
     }
 
-    pub fn detail(&self, label: impl Into<String>, value: String) -> AnyElement {
+    pub fn license_detail_row(
+        &self,
+        license: Option<&str>,
+        license_url: Option<String>,
+        notices_url: Option<String>,
+    ) -> AnyElement {
+        let template = self.i18n.t("plugin.license_label");
+        let label = template
+            .split("{{license}}")
+            .next()
+            .unwrap_or("")
+            .trim()
+            .trim_end_matches([':', '：'])
+            .trim()
+            .to_string();
+        let license_value = license
+            .map(str::trim)
+            .filter(|license| !license.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| self.i18n.t("plugin.license_not_declared"));
+        let links: Vec<AnyElement> = [
+            (license_url, "plugin.view_license"),
+            (notices_url, "plugin.third_party_licenses"),
+        ]
+        .into_iter()
+        .filter_map(|(url, key)| {
+            url.map(|url| {
+                oxideterm_gpui_ui::button::button_with(
+                    &self.tokens,
+                    self.i18n.t(key),
+                    oxideterm_gpui_ui::button::ButtonOptions {
+                        variant: oxideterm_gpui_ui::button::ButtonVariant::Link,
+                        size: oxideterm_gpui_ui::button::ButtonSize::Sm,
+                        ..Default::default()
+                    },
+                )
+                .h_auto()
+                .px_0()
+                .text_size(px(self.tokens.metrics.ui_text_xs))
+                .on_mouse_down(MouseButton::Left, move |_event, _window, cx| {
+                    cx.open_url(&url);
+                    cx.stop_propagation();
+                })
+                .into_any_element()
+            })
+        })
+        .collect();
+        let value = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(self.tokens.spacing.two))
+            .child(license_value)
+            .children(links);
+        self.detail_row(label, value)
+    }
+
+    pub fn detail_row(&self, label: impl Into<String>, value: impl IntoElement) -> AnyElement {
         let theme = self.tokens.ui;
+        let modern = self.tokens.is_modern_shell();
         let label = label.into();
         div()
             .flex()
-            .items_start()
-            .gap(px(16.0))
+            .items_baseline()
+            .gap(px(if modern { 12.0 } else { 16.0 }))
             .child(
                 div()
-                    .w(px(72.0))
+                    .w(px(if modern { 76.0 } else { 72.0 }))
                     .flex_shrink_0()
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(rgb(theme.text))
+                    .font_weight(if modern {
+                        gpui::FontWeight::NORMAL
+                    } else {
+                        gpui::FontWeight::MEDIUM
+                    })
+                    .text_color(rgb(if modern { theme.text_muted } else { theme.text }))
                     .child(label),
             )
-            .child(div().min_w(px(0.0)).flex_1().child(value))
+            .child(
+                div()
+                    .min_w(px(0.0))
+                    .flex_1()
+                    .when(modern, |el| el.text_color(rgb(theme.text)))
+                    .child(value),
+            )
             .into_any_element()
+    }
+
+    pub fn detail(&self, label: impl Into<String>, value: String) -> AnyElement {
+        self.detail_row(label, value)
     }
 }
 fn plugin_manager_root_bg(color: u32, has_background: bool) -> Rgba {

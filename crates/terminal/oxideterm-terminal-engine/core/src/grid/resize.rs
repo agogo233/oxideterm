@@ -64,6 +64,24 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         self.cursor.template = template;
     }
 
+    /// Grow the primary viewport without pulling scrollback into addressable rows.
+    pub(crate) fn grow_lines_below<D>(&mut self, target: usize)
+    where
+        T: ResetDiscriminant<D>,
+        D: PartialEq,
+    {
+        let added = target - self.lines;
+        self.raw.grow_visible_lines(target);
+        // Storage is bottom-first. Offset the new origin by exactly the extra
+        // rows so neither visible nor historical content changes coordinates.
+        self.raw.rotate(-(added as isize));
+        let blank = T::default();
+        for line in self.lines..target {
+            self.raw[Line(line as i32)].reset(&blank);
+        }
+        self.lines = target;
+    }
+
     /// Add lines to the visible area.
     ///
     /// Alacritty keeps the cursor at the bottom of the terminal as long as there
@@ -135,6 +153,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
     /// Grow number of columns in each row, reflowing if necessary.
     pub(super) fn grow_columns(&mut self, reflow: bool, columns: usize) {
+        let _clock = super::OutputBatch::pause();
         // Check if a row needs to be wrapped.
         let should_reflow = |row: &Row<T>| -> bool {
             let len = Column(row.len());
@@ -198,6 +217,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             };
 
             // Add removed cells to previous row and reflow content.
+            if last_row.clock_bits() == 0 {
+                last_row.inherit_clock(row.clock_bits());
+            }
             last_row.append(&mut cells);
 
             let cursor_buffer_line = self.lines - self.cursor.point.line.0 as usize - 1;
@@ -282,6 +304,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
     /// Shrink number of columns in each row, reflowing if necessary.
     pub(super) fn shrink_columns(&mut self, reflow: bool, columns: usize) {
+        let _clock = super::OutputBatch::pause();
         self.columns = columns;
 
         // Remove the linewrap special case, by moving the cursor outside of the grid.
@@ -291,12 +314,15 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         }
 
         let mut new_raw = Vec::with_capacity(self.raw.len());
-        let mut buffered: Option<Vec<T>> = None;
+        let mut buffered: Option<(Vec<T>, u64)> = None;
 
         let mut rows = self.raw.take_all();
         for (i, mut row) in rows.drain(..).enumerate().rev() {
             // Append lines left over from the previous row.
-            if let Some(buffered) = buffered.take() {
+            // The prefix can change the start time of this physical line,
+            // but any spill beyond it comes from the current source row.
+            let continuation_clock = row.clock_bits();
+            if let Some((buffered, clock)) = buffered.take() {
                 // Add a column for every cell added before the cursor, if it goes beyond the new
                 // width it is then later reflown.
                 let cursor_buffer_line = self.lines - self.cursor.point.line.0 as usize - 1;
@@ -305,6 +331,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 }
 
                 row.append_front(buffered);
+                if clock != 0 {
+                    row.inherit_clock(clock);
+                }
             }
 
             loop {
@@ -360,6 +389,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                     cell.flags_mut().insert(Flags::WRAPLINE);
                 }
                 drop(row.compact());
+                let clock = if continuation_clock == 0 { row.clock_bits() } else { continuation_clock };
                 new_raw.push(row);
 
                 if wrapped
@@ -374,7 +404,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                     }
 
                     // Add removed cells to start of next row.
-                    buffered = Some(wrapped);
+                    buffered = Some((wrapped, clock));
                     break;
                 } else {
                     // Reflow cursor if a line below it is deleted.
@@ -398,6 +428,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                         wrapped.resize_with(columns, T::default);
                     }
                     row = Row::from_vec(wrapped, occ);
+                    row.inherit_clock(clock);
 
                     if i < self.display_offset {
                         // Since we added a new line, rotate up the viewport.

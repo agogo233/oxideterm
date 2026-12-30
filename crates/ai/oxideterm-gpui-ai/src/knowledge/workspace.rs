@@ -521,7 +521,7 @@ impl KnowledgeWorkspaceView {
             })
         })
         .when(modern, |row| {
-            row.rounded(px(self.tokens.radii.md.max(8.0)))
+            row.rounded(px(self.tokens.radii.md))
                 .border_1()
                 .border_color(if selected {
                     oxideterm_gpui_ui::control_border_color(&self.tokens)
@@ -786,6 +786,14 @@ impl KnowledgeWorkspaceView {
                         let Some(environment) = (workspace.bindings.environment)(cx) else {
                             return;
                         };
+                        #[cfg(not(target_family = "wasm"))]
+                        workspace.close_runbook(cx);
+                        #[cfg(not(target_family = "wasm"))]
+                        let preview = workspace.wrap_preview_source_for_runbook(
+                            workspace.bindings.preview.clone(),
+                            cx,
+                        );
+                        #[cfg(target_family = "wasm")]
                         let preview = workspace.bindings.preview.clone();
                         editor.update(cx, |editor, cx| {
                             editor.initialize(environment.preferences, preview, cx)
@@ -1251,8 +1259,6 @@ impl KnowledgeWorkspaceView {
                     .text_color(rgb(self.tokens.ui.text_muted))
                     .child(message)
             });
-        #[cfg(not(target_family = "wasm"))]
-        let editor_pane = editor_pane.children(self.render_runbook_drawer(cx));
         let leave_labels = labels;
         let leave_confirmation = (pending_switch || pending_close || pending_app_quit).then(|| {
             let title = if pending_app_quit {

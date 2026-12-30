@@ -13,8 +13,7 @@ use crate::{
     RemoteDesktopFrameDeliverySlot, RemoteDesktopFrameFormat, RemoteDesktopHelperEvent,
     RemoteDesktopHelperRequest, RemoteDesktopMonitorLayout, RemoteDesktopProtocol,
     RemoteDesktopProviderManifest, RemoteDesktopSecret, RemoteDesktopSessionId,
-    RemoteDesktopSessionOptions, RemoteDesktopSize, codec::read_event_line_with_frame_buffer,
-    is_remote_desktop_frame_event,
+    RemoteDesktopSessionOptions, RemoteDesktopSize, is_remote_desktop_frame_event,
 };
 use crate::{helper_process, request_writer};
 
@@ -82,7 +81,42 @@ pub fn run_remote_desktop_worker(
         request_rx,
         delivery_tx,
         HELPER_CLOSE_GRACE_PERIOD,
+        None,
     );
+}
+
+type ReaderWake = std::sync::Weak<mpsc::Sender<RemoteDesktopHelperRequest>>;
+
+/// A weak wake endpoint lets a blocked writer observe reader EOF without keeping the session alive.
+pub fn run_remote_desktop_worker_with_wake(
+    config: RemoteDesktopWorkerConfig,
+    frame_slot: RemoteDesktopFrameDeliverySlot,
+    request_rx: mpsc::Receiver<RemoteDesktopHelperRequest>,
+    delivery_tx: mpsc::Sender<RemoteDesktopWorkerDelivery>,
+    wake: ReaderWake,
+) {
+    run_remote_desktop_worker_with_close_grace(
+        config,
+        frame_slot,
+        request_rx,
+        delivery_tx,
+        HELPER_CLOSE_GRACE_PERIOD,
+        Some(wake),
+    );
+}
+
+struct WakeOnExit {
+    sender: Option<ReaderWake>,
+    exited: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+impl Drop for WakeOnExit {
+    fn drop(&mut self) {
+        self.exited
+            .store(true, std::sync::atomic::Ordering::Release);
+        if let Some(sender) = self.sender.as_ref().and_then(std::sync::Weak::upgrade) {
+            let _ = sender.send(RemoteDesktopHelperRequest::Close);
+        }
+    }
 }
 
 fn run_remote_desktop_worker_with_close_grace(
@@ -91,6 +125,7 @@ fn run_remote_desktop_worker_with_close_grace(
     request_rx: mpsc::Receiver<RemoteDesktopHelperRequest>,
     delivery_tx: mpsc::Sender<RemoteDesktopWorkerDelivery>,
     close_grace_period: Duration,
+    reader_wake: Option<ReaderWake>,
 ) {
     let _worker_span = tracing::info_span!(
         "remote_desktop_worker",
@@ -163,7 +198,8 @@ fn run_remote_desktop_worker_with_close_grace(
                     })
                     .ok()
             });
-            let connect = initial_connect_request(
+            #[allow(unused_mut)]
+            let mut connect = initial_connect_request(
                 &config.profile,
                 &config.provider,
                 config.password_available,
@@ -171,6 +207,8 @@ fn run_remote_desktop_worker_with_close_grace(
                 config.scale_factor,
                 config.monitor_layout,
             );
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+            helper.frames.attach(&mut connect);
             if let Err(error) = helper_process::write_initial_remote_desktop_connect(
                 &mut helper.child,
                 &mut helper.stdin,
@@ -196,7 +234,10 @@ fn run_remote_desktop_worker_with_close_grace(
                 return;
             }
 
+            let event_driven = reader_wake.is_some();
+            let exited = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let reader_thread = stdout.and_then(|stdout| {
+                let exited = exited.clone();
                 let reader_worker_id = config.worker_id.clone();
                 let reader_tx = delivery_tx.clone();
                 let reader_frame_slot = frame_slot.clone();
@@ -206,11 +247,17 @@ fn run_remote_desktop_worker_with_close_grace(
                         reader_worker_id.request_id
                     ))
                     .spawn(move || {
+                        let _wake = WakeOnExit {
+                            sender: reader_wake,
+                            exited,
+                        };
                         read_remote_desktop_events(
                             reader_worker_id,
                             stdout,
                             reader_tx,
                             reader_frame_slot,
+                            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+                            helper.frames,
                         )
                     })
                     .ok()
@@ -232,12 +279,28 @@ fn run_remote_desktop_worker_with_close_grace(
                     }
                 }
 
-                match request_writer::write_remote_desktop_request_batch(
-                    &mut helper.stdin,
-                    &request_rx,
-                    HELPER_LIVENESS_CHECK_INTERVAL,
-                    &mut request_pacing,
-                ) {
+                let result = if event_driven && reader_thread.is_some() {
+                    let Ok(first) = request_rx.recv() else {
+                        break;
+                    };
+                    if exited.load(std::sync::atomic::Ordering::Acquire) {
+                        break;
+                    }
+                    request_writer::write_remote_desktop_request_batch_from_first(
+                        &mut helper.stdin,
+                        &request_rx,
+                        first,
+                        &mut request_pacing,
+                    )
+                } else {
+                    request_writer::write_remote_desktop_request_batch(
+                        &mut helper.stdin,
+                        &request_rx,
+                        HELPER_LIVENESS_CHECK_INTERVAL,
+                        &mut request_pacing,
+                    )
+                };
+                match result {
                     Ok(request_writer::RemoteDesktopRequestBatchOutcome::Continue) => {}
                     Ok(request_writer::RemoteDesktopRequestBatchOutcome::ShutdownRequested) => {
                         break;
@@ -381,6 +444,7 @@ pub fn initial_connect_request(
         monitor_layout,
         // Only macOS requires parent GUI-process `AVAudioRoutingArbiter` coordination.
         host_audio_routing: cfg!(target_os = "macos"),
+        frame_channel: None,
     }
 }
 
@@ -390,6 +454,9 @@ pub fn effective_session_options(
 ) -> RemoteDesktopSessionOptions {
     let capabilities = &provider.capabilities;
     RemoteDesktopSessionOptions {
+        video_decode: capabilities
+            .hardware_video_decode
+            .then_some(requested.video_decode.unwrap_or_default()),
         clipboard: crate::RemoteDesktopClipboardOptions {
             text: requested.clipboard.text && capabilities.clipboard_text,
             images: requested.clipboard.images && capabilities.clipboard_data,
@@ -478,18 +545,44 @@ fn forward_remote_desktop_helper_stderr(
     }
 }
 
+pub(crate) fn read_inline_event(
+    reader: &mut impl std::io::BufRead,
+    slot: &RemoteDesktopFrameDeliverySlot,
+) -> Result<Option<RemoteDesktopHelperEvent>, crate::RemoteDesktopJsonLineError> {
+    let mut event = crate::codec::read_event_line_with_frame_buffer(reader, &mut |len| {
+        slot.take_reusable_frame_buffer(len)
+    })?;
+    if let Some(event) = &mut event
+        && slot.needs_inline_pixels(event)
+    {
+        normalize_frame_event_to_opaque_bgra(event);
+    }
+    Ok(event)
+}
+
 fn read_remote_desktop_events(
     worker_id: RemoteDesktopWorkerId,
     stdout: impl std::io::Read,
     delivery_tx: mpsc::Sender<RemoteDesktopWorkerDelivery>,
     frame_slot: RemoteDesktopFrameDeliverySlot,
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    mut frames: crate::graphics::HostFrames,
 ) -> RemoteDesktopReaderOutcome {
     let mut reader = BufReader::with_capacity(HELPER_STDOUT_READ_BUFFER_BYTES, stdout);
     let mut outcome = RemoteDesktopReaderOutcome::default();
     loop {
-        match read_event_line_with_frame_buffer(&mut reader, &mut |len| {
-            frame_slot.take_reusable_frame_buffer(len)
-        }) {
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        let next = frames.read(&mut reader, &frame_slot, || {
+            send_delivery(
+                &delivery_tx,
+                RemoteDesktopWorkerDelivery::FrameRecoveryRequired {
+                    worker_id: worker_id.clone(),
+                },
+            );
+        });
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+        let next = read_inline_event(&mut reader, &frame_slot);
+        match next {
             Ok(Some(event)) => {
                 match &event {
                     RemoteDesktopHelperEvent::Connected { size } => {
@@ -580,40 +673,11 @@ fn normalize_frame_event_to_opaque_bgra(event: &mut RemoteDesktopHelperEvent) {
 }
 
 fn normalize_pixels_to_opaque_bgra(bytes: &mut [u8], format: RemoteDesktopFrameFormat) {
-    const OPAQUE_ALPHA_U128_LE: u128 = 0xff00_0000_ff00_0000_ff00_0000_ff00_0000;
-    const G_MASK_U128_LE: u128 = 0x0000_ff00_0000_ff00_0000_ff00_0000_ff00;
-    const B_MASK_U128_LE: u128 = 0x00ff_0000_00ff_0000_00ff_0000_00ff_0000;
-    const R_MASK_U128_LE: u128 = 0x0000_00ff_0000_00ff_0000_00ff_0000_00ff;
-
     match format {
-        RemoteDesktopFrameFormat::Rgba8 => {
-            let (chunks, remainder) = bytes.as_chunks_mut::<16>();
-            for chunk in chunks {
-                let word = u128::from_le_bytes(*chunk);
-                let swapped = OPAQUE_ALPHA_U128_LE
-                    | (word & G_MASK_U128_LE)
-                    | ((word & B_MASK_U128_LE) >> 16)
-                    | ((word & R_MASK_U128_LE) << 16);
-                *chunk = swapped.to_le_bytes();
-            }
-            for pixel in remainder.chunks_exact_mut(4) {
-                pixel.swap(0, 2);
-                pixel[3] = 0xff;
-            }
-        }
-        RemoteDesktopFrameFormat::Bgra8 => {
-            let (chunks, remainder) = bytes.as_chunks_mut::<16>();
-            for chunk in chunks {
-                let word = u128::from_le_bytes(*chunk);
-                if (word & OPAQUE_ALPHA_U128_LE) != OPAQUE_ALPHA_U128_LE {
-                    *chunk = (word | OPAQUE_ALPHA_U128_LE).to_le_bytes();
-                }
-            }
-            for pixel in remainder.chunks_exact_mut(4) {
-                pixel[3] = 0xff;
-            }
-        }
+        RemoteDesktopFrameFormat::Rgba8 => oxideterm_pixels::Transform::RgbaToOpaqueBgra,
+        RemoteDesktopFrameFormat::Bgra8 => oxideterm_pixels::Transform::ForceOpaque,
     }
+    .apply(bytes);
 }
 
 fn is_terminal_helper_event(event: &RemoteDesktopHelperEvent) -> bool {
@@ -648,7 +712,7 @@ fn deliver_pending_transport_failure(
 
 fn deliver_worker_event(
     worker_id: &RemoteDesktopWorkerId,
-    mut event: RemoteDesktopHelperEvent,
+    event: RemoteDesktopHelperEvent,
     delivery_tx: &mpsc::Sender<RemoteDesktopWorkerDelivery>,
     frame_slot: &RemoteDesktopFrameDeliverySlot,
 ) {
@@ -663,8 +727,6 @@ fn deliver_worker_event(
         return;
     }
 
-    // Both real and preview workers publish the same opaque BGRA contract.
-    normalize_frame_event_to_opaque_bgra(&mut event);
     let decision = frame_slot.push(event);
     if decision.recovery_required {
         send_delivery(
@@ -691,18 +753,20 @@ fn run_fake_worker(
     delivery_tx: mpsc::Sender<RemoteDesktopWorkerDelivery>,
 ) {
     let mut backend = RemoteDesktopFakeBackend::new(config.profile.protocol);
-    for event in backend.handle_request(connect_request(
+    for mut event in backend.handle_request(connect_request(
         &config.profile,
         None,
         config.initial_size,
         config.scale_factor,
     )) {
+        normalize_frame_event_to_opaque_bgra(&mut event);
         deliver_worker_event(&config.worker_id, event, &delivery_tx, &frame_slot);
     }
 
     for request in request_rx {
         let should_close = matches!(request, RemoteDesktopHelperRequest::Close);
-        for event in backend.handle_request(request) {
+        for mut event in backend.handle_request(request) {
+            normalize_frame_event_to_opaque_bgra(&mut event);
             deliver_worker_event(&config.worker_id, event, &delivery_tx, &frame_slot);
         }
         if should_close {
@@ -794,6 +858,7 @@ mod tests {
 
         let encoded = serde_json::to_string(&request).unwrap();
         assert!(encoded.contains("\"passwordAvailable\":true"));
+        assert!(!encoded.contains("\"frameChannel\""));
         assert!(encoded.contains("\"usernameAvailable\":true"));
         assert!(!encoded.contains("\"password\":"));
         assert!(!encoded.contains("\"username\":"));
@@ -807,6 +872,7 @@ mod tests {
         provider.capabilities.clipboard_data = false;
         provider.capabilities.clipboard_files = false;
         let requested = RemoteDesktopSessionOptions {
+            video_decode: Some(crate::VideoDecodePreference::Software),
             clipboard: crate::RemoteDesktopClipboardOptions {
                 text: true,
                 images: true,
@@ -830,6 +896,7 @@ mod tests {
         };
 
         let effective = effective_session_options(requested, &provider);
+        assert_eq!(effective.video_decode, None);
 
         assert!(effective.clipboard.text);
         assert!(!effective.clipboard.images);
@@ -862,6 +929,8 @@ mod tests {
             input.as_bytes(),
             delivery_tx,
             RemoteDesktopFrameDeliverySlot::new(),
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+            Default::default(),
         );
 
         assert!(outcome.terminal_delivery_sent);
@@ -918,47 +987,53 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn close_kills_and_reaps_a_helper_that_ignores_the_protocol() {
-        let mut provider = builtin_provider_manifest(RemoteDesktopProtocol::Rdp).unwrap();
-        provider.entry.command = "sh".to_string();
-        provider.entry.args = vec![
-            "-c".to_string(),
-            "IFS= read -r _line; exec sleep 3".to_string(),
-        ];
-        provider.entry.working_dir = None;
-        let config = RemoteDesktopWorkerConfig {
-            worker_id: RemoteDesktopWorkerId::new(RemoteDesktopSessionId::new(), 7),
-            profile: profile(),
-            provider,
-            password_available: false,
-            initial_size: RemoteDesktopSize {
-                width: 1280,
-                height: 720,
-            },
-            scale_factor: None,
-            monitor_layout: RemoteDesktopMonitorLayout::default(),
-        };
-        let (request_tx, request_rx) = mpsc::channel();
-        request_tx.send(RemoteDesktopHelperRequest::Close).unwrap();
-        let (delivery_tx, delivery_rx) = mpsc::channel();
-        let started_at = std::time::Instant::now();
+        for (script, explicit_close) in [
+            ("IFS= read -r _line; exec sleep 3", true),
+            ("IFS= read -r _line; exec 1>&-; exec sleep 3", false),
+        ] {
+            let mut provider = builtin_provider_manifest(RemoteDesktopProtocol::Rdp).unwrap();
+            provider.entry.command = "sh".to_string();
+            provider.entry.args = vec!["-c".to_string(), script.to_string()];
+            provider.entry.working_dir = None;
+            let config = RemoteDesktopWorkerConfig {
+                worker_id: RemoteDesktopWorkerId::new(RemoteDesktopSessionId::new(), 7),
+                profile: profile(),
+                provider,
+                password_available: false,
+                initial_size: RemoteDesktopSize {
+                    width: 1280,
+                    height: 720,
+                },
+                scale_factor: None,
+                monitor_layout: RemoteDesktopMonitorLayout::default(),
+            };
+            let (request_tx, request_rx) = mpsc::channel();
+            let request_tx = std::sync::Arc::new(request_tx);
+            if explicit_close {
+                request_tx.send(RemoteDesktopHelperRequest::Close).unwrap();
+            }
+            let (delivery_tx, delivery_rx) = mpsc::channel();
+            let started_at = std::time::Instant::now();
 
-        run_remote_desktop_worker_with_close_grace(
-            config,
-            RemoteDesktopFrameDeliverySlot::new(),
-            request_rx,
-            delivery_tx,
-            Duration::from_millis(20),
-        );
+            run_remote_desktop_worker_with_close_grace(
+                config,
+                RemoteDesktopFrameDeliverySlot::new(),
+                request_rx,
+                delivery_tx,
+                Duration::from_millis(20),
+                Some(std::sync::Arc::downgrade(&request_tx)),
+            );
 
-        assert!(started_at.elapsed() < Duration::from_secs(1));
-        assert!(delivery_rx.try_iter().any(|delivery| {
-            matches!(
-                delivery,
-                RemoteDesktopWorkerDelivery::Event {
-                    event: RemoteDesktopHelperEvent::Terminated { .. },
-                    ..
-                }
-            )
-        }));
+            assert!(started_at.elapsed() < Duration::from_secs(1));
+            assert!(delivery_rx.try_iter().any(|delivery| {
+                matches!(
+                    delivery,
+                    RemoteDesktopWorkerDelivery::Event {
+                        event: RemoteDesktopHelperEvent::Terminated { .. },
+                        ..
+                    }
+                )
+            }));
+        }
     }
 }

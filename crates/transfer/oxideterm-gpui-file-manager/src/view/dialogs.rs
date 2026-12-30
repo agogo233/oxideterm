@@ -615,6 +615,17 @@ impl FileManagerView {
             }
         };
         let width = FILE_MANAGER_DIALOG_WIDTH_SM;
+        let modern = self.tokens.is_modern_shell();
+        let shell_radius = if modern {
+            self.tokens.radii.modern_modal()
+        } else {
+            self.tokens.radii.lg
+        };
+        let shell_border = if modern {
+            oxideterm_gpui_ui::surface::modern_popover_border_color(&self.tokens)
+        } else {
+            rgba((self.tokens.ui.border << 8) | FILE_MANAGER_DIALOG_BORDER_ALPHA)
+        };
         let card = material_surface(&self.tokens, div(), MaterialRole::Dialog)
             .w(px(width.min(f32::from(window.viewport_size().width) - 32.0)))
             .max_h(px(
@@ -622,15 +633,14 @@ impl FileManagerView {
             ))
             .flex()
             .flex_col()
-            .rounded(px(self.tokens.radii.lg))
+            .rounded(px(shell_radius))
+            .when(modern, |card| card.clip_rounded())
             // Tauri DialogContent clips all child paint to the rounded
             // shell. Keep the local file-manager modal on the same
             // contract so body/footer backgrounds cannot leak.
             .overflow_hidden()
             .border_1()
-            .border_color(rgba(
-                (self.tokens.ui.border << 8) | FILE_MANAGER_DIALOG_BORDER_ALPHA,
-            ))
+            .border_color(shell_border)
             // Tauri DialogContent keeps inside clicks from becoming
             // backdrop outside-click dismissals.
             .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
@@ -752,34 +762,46 @@ impl FileManagerView {
             .child(oxideterm_gpui_ui::motion::form_transition(
                 &self.tokens,
                 "file-manager-preview-transition",
-                div()
-                    .w(px(width))
-                    .h(px(height))
-                    .flex()
-                    .flex_col()
-                    .rounded(px(self.tokens.radii.lg))
-                    .overflow_hidden()
-                    // Tauri QuickLook is a single rounded border-box, but GPUI's
-                    // overflow mask is rectangular. Keep this outer shell
-                    // background-free so edge children own the visible color at
-                    // every corner instead of exposing a second alpha layer.
-                    .border_1()
-                    .border_color(rgba(
-                        (self.tokens.ui.border << 8) | FILE_MANAGER_DIALOG_BORDER_ALPHA,
-                    ))
-                    .shadow(oxideterm_gpui_ui::surface::theme_overlay_shadow(
-                        &self.tokens,
-                    ))
-                    .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
-                        cx.stop_propagation();
-                    })
-                    .child(self.render_file_manager_preview_dialog(
-                        entry,
-                        rounded_shell_child_radius(self.tokens.radii.lg),
-                        has_background,
-                        window,
-                        cx,
-                    )),
+                {
+                    let modern = self.tokens.is_modern_shell();
+                    let shell_radius = if modern {
+                        self.tokens.radii.modern_modal()
+                    } else {
+                        self.tokens.radii.lg
+                    };
+                    let shell_border = if modern {
+                        oxideterm_gpui_ui::surface::modern_popover_border_color(&self.tokens)
+                    } else {
+                        rgba((self.tokens.ui.border << 8) | FILE_MANAGER_DIALOG_BORDER_ALPHA)
+                    };
+                    div()
+                        .w(px(width))
+                        .h(px(height))
+                        .flex()
+                        .flex_col()
+                        .rounded(px(shell_radius))
+                        .when(modern, |dialog| dialog.clip_rounded())
+                        .overflow_hidden()
+                        // Tauri QuickLook is a single rounded border-box, but GPUI's
+                        // overflow mask is rectangular. Keep this outer shell
+                        // background-free so edge children own the visible color at
+                        // every corner instead of exposing a second alpha layer.
+                        .border_1()
+                        .border_color(shell_border)
+                        .shadow(oxideterm_gpui_ui::surface::theme_overlay_shadow(
+                            &self.tokens,
+                        ))
+                        .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
+                            cx.stop_propagation();
+                        })
+                        .child(self.render_file_manager_preview_dialog(
+                            entry,
+                            rounded_shell_child_radius(shell_radius),
+                            has_background,
+                            window,
+                            cx,
+                        ))
+                },
                 form_visible,
             ))
             .when(!form_visible, |backdrop| {
@@ -819,113 +841,133 @@ impl FileManagerView {
             .child(oxideterm_gpui_ui::motion::form_transition(
                 &self.tokens,
                 "file-manager-properties-transition",
-                material_surface(&self.tokens, div(), MaterialRole::Dialog)
-                    .w(px(width.max(280.0)))
-                    .max_h(px(
-                        (f32::from(window.viewport_size().height) * 0.86).max(240.0)
-                    ))
-                    .flex()
-                    .flex_col()
-                    .rounded(px(self.tokens.radii.lg))
-                    // Tauri property dialogs inherit DialogContent
-                    // overflow-hidden; GPUI needs the same explicit clipping
-                    // plus footer corner ownership below.
-                    .overflow_hidden()
-                    .border_1()
-                    .border_color(rgba((theme.border << 8) | FILE_MANAGER_DIALOG_BORDER_ALPHA))
-                    // Mirrors browser DialogContent bubbling: property fields
-                    // stay interactive while the backdrop remains dismissible.
-                    .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
-                        cx.stop_propagation();
-                    })
-                    .shadow(oxideterm_gpui_ui::surface::theme_overlay_shadow(
-                        &self.tokens,
-                    ))
-                    .child(
-                        div()
-                            .px(px(16.0))
-                            .py(px(12.0))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .border_b_1()
-                            .border_color(file_manager_border(theme.border, has_background))
-                            .child(icon.render(FILE_MANAGER_ICON_MD, &self.tokens))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .truncate()
-                                    .text_size(px(FILE_MANAGER_TEXT_SM))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(rgb(theme.text))
-                                    .child(self.render_selectable_display_text(
-                                        "file-manager-dialog-title",
-                                        entry.path.as_str(),
-                                        entry.name.clone(),
-                                        theme.text,
-                                        cx,
-                                    )),
-                            )
-                            .child(self.workspace_icon_action_button(
-                                LucideIcon::X,
-                                FILE_MANAGER_ICON_MD,
-                                rgb(theme.text_muted),
-                                IconButtonOptions {
-                                    hover_background: Some(rgb(theme.bg_hover)),
-                                    // Properties dialog close is an icon-only shadcn button in Tauri.
-                                    // Route it through the shared primitive so disabled/focus behavior
-                                    // stays consistent with other modal actions.
-                                    ..IconButtonOptions::opaque_toolbar(28.0, ButtonRadius::Sm)
-                                },
-                                |this, _event, _window, cx| {
-                                    this.begin_file_manager_rich_dialog_exit(cx);
-                                    cx.stop_propagation();
-                                },
-                                cx,
-                            )),
-                    )
-                    .child(self.render_file_manager_properties_dialog(
-                        entry,
-                        details,
-                        has_background,
-                        cx,
-                    ))
-                    .child(
-                        div()
-                            .px(px(16.0))
-                            .py(px(10.0))
-                            .border_t_1()
-                            .border_color(file_manager_border(theme.border, has_background))
-                            .bg(file_manager_panel_bg(theme.bg_panel, has_background, 0xff))
-                            .rounded_b(px(rounded_shell_child_radius(self.tokens.radii.lg)))
-                            .flex()
-                            .justify_end()
-                            .child(self.workspace_toolbar_action_button(
-                                self.i18n.t("modals.host_key.actions.ok"),
-                                None,
-                                ToolbarButtonOptions {
-                                    background: Some(file_manager_hover_bg(
-                                        theme.bg_hover,
-                                        has_background,
-                                    )),
-                                    text_color: Some(rgb(theme.text)),
-                                    hover_background: Some(rgb(theme.bg_active)),
-                                    // The OK footer action is a button boundary, not selectable text.
-                                    ..ToolbarButtonOptions::compact_text(
-                                        ButtonVariant::Secondary,
-                                        ButtonRadius::Sm,
-                                        28.0,
-                                        12.0,
-                                        FILE_MANAGER_TEXT_XS,
-                                    )
-                                },
-                                cx.listener(|this, _event, _window, cx| {
-                                    this.begin_file_manager_rich_dialog_exit(cx);
-                                    cx.stop_propagation();
-                                }),
-                            )),
-                    ),
+                {
+                    let modern = self.tokens.is_modern_shell();
+                    let shell_radius = if modern {
+                        self.tokens.radii.modern_modal()
+                    } else {
+                        self.tokens.radii.lg
+                    };
+                    let shell_border = if modern {
+                        oxideterm_gpui_ui::surface::modern_popover_border_color(&self.tokens)
+                    } else {
+                        rgba((theme.border << 8) | FILE_MANAGER_DIALOG_BORDER_ALPHA)
+                    };
+                    material_surface(&self.tokens, div(), MaterialRole::Dialog)
+                        .w(px(width.max(280.0)))
+                        .max_h(px(
+                            (f32::from(window.viewport_size().height) * 0.86).max(240.0)
+                        ))
+                        .flex()
+                        .flex_col()
+                        .rounded(px(shell_radius))
+                        .when(modern, |dialog| dialog.clip_rounded())
+                        // Tauri property dialogs inherit DialogContent
+                        // overflow-hidden; GPUI needs the same explicit clipping
+                        // plus footer corner ownership below.
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(shell_border)
+                        // Mirrors browser DialogContent bubbling: property fields
+                        // stay interactive while the backdrop remains dismissible.
+                        .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
+                            cx.stop_propagation();
+                        })
+                        .shadow(oxideterm_gpui_ui::surface::theme_overlay_shadow(
+                            &self.tokens,
+                        ))
+                }
+                .child(
+                    div()
+                        .px(px(16.0))
+                        .py(px(12.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .border_b_1()
+                        .border_color(file_manager_border(theme.border, has_background))
+                        .child(icon.render(FILE_MANAGER_ICON_MD, &self.tokens))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .truncate()
+                                .text_size(px(FILE_MANAGER_TEXT_SM))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(theme.text))
+                                .child(self.render_selectable_display_text(
+                                    "file-manager-dialog-title",
+                                    entry.path.as_str(),
+                                    entry.name.clone(),
+                                    theme.text,
+                                    cx,
+                                )),
+                        )
+                        .child(self.workspace_icon_action_button(
+                            LucideIcon::X,
+                            FILE_MANAGER_ICON_MD,
+                            rgb(theme.text_muted),
+                            IconButtonOptions {
+                                hover_background: Some(rgb(theme.bg_hover)),
+                                // Properties dialog close is an icon-only shadcn button in Tauri.
+                                // Route it through the shared primitive so disabled/focus behavior
+                                // stays consistent with other modal actions.
+                                ..IconButtonOptions::opaque_toolbar(28.0, ButtonRadius::Sm)
+                            },
+                            |this, _event, _window, cx| {
+                                this.begin_file_manager_rich_dialog_exit(cx);
+                                cx.stop_propagation();
+                            },
+                            cx,
+                        )),
+                )
+                .child(self.render_file_manager_properties_dialog(
+                    entry,
+                    details,
+                    has_background,
+                    cx,
+                ))
+                .child(
+                    div()
+                        .px(px(16.0))
+                        .py(px(10.0))
+                        .border_t_1()
+                        .border_color(file_manager_border(theme.border, has_background))
+                        .bg(file_manager_panel_bg(theme.bg_panel, has_background, 0xff))
+                        .rounded_b(px(rounded_shell_child_radius(
+                            if self.tokens.is_modern_shell() {
+                                self.tokens.radii.modern_modal()
+                            } else {
+                                self.tokens.radii.lg
+                            },
+                        )))
+                        .flex()
+                        .justify_end()
+                        .child(self.workspace_toolbar_action_button(
+                            self.i18n.t("modals.host_key.actions.ok"),
+                            None,
+                            ToolbarButtonOptions {
+                                background: Some(file_manager_hover_bg(
+                                    theme.bg_hover,
+                                    has_background,
+                                )),
+                                text_color: Some(rgb(theme.text)),
+                                hover_background: Some(rgb(theme.bg_active)),
+                                // The OK footer action is a button boundary, not selectable text.
+                                ..ToolbarButtonOptions::compact_text(
+                                    ButtonVariant::Secondary,
+                                    ButtonRadius::Sm,
+                                    28.0,
+                                    12.0,
+                                    FILE_MANAGER_TEXT_XS,
+                                )
+                            },
+                            cx.listener(|this, _event, _window, cx| {
+                                this.begin_file_manager_rich_dialog_exit(cx);
+                                cx.stop_propagation();
+                            }),
+                        )),
+                ),
                 form_visible,
             ))
             .when(!form_visible, |backdrop| {
@@ -976,7 +1018,9 @@ impl FileManagerView {
                         },
                         cx,
                     )
-                    .bg(file_manager_bg(self.tokens.ui.bg_sunken, has_background)),
+                    .when(!self.tokens.is_modern_shell(), |el| {
+                        el.bg(file_manager_bg(self.tokens.ui.bg_sunken, has_background))
+                    }),
                     |this, cx| {
                         this.file_manager.update(cx, |file_manager, cx| {
                             file_manager.focused_input = Some(FileManagerInput::DialogValue);
@@ -1040,7 +1084,9 @@ impl FileManagerView {
                         },
                         cx,
                     )
-                    .bg(file_manager_bg(self.tokens.ui.bg_sunken, has_background)),
+                    .when(!self.tokens.is_modern_shell(), |el| {
+                        el.bg(file_manager_bg(self.tokens.ui.bg_sunken, has_background))
+                    }),
                     |this, cx| {
                         this.file_manager.update(cx, |file_manager, cx| {
                             file_manager.focused_input = Some(FileManagerInput::DialogValue);
@@ -1171,81 +1217,210 @@ impl FileManagerView {
         has_background: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut list = div().p(px(12.0)).flex().flex_col().gap(px(8.0));
-        let drives = self.file_manager.read(cx).drives.clone();
-        for drive in &drives {
-            list = list.child(
+        let theme = self.tokens.ui;
+        let border = oxideterm_gpui_ui::surface::control_border_color(&self.tokens);
+        let seam = oxideterm_gpui_ui::chrome_seam_color(&self.tokens, false);
+        let hover_bg = oxideterm_gpui_ui::surface::control_soft_hover_color(&self.tokens);
+        let card_bg = file_manager_bg(theme.bg_card, has_background);
+        let track_bg = rgba((theme.border << 8) | 0x66);
+        let (drives, current_path) = {
+            let state = self.file_manager.read(cx);
+            (state.drives.clone(), state.path.clone())
+        };
+        let active_drive_path = drives
+            .iter()
+            .filter(|drive| {
+                current_path == drive.path
+                    || current_path.starts_with(drive.path.as_str())
+                        && (drive.path.ends_with('/')
+                            || drive.path.ends_with('\\')
+                            || current_path
+                                .as_bytes()
+                                .get(drive.path.len())
+                                .is_some_and(|b| matches!(*b, b'/' | b'\\')))
+            })
+            .max_by_key(|drive| drive.path.len())
+            .map(|drive| drive.path.clone());
+
+        let mut group = div()
+            .w_full()
+            .rounded(px(self.tokens.radii.md))
+            .border_1()
+            .border_color(border)
+            .bg(card_bg)
+            .overflow_hidden()
+            .flex()
+            .flex_col();
+
+        for (index, drive) in drives.iter().enumerate() {
+            if index > 0 {
+                group = group.child(div().w_full().h(px(1.0)).bg(seam));
+            }
+            let is_active = active_drive_path.as_deref() == Some(drive.path.as_str());
+            let used_ratio = if drive.total_space > 0 {
+                let used = drive.total_space.saturating_sub(drive.available_space);
+                (used as f64 / drive.total_space as f64).clamp(0.0, 1.0) as f32
+            } else {
+                0.0
+            };
+            let bar_color = if used_ratio >= 0.92 {
+                rgb(theme.error)
+            } else if used_ratio >= 0.80 {
+                rgb(theme.warning)
+            } else {
+                rgb(theme.accent)
+            };
+            let icon = if drive.drive_type == "network" {
+                LucideIcon::Network
+            } else {
+                LucideIcon::HardDrive
+            };
+            let capacity = if drive.total_space > 0 {
+                format!(
+                    "{} {} / {}",
+                    self.i18n.t("fileManager.available"),
+                    format_file_size(drive.available_space),
+                    format_file_size(drive.total_space),
+                )
+            } else {
+                String::new()
+            };
+
+            let mut meta = div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(self.tokens.metrics.ui_text_sm))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(rgb(theme.text_heading))
+                                        .child(drive.name.clone()),
+                                )
+                                .when(drive.read_only, |row| {
+                                    row.child(oxideterm_gpui_ui::status_pill(
+                                        &self.tokens,
+                                        self.i18n.t("fileManager.readOnly"),
+                                        oxideterm_gpui_ui::StatusPillOptions::new(
+                                            oxideterm_gpui_ui::StatusTone::Warning,
+                                        )
+                                        .compact(),
+                                    ))
+                                }),
+                        )
+                        .when(!capacity.is_empty(), |row| {
+                            row.child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(FILE_MANAGER_TEXT_XS))
+                                    .text_color(rgb(theme.text_muted))
+                                    .font_features(
+                                        oxideterm_gpui_ui::typography::tabular_nums_features(),
+                                    )
+                                    .child(capacity),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(FILE_MANAGER_TEXT_XS))
+                        .text_color(rgb(theme.text_muted))
+                        .child(drive.path.clone()),
+                );
+
+            if drive.total_space > 0 {
+                meta = meta.child(
+                    div()
+                        .w_full()
+                        .h(px(3.0))
+                        .mt(px(2.0))
+                        .rounded_full()
+                        .bg(track_bg)
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .h_full()
+                                .w(gpui::relative(used_ratio))
+                                .rounded_full()
+                                .bg(bar_color),
+                        ),
+                );
+            }
+
+            group = group.child(
                 div()
-                    .p(px(10.0))
-                    .rounded(px(self.tokens.radii.sm))
-                    .border_1()
-                    .border_color(file_manager_border(self.tokens.ui.border, has_background))
-                    .bg(file_manager_bg(self.tokens.ui.bg, has_background))
-                    .hover({
-                        let theme = self.tokens.ui;
-                        move |row| row.bg(file_manager_hover_bg(theme.bg_hover, has_background))
-                    })
+                    .w_full()
+                    .px(px(12.0))
+                    .py(px(10.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(11.0))
+                    .hover(move |row| row.bg(hover_bg))
                     .cursor_pointer()
                     .child(
                         div()
+                            .size(px(32.0))
+                            .flex_none()
+                            .rounded(px(self.tokens.radii.sm))
+                            .bg(if is_active {
+                                rgba((theme.accent << 8) | 0x1e)
+                            } else {
+                                rgba((theme.bg_hover << 8) | 0xb3)
+                            })
                             .flex()
                             .items_center()
-                            .gap(px(8.0))
+                            .justify_center()
                             .child(Self::render_lucide_icon(
-                                LucideIcon::HardDrive,
-                                16.0,
-                                rgb(self.tokens.ui.text_secondary),
-                            ))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .truncate()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(drive.name.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(FILE_MANAGER_TEXT_XS))
-                                    .text_color(rgb(self.tokens.ui.text_muted))
-                                    .child(drive.drive_type.clone()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .mt(px(4.0))
-                            .text_size(px(FILE_MANAGER_TEXT_XS))
-                            .text_color(rgb(self.tokens.ui.text_muted))
-                            .child(self.render_display_text_with_role(
-                                SelectableTextRole::PlainDocument,
-                                "file-manager-drive-meta",
-                                drive.path.as_str(),
-                                format!(
-                                    "{} · {} {} / {}",
-                                    drive.path,
-                                    self.i18n.t("fileManager.available"),
-                                    format_file_size(drive.available_space),
-                                    format_file_size(drive.total_space),
-                                ),
-                                self.tokens.ui.text_muted,
-                                cx,
+                                icon,
+                                15.0,
+                                rgb(if is_active {
+                                    theme.accent
+                                } else {
+                                    theme.text_secondary
+                                }),
                             )),
                     )
-                    .when(drive.read_only, |row| {
-                        row.child(
-                            div()
-                                .mt(px(4.0))
-                                .text_size(px(FILE_MANAGER_TEXT_XS))
-                                .text_color(rgb(self.tokens.ui.warning))
-                                .child(self.render_display_text_with_role(
-                                    SelectableTextRole::PlainDocument,
-                                    "file-manager-drive-meta",
-                                    (drive.path.as_str(), "read-only"),
-                                    self.i18n.t("fileManager.readOnly"),
-                                    self.tokens.ui.warning,
-                                    cx,
-                                )),
-                        )
-                    })
+                    .child(meta)
+                    .child(
+                        div()
+                            .flex_none()
+                            .opacity(if is_active { 1.0 } else { 0.4 })
+                            .child(Self::render_lucide_icon(
+                                if is_active {
+                                    LucideIcon::Check
+                                } else {
+                                    LucideIcon::ChevronRight
+                                },
+                                13.0,
+                                rgb(if is_active {
+                                    theme.accent
+                                } else {
+                                    theme.text_muted
+                                }),
+                            )),
+                    )
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener({
@@ -1260,6 +1435,12 @@ impl FileManagerView {
                     ),
             );
         }
-        list.into_any_element()
+
+        div()
+            .w_full()
+            .px(px(14.0))
+            .py(px(12.0))
+            .child(group)
+            .into_any_element()
     }
 }

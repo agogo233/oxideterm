@@ -389,6 +389,26 @@ fn activity_packets_coalesce_without_losing_prompt_and_context_boundaries() {
     );
     parser.advance(&mut term,b"\x1b]7501;id=old:state=error\x07\x1b]7501;id=next:state=working:progress=23\x07");
     assert_eq!(handle.take_snapshot().primary().unwrap().progress,Some(23));
+
+    use crate::signals::State;
+    // Ordinary OSC 133/633 command boundaries must not synthesize activity badges.
+    parser.advance(&mut term, b"\x1bc\x1b]133;C\x07\x1b]133;D;0\x07\x1b]133;A\x07");
+    assert!(handle.take_snapshot().primary().is_none());
+    parser.advance(&mut term, b"\x1b]633;C\x07\x1b]633;D;1\x07\x1b]633;A\x07");
+    assert!(handle.take_snapshot().primary().is_none());
+    // Explicit OSC 9;4 and OSC 7501 signals still drive activity, and prompt clears in-flight states.
+    parser.advance(&mut term, b"\x1b]9;4;1;49\x07");
+    assert_eq!(handle.take_snapshot().primary().unwrap().progress, Some(49));
+    parser.advance(&mut term, b"\x1b]9;4;0\x07");
+    assert!(handle.take_snapshot().primary().is_none());
+    parser.advance(&mut term, b"\x1b]7501;app=pi:state=blocked:kind=permission\x07");
+    assert!(handle.take_snapshot().primary().unwrap().need == Some(crate::signals::Need::Permission));
+    parser.advance(&mut term, b"\x1b]7501;app=pi:state=error\x07\x1b]633;D;0\x07\x1b]633;A\x07");
+    let activity = handle.take_snapshot();
+    assert!(activity.primary().unwrap().state == State::Error);
+    assert_eq!(activity.application(activity.primary().unwrap()), Some("pi"));
+    parser.advance(&mut term, b"\x1b]7501;state=clear\x07\x1b]133;C\x07\x1b]133;A\x07");
+    assert!(handle.take_snapshot().primary().is_none());
 }
 
 #[test]
@@ -1513,6 +1533,48 @@ fn vi_cursor_keep_pos_on_scrollback_buffer() {
 }
 
 #[test]
+fn grow_lines_keeps_conpty_prompt_at_the_row_addressed_by_psreadline() {
+    let config = Config { conpty: true, ..Config::default() };
+    let mut term = Term::new(config, &TermSize::new(90, 20), VoidListener);
+    let mut parser = crate::TerminalParser::new();
+    for n in 1..=100 {
+        parser.advance(&mut term, format!("{n:03}:output\r\n").as_bytes());
+    }
+    parser.advance(&mut term, b"O1039>abc");
+
+    // ConPTY sends no repaint on growth. PSReadLine addresses the old input row
+    // until a smaller viewport forces the prompt up to the new bottom.
+    for (cols, rows, prompt, redraw, expected) in [
+        (160, 42, 20, "\x1b[20;7Habcdef", "O1039>abcdef"),
+        (75, 14, 14, "\x1b[14;7Habcdefghi", "O1039>abcdefghi"),
+        (160, 42, 14, "\x1b[14;7Habcdefghijkl", "O1039>abcdefghijkl"),
+        (90, 20, 14, "\x1b[14;7Habcdefghijklmno", "O1039>abcdefghijklmno"),
+    ] {
+        term.resize(TermSize::new(cols, rows));
+        assert_eq!(term.grid.cursor.point.line, Line(prompt - 1));
+        parser.advance(&mut term, redraw.as_bytes());
+        let row = |y| term.bounds_to_string(
+            Point::new(Line(y), Column(0)), Point::new(Line(y), term.last_column()),
+        );
+        assert_eq!(row(prompt - 2), "100:output");
+        assert_eq!(row(prompt - 1), expected);
+        assert_eq!(row(term.topmost_line().0), "001:output");
+        if rows > prompt as usize {
+            assert_eq!(row(rows as i32 - 1), "");
+        }
+    }
+
+    // A full-screen program can own the alternate screen during a window change.
+    parser.advance(&mut term, b"\x1b[?1049h");
+    term.resize(TermSize::new(90, 42));
+    parser.advance(&mut term, b"\x1b[?1049l!");
+    assert_eq!(
+        term.bounds_to_string(Point::new(Line(13), Column(0)), Point::new(Line(13), term.last_column())),
+        "O1039>abcdefghijklmno!",
+    );
+}
+
+#[test]
 fn grow_lines_updates_active_cursor_pos() {
     let mut size = TermSize::new(100, 10);
     let mut term = Term::new(Config::default(), &size, VoidListener);
@@ -1886,9 +1948,23 @@ fn full_damage() {
     assert!(term.damage.full);
     term.reset_damage();
 
-    // We shouldn't trigger fully damage when cursor gets update.
+    // A stationary cursor still needs repainting, but not a full grid invalidation.
+    let before = term.display_stamp();
     term.set_color(NamedColor::Cursor as usize, Rgb::default());
     assert!(!term.damage.full);
+    assert!(before != term.display_stamp());
+
+    let before = term.display_stamp();
+    term.kitty_colors(&[b"cursor="], true);
+    assert!(term.colors.dynamic(NamedColor::Cursor as usize));
+    assert!(!term.damage.full);
+    assert!(before != term.display_stamp());
+
+    let before = term.display_stamp();
+    term.reset_color(NamedColor::Cursor as usize);
+    assert!(!term.colors.dynamic(NamedColor::Cursor as usize));
+    assert!(!term.damage.full);
+    assert!(before != term.display_stamp());
 
     // However requesting terminal damage should mark terminal as fully damaged in `Insert`
     // mode.

@@ -24,6 +24,8 @@ const HELPER_CREATE_NO_WINDOW: u32 = 0x08000000;
 pub(crate) struct RemoteDesktopHelperProcess {
     pub child: Child,
     pub stdin: ChildStdin,
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    pub frames: crate::graphics::HostFrames,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -39,6 +41,10 @@ pub(crate) fn spawn_remote_desktop_helper(
     let resolved = resolve_remote_desktop_helper_command(&provider.entry.command);
     let mut command = Command::new(&resolved.command);
     configure_remote_desktop_helper_command(&mut command);
+    // Opt in per child. Earlier hosts reject unknown event variants.
+    if provider.protocol == crate::RemoteDesktopProtocol::Vnc {
+        command.env("OXIDETERM_VNC_PERFORMANCE_V1", "1");
+    }
     command
         .args(&resolved.prefix_args)
         .args(&provider.entry.args)
@@ -51,6 +57,14 @@ pub(crate) fn spawn_remote_desktop_helper(
         command.current_dir(working_dir);
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    let (mut child, frames) = crate::graphics::HostFrames::spawn(
+        &mut command,
+        provider.capabilities.shared_frames && provider.capabilities.binary_frames,
+        provider.capabilities.graphics_commands,
+        provider.capabilities.native_surfaces,
+    )?;
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     let mut child = command.spawn()?;
     let stdin = child.stdin.take().ok_or_else(|| {
         std::io::Error::new(
@@ -58,7 +72,12 @@ pub(crate) fn spawn_remote_desktop_helper(
             "remote desktop helper stdin is unavailable",
         )
     })?;
-    Ok(RemoteDesktopHelperProcess { child, stdin })
+    Ok(RemoteDesktopHelperProcess {
+        child,
+        stdin,
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        frames,
+    })
 }
 
 pub(crate) fn write_initial_remote_desktop_connect(

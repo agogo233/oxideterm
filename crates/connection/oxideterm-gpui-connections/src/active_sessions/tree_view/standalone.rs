@@ -12,10 +12,18 @@ impl SessionTree<'_> {
             return div().into_any_element();
         };
         let record = self.standalone_connections.record(&session.connection_id);
-        let serial_details = record.and_then(|record| match &record.launch {
+        let subtitle_details = record.and_then(|record| match &record.launch {
             standalone_connections::StandaloneConnectionLaunch::Serial { config, .. }
             | standalone_connections::StandaloneConnectionLaunch::SavedSerial { config, .. } => {
                 Some(format!("{} · {}", config.port_path, config.baud_rate))
+            }
+            standalone_connections::StandaloneConnectionLaunch::Sqlite {
+                remote_source_label: Some(label),
+                ..
+            } => Some(label.clone()),
+            standalone_connections::StandaloneConnectionLaunch::Sqlite { path, .. }
+            | standalone_connections::StandaloneConnectionLaunch::SavedSqlite { path, .. } => {
+                Some(path.display().to_string())
             }
             _ => None,
         });
@@ -35,7 +43,6 @@ impl SessionTree<'_> {
             &ActiveSessionSelectionTarget::Standalone(session.connection_id.clone()),
         );
         let show_bar = self.show_batch_selection_bar(in_selection);
-        let active = tab_active || show_bar;
         let status = self.session_node_status(row.node_view.status());
         let expanded = self
             .expanded_standalone_connections
@@ -59,7 +66,8 @@ impl SessionTree<'_> {
                     }
                     Some(standalone_connections::StandaloneConnectionSurface::RemoteDesktop(
                         id,
-                    )) => {
+                    ))
+                    | Some(standalone_connections::StandaloneConnectionSurface::Sqlite(id)) => {
                         desktop_tab = Some(id);
                     }
                     None => {}
@@ -110,6 +118,15 @@ impl SessionTree<'_> {
                             label: self.i18n.t("sessions.tree.actions.open_session"),
                             variant: SessionActionVariant::Primary,
                             request: SessionRequest::OpenDesktop(id),
+                        });
+                    }
+                    Some(standalone_connections::StandaloneConnectionSurface::Sqlite(id)) => {
+                        tools.push(SessionActionSpec {
+                            debug_key: "open-session",
+                            icon: session.kind.icon(),
+                            label: self.i18n.t("sessions.tree.actions.open_session"),
+                            variant: SessionActionVariant::Primary,
+                            request: SessionRequest::FocusTab(id),
                         });
                     }
                     None => {}
@@ -183,6 +200,7 @@ impl SessionTree<'_> {
         let dim_chevron = modern && session.target.is_none();
         let icon_selector = format!("session-header-icon-{}", row.node_id.0);
         let title_selector = format!("session-header-title-{}", row.node_id.0);
+        let active = (tab_active && (!expanded || children.is_empty())) || show_bar;
         let header = self
             .reorderable_session_row(
                 self.session_sidebar_row(active, show_bar, node_height),
@@ -249,7 +267,7 @@ impl SessionTree<'_> {
                             .truncate()
                             .text_size(px(text_size))
                             .font_weight(gpui::FontWeight::MEDIUM)
-                            .when(serial_details.is_some(), |title| {
+                            .when(subtitle_details.is_some(), |title| {
                                 title.line_height(px(node_height / 2.0))
                             })
                             .text_color(rgb(theme.text))
@@ -259,7 +277,7 @@ impl SessionTree<'_> {
                                 row.title.clone()
                             }),
                     )
-                    .when_some(serial_details, |label, details| {
+                    .when_some(subtitle_details, |label, details| {
                         label.child(
                             div()
                                 .truncate()
@@ -275,9 +293,19 @@ impl SessionTree<'_> {
                     }),
             )
             .when_some(protocol_badge, |row, (label, tone)| {
-                row.child(div().ml(px(6.0)).flex_none().child(
-                    oxideterm_gpui_ui::protocol_micro_badge(self.tokens, label, tone),
-                ))
+                row.child(
+                    div()
+                        .ml(px(6.0))
+                        .flex_none()
+                        .when(trailing_actions.is_some(), |el| {
+                            el.group_hover("session-node-row", |el| el.opacity(0.0))
+                        })
+                        .child(oxideterm_gpui_ui::protocol_micro_badge(
+                            self.tokens,
+                            label,
+                            tone,
+                        )),
+                )
             })
             .child(self.render_session_status_dot(status))
             .when_some(trailing_actions, |row, actions| row.child(actions))

@@ -1049,10 +1049,23 @@ printf '%s\n' '{"protocolVersion":1,"requestId":"activate:com.example.runtime","
 read dispatch
 printf '%s\n' '{"protocolVersion":1,"payload":{"type":"callHostApi","requestId":"host-2","namespace":"ui","method":"showToast","args":{"title":"Command ran","variant":"success"}}}'
 printf '%s\n' '{"protocolVersion":1,"requestId":"command:com.example.runtime:demo.run","payload":{"requestId":"command:com.example.runtime:demo.run","result":{"status":"ok","value":{"handled":true}}}}'
+read dispatch
+id=$(printf '%s' "$dispatch" | sed -n 's/^.*"requestId":"\([^"]*\)".*$/\1/p')
+printf '{"protocolVersion":1,"requestId":"%s","payload":{"requestId":"%s","result":{"status":"ok","value":{"handled":"again"}}}}\n' "$id" "$id"
+read end
 "#,
     );
 
-    let mut host = NativePluginRuntimeHost::default();
+    let mut hosts = NativePluginRuntimeHosts::default();
+    let mut other = sample_manifest();
+    other.id = "com.example.other".into();
+    hosts.prepare_process(&other);
+    hosts.prepare_process(&sample_manifest());
+    let _busy = hosts.for_plugin(&other.id).lock_owned().await;
+    let target = hosts.for_plugin("com.example.runtime");
+    let mut host = target
+        .try_lock()
+        .expect("ordinary processes have independent locks");
     host.activate_process_plugin(
         sample_manifest(),
         plugin_dir,
@@ -1085,6 +1098,20 @@ printf '%s\n' '{"protocolVersion":1,"requestId":"command:com.example.runtime:dem
         effect,
         PluginOutboundEffect::HostCall { method, .. } if method == "showToast"
     )));
+    let again = host
+        .dispatch_command(
+            "com.example.runtime",
+            "demo.run".into(),
+            Value::Null,
+            process_runtime_test_timeout(),
+        )
+        .await
+        .unwrap();
+    assert_ne!(dispatch.response.request_id, again.response.request_id);
+    assert!(
+        matches!(again.response.result, PluginResponseResult::Ok { value } if value["handled"] == "again")
+    );
+    assert!(!host.has_pending_output());
     host.deactivate_plugin("com.example.runtime").await.unwrap();
 }
 
@@ -1361,6 +1388,87 @@ printf '%s\n' "{\"protocolVersion\":1,\"requestId\":\"command:com.example.runtim
 }
 
 #[cfg(unix)]
+#[test]
+fn process_ssh_stream_write_can_answer_a_pending_read_without_publishing_bytes() {
+    use crate::ssh_stream::{native_plugin_ssh_stream_response, tests::duplex_stream};
+    use tokio::io::AsyncReadExt;
+
+    let plugin_dir = tempfile::tempdir().unwrap();
+    let mut manifest = sample_manifest();
+    manifest.permissions.capabilities = vec!["network.ssh.stream".into()];
+    let permissions = crate::bridge::native_plugin_permissions(&manifest, true).unwrap();
+    let mut process = NativeProcessPluginRuntime::new(
+        &manifest.id,
+        plugin_dir.path(),
+        "bin/plugin",
+        process_runtime_test_timeout(),
+    );
+    let (id, mut peer, handle) = duplex_stream(&process.ssh_streams, &manifest.id);
+    write_process_plugin(
+        plugin_dir.path(),
+        &r#"#!/bin/sh
+read activate
+printf '%s\n' '{"protocolVersion":1,"payload":{"type":"callHostApi","requestId":"r","namespace":"sshStream","method":"read","args":{"streamId":"STREAM_ID"}}}'
+printf '%s\n' '{"protocolVersion":1,"payload":{"type":"callHostApi","requestId":"w","namespace":"sshStream","method":"write","args":{"streamId":"STREAM_ID","dataBase64":"cGluZw=="}}}'
+read write_reply
+read read_reply
+case "$write_reply $read_reply" in
+  *'"bytesWritten":4'*'"dataBase64":"cG9uZw=="'*) value=true ;;
+  *) value=false ;;
+esac
+printf '%s\n' "{\"protocolVersion\":1,\"requestId\":\"activate\",\"payload\":{\"requestId\":\"activate\",\"result\":{\"status\":\"ok\",\"value\":$value}}}"
+read stop
+"#.replace("STREAM_ID", &id),
+    );
+    let runtime = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let io = runtime.clone();
+    let router = oxideterm_ssh::NodeRouter::new(Default::default());
+    install_process_host_call_handler(
+        &mut process,
+        manifest.id.clone(),
+        permissions.clone(),
+        Arc::new(move |owner, permissions, call, context| {
+            Some(native_plugin_ssh_stream_response(
+                &owner,
+                call,
+                &permissions,
+                context.ssh_streams,
+                &router,
+                &io,
+            ))
+        }),
+    );
+    runtime.block_on(async {
+        let activation = process.activate(PluginActivateRequest {
+            request_id: "activate".into(),
+            manifest,
+            permissions,
+            timeout_ms: PROCESS_RUNTIME_TEST_TIMEOUT_MS,
+        });
+        let (response, ()) = tokio::join!(activation, async {
+            let mut bytes = [0; 4];
+            time::timeout(process_runtime_test_timeout(), peer.read_exact(&mut bytes))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(&bytes, b"ping");
+            peer.write_all(b"pong").await.unwrap();
+        });
+        assert_eq!(
+            response.unwrap().result,
+            PluginResponseResult::Ok {
+                value: Value::Bool(true)
+            }
+        );
+        assert!(process.drain_outbound_messages().is_empty());
+        assert!(process.drain_outbound_effects().is_empty());
+        assert_eq!(handle.info().ref_count, 1);
+        process.deactivate().await.unwrap();
+        assert_eq!(handle.info().ref_count, 0);
+    });
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn runtime_host_accepts_keybinding_registration_and_dispatches_its_command() {
     let temp_dir = unique_temp_dir("plugin-runtime-host-keybinding-command");
@@ -1476,11 +1584,11 @@ printf '%s\n' '{"protocolVersion":1,"requestId":"activate","payload":{"requestId
                 &mut runtime,
                 id.into(),
                 permissions.clone(),
-                Arc::new(move |sender, _, mut call, waiting| {
+                Arc::new(move |sender, _, mut call, context| {
                     assert_eq!(sender, id);
                     call.zeroize_args();
                     if id == "owner" {
-                        waiting(true);
+                        (context.on_waiting)(true);
                     }
                     // The process must see the first frame before authentication returns.
                     let deadline = Instant::now() + Duration::from_secs(3);
@@ -1489,7 +1597,7 @@ printf '%s\n' '{"protocolVersion":1,"requestId":"activate","payload":{"requestId
                         std::thread::sleep(Duration::from_millis(10));
                     }
                     if id == "owner" {
-                        waiting(false);
+                        (context.on_waiting)(false);
                     }
                     Some(PluginResponse::sensitive_ok(call.request_id, Value::Null))
                 }),
@@ -1774,4 +1882,35 @@ async fn process_spawn_retries_transient_etxtbsy_only() {
     .unwrap_err();
     assert_eq!(exhausted.kind(), std::io::ErrorKind::ExecutableFileBusy);
     assert_eq!(exhausted_attempts, 6);
+}
+
+#[tokio::test]
+async fn process_output_reader_enforces_frame_byte_limit_and_utf8() {
+    let mut exact = tokio::io::BufReader::new(std::io::Cursor::new(b"12345\n".as_slice()));
+    let line = super::process::read_bounded_process_output_line(&mut exact, 6)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&*line, "12345\n");
+    assert!(
+        super::process::read_bounded_process_output_line(&mut exact, 6)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let mut oversized =
+        tokio::io::BufReader::with_capacity(1, std::io::Cursor::new(b"1234567890\n".as_slice()));
+    let error = super::process::read_bounded_process_output_line(&mut oversized, 6)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "process_output_frame_too_large");
+    assert_eq!(oversized.get_ref().position(), 7);
+
+    let mut invalid_utf8 =
+        tokio::io::BufReader::new(std::io::Cursor::new([0xff_u8, 0xfe, b'\n'].as_slice()));
+    let error = super::process::read_bounded_process_output_line(&mut invalid_utf8, 16)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "process_response_read_failed");
 }

@@ -19,14 +19,14 @@ fn web_search(controls: &SettingsControls<'_>, cx: &App) -> AnyElement {
     let mut rows = controls.separated_settings_rows(vec![
         controls.bool_row(
             "settings_view.ai.web_enabled",
-            "settings_view.ai.web_enabled_hint",
+            "",
             settings.ai.web_search.enabled,
             |settings, enabled| settings.ai.web_search.enabled = enabled,
             cx,
         ),
         controls.setting_row(
             "settings_view.ai.web_provider",
-            "settings_view.ai.web_provider_hint",
+            "",
             controls.settings_select_control(
                 SettingsSelect::AiWebSearchProvider,
                 label,
@@ -66,7 +66,7 @@ pub(crate) fn basic_section(
                 vec![
                     controls.setting_row(
                         "settings_view.ai.enable",
-                        "settings_view.ai.enable_hint",
+                        "",
                         switch(controls.tokens, "ai-enabled", String::new(), enabled)
                             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                 let request = if !enabled && !confirmed {

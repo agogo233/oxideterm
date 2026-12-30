@@ -23,6 +23,10 @@ mod spice_vv;
 pub use spice_vv::SpiceVvFile;
 mod request_writer;
 mod secret;
+mod video;
+pub use video::{
+    VideoCodec, VideoDecodeBackend, VideoDecodePreference, VideoDecodeState, VideoDecodeStatus,
+};
 mod worker;
 
 pub use certificate_store::{
@@ -43,7 +47,7 @@ pub use helper_protocol::{
     RemoteDesktopHelperEvent, RemoteDesktopHelperRequest, RemoteDesktopKey, RemoteDesktopKeyState,
     RemoteDesktopLockKeys, RemoteDesktopMouseButton, RemoteDesktopMouseButtonState,
     RemoteDesktopPointerMode, RemoteDesktopServerCertificate, RemoteDesktopServerIdentityKind,
-    RemoteDesktopSpiceUsbDevice, RemoteDesktopWheelDelta,
+    RemoteDesktopSpiceUsbDevice, RemoteDesktopWheelDelta, VncPerformance,
 };
 pub use keyboard::{
     RemoteDesktopKeyMappingRule, RemoteDesktopKeyboardSettings, RemoteDesktopLocalShortcut,
@@ -77,5 +81,5 @@ pub use secret::RemoteDesktopSecret;
 pub use worker::{
     RemoteDesktopWorkerConfig, RemoteDesktopWorkerDelivery, RemoteDesktopWorkerId, connect_request,
     effective_session_options, initial_connect_request, remote_desktop_provider_uses_fake_backend,
-    run_remote_desktop_worker,
+    run_remote_desktop_worker, run_remote_desktop_worker_with_wake,
 };

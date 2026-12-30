@@ -661,6 +661,14 @@ impl TerminalSession {
         Ok(())
     }
 
+    pub fn reply_to_tmux(
+        &mut self,
+        origin: crate::TmuxReplyTarget,
+        bytes: zeroize::Zeroizing<Vec<u8>>,
+    ) -> Result<()> {
+        self.backend.reply_to_tmux(origin, bytes)
+    }
+
     pub fn write_protocol_bytes(&mut self, bytes: &[u8]) -> Result<()> {
         self.backend.write_protocol_bytes(bytes)?;
         self.accepted_input(!bytes.is_empty());
@@ -1291,10 +1299,12 @@ impl TerminalSession {
         )
     }
 
+    /// Observe the screen without advancing the pane's render baseline (e.g. MCP).
     pub fn snapshot(&self) -> TerminalSnapshot {
         self.backend.snapshot()
     }
 
+    /// Use only for a full frame that will replace the pane's snapshot immediately.
     pub fn snapshot_consuming_damage(&self) -> TerminalSnapshot {
         self.backend.snapshot_consuming_damage()
     }

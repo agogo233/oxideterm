@@ -115,9 +115,21 @@ impl<'a> SettingsSelectMenu<'a> {
             Vec::new()
         };
         let trigger_commands = if open_select == SettingsSelect::TerminalTriggerQuickCommand {
+            let automatic = settings_workspace
+                .read(cx)
+                .terminal_triggers
+                .terminal_trigger_draft()
+                .is_some_and(|t| !t.action.is_interactive());
             commands
                 .iter()
                 .filter(|command| {
+                    if automatic {
+                        return !command.parameters.iter().any(|p| {
+                            p.required
+                                && p.kind
+                                    == oxideterm_quick_commands::QuickCommandParameterKind::Secret
+                        });
+                    }
                     oxideterm_quick_commands::quick_command_can_run_non_interactively(command)
                 })
                 .map(|command| (command.id.clone(), command.name.clone()))
@@ -1208,6 +1220,32 @@ impl<'a> SettingsSelectMenu<'a> {
                             }),
                         ));
                     }
+                }
+                Some(popup)
+            }
+            (SettingsTab::Connections, SettingsSelect::DesktopVideoDecode) => {
+                let mut popup = select_overlay_popup(&self.tokens, width);
+                for mode in oxideterm_settings::VideoDecodePreference::ALL {
+                    popup = popup.child(select_option_action(
+                        select_option(
+                            &self.tokens,
+                            self.i18n.t(mode.label_key()),
+                            mode == settings.connection_defaults.video_decode,
+                        ),
+                        false,
+                        false,
+                        self.action(move |this, _event, window, cx| {
+                            this.send(SelectMenuRequest::Close, window, cx);
+                            this.send(
+                                SelectMenuRequest::Edit(Box::new(move |settings| {
+                                    settings.connection_defaults.video_decode = mode;
+                                })),
+                                window,
+                                cx,
+                            );
+                            cx.stop_propagation();
+                        }),
+                    ));
                 }
                 Some(popup)
             }

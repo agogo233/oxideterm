@@ -1,9 +1,8 @@
 // Copyright (C) 2026 AnalyseDeCircuit
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Optional host/helper graphics channel. No messages here are valid on the
-//! v1 stdio stream. The address space, resource handles and fences belong to
-//! the native transport, not to these serializable descriptors.
+//! Optional host/helper graphics channel. Only an explicitly extended stream
+//! can carry descriptors; ordinary v1 peers retain the binary pixel protocol.
 
 use std::num::NonZeroU64;
 use std::ops::Range;
@@ -15,16 +14,48 @@ use crate::{
     RemoteDesktopRect, RemoteDesktopSize,
 };
 
+mod commands;
+pub use commands::Draw;
 mod publisher;
 mod receiver;
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+mod stream;
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+pub use oxideterm_remote_surface::surface::Surface as DesktopSurface;
 pub use publisher::{FramePublisher, WriteLease};
 pub use receiver::{FrameDecision, FrameReceiver, ReadLease};
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+pub(crate) use stream::HostFrames;
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+pub use stream::{FrameStager, NativeFrame, SharedFrameWriter, StagedFrame};
 
 #[cfg(test)]
 mod tests;
 
 pub const SHARED_FRAME_VERSION: u16 = 1;
 const MAX_SLOTS: u8 = 4;
+
+/// Private, one-shot bootstrap carried only by StartConnect, never persisted.
+#[derive(Deserialize, PartialEq, Serialize)]
+pub struct FrameChannel {
+    pub(crate) version: u16,
+    pub(crate) endpoint: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) commands: bool,
+    #[serde(
+        default,
+        rename = "nativeSurfaces",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub(crate) native_surfaces: bool,
+    /// The receiver can capture a texture even without an L1 pixel mirror.
+    #[serde(
+        default,
+        rename = "gpuCanvas",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub(crate) gpu_canvas: bool,
+}
 
 /// One immutable offer per mapping. A new pool ID is required even when
 /// replacing a mapping within the same graphics epoch (e.g. device loss).

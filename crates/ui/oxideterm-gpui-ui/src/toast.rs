@@ -158,13 +158,14 @@ pub fn toast(tokens: &ThemeTokens, view: ToastView) -> AnyElement {
         .flex_none()
         .when(!single_line, |badge| badge.mt(px(1.0)))
         .rounded(px(if modern {
-            tokens.radii.md.max(8.0)
+            tokens.radii.modern_capsule(metrics.icon_box)
         } else {
             tokens.radii.sm
         }))
         .bg(rgba((accent << 8) | 0x1a))
-        .border_1()
-        .border_color(rgba((accent << 8) | 0x38))
+        .when(!modern, |badge| {
+            badge.border_1().border_color(rgba((accent << 8) | 0x38))
+        })
         .flex()
         .items_center()
         .justify_center()
@@ -175,15 +176,25 @@ pub fn toast(tokens: &ThemeTokens, view: ToastView) -> AnyElement {
                 .text_color(rgb(accent)),
         );
 
+    let title_text = crate::privacy::mask_if_privacy_text(&view.title);
+    let description_text = view
+        .description
+        .as_deref()
+        .map(crate::privacy::mask_if_privacy_text);
+    let status_text = view
+        .status_text
+        .as_deref()
+        .map(crate::privacy::mask_if_privacy_text);
+
     let toast_role = match view.variant {
         ToastVariant::Error | ToastVariant::Warning => gpui::Role::Alert,
         ToastVariant::Default | ToastVariant::Success => gpui::Role::Status,
     };
-    let toast_aria_label = match &view.description {
+    let toast_aria_label = match &description_text {
         Some(description) if !description.trim().is_empty() => {
-            format!("{} — {}", view.title, description)
+            format!("{title_text} — {description}")
         }
-        _ => view.title.clone(),
+        _ => title_text.clone(),
     };
     let toast = surface
         .id(gpui::ElementId::Name(format!("toast-{}", view.id).into()))
@@ -198,7 +209,11 @@ pub fn toast(tokens: &ThemeTokens, view: ToastView) -> AnyElement {
         .gap(px(metrics.gap))
         .overflow_hidden()
         .rounded(px(if modern {
-            tokens.radii.lg.max(10.0)
+            if single_line {
+                tokens.radii.modern_toast_pill()
+            } else {
+                tokens.radii.modern_toast()
+            }
         } else {
             tokens.radii.lg
         }))
@@ -224,12 +239,12 @@ pub fn toast(tokens: &ThemeTokens, view: ToastView) -> AnyElement {
                         metrics.content_width,
                         title_size,
                         title_size + 5.0,
-                        view.title,
+                        title_text,
                     )
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(tokens.ui.text_heading)),
                 )
-                .when_some(view.description, |content, description| {
+                .when_some(description_text, |content, description| {
                     content.child(
                         toast_text(
                             metrics.content_width,
@@ -240,7 +255,7 @@ pub fn toast(tokens: &ThemeTokens, view: ToastView) -> AnyElement {
                         .text_color(rgb(tokens.ui.text_secondary)),
                     )
                 })
-                .when_some(view.status_text, |content, status_text| {
+                .when_some(status_text, |content, status_text| {
                     content.child(
                         toast_text(
                             metrics.content_width,
@@ -295,13 +310,20 @@ pub fn toast(tokens: &ThemeTokens, view: ToastView) -> AnyElement {
 }
 
 pub fn toast_action(tokens: &ThemeTokens, label: impl Into<String>) -> Div {
+    let modern = tokens.is_modern_shell();
     div()
         .h(px(tokens.metrics.ui_button_sm_height))
         .flex()
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .rounded(px(tokens.radii.sm))
+        .rounded(px(if modern {
+            tokens
+                .radii
+                .modern_capsule(tokens.metrics.ui_button_sm_height)
+        } else {
+            tokens.radii.sm
+        }))
         .border_1()
         .border_color(rgba((tokens.ui.border << 8) | 0xb0))
         .bg(rgba((tokens.ui.bg_hover << 8) | 0x55))
@@ -318,6 +340,7 @@ pub fn toast_action(tokens: &ThemeTokens, label: impl Into<String>) -> Div {
 }
 
 pub fn toast_close(tokens: &ThemeTokens) -> Div {
+    let modern = tokens.is_modern_shell();
     let button_size = tokens.metrics.ui_toast_close_size + tokens.spacing.two;
     let icon_size = (tokens.metrics.ui_toast_close_size - 2.0).max(12.0);
 
@@ -330,7 +353,11 @@ pub fn toast_close(tokens: &ThemeTokens) -> Div {
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .rounded(px(tokens.radii.sm))
+        .rounded(px(if modern {
+            tokens.radii.modern_capsule(button_size)
+        } else {
+            tokens.radii.sm
+        }))
         .opacity(0.75)
         .hover(|button| {
             button

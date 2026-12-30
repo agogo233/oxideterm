@@ -117,21 +117,21 @@ impl SettingsControls<'_> {
                 self.separated_settings_rows(vec![
                     self.bool_row(
                         "settings_view.sftp.auto_open_on_connect",
-                        "settings_view.sftp.auto_open_on_connect_hint",
+                        "",
                         settings.sftp.auto_open_on_connect,
                         |settings, enabled| settings.sftp.auto_open_on_connect = enabled,
                         cx,
                     ),
                     self.bool_row(
                         "settings_view.sftp.follow_terminal_directory",
-                        "settings_view.sftp.follow_terminal_directory_hint",
+                        "",
                         settings.sftp.follow_terminal_directory,
                         |settings, enabled| settings.sftp.follow_terminal_directory = enabled,
                         cx,
                     ),
                     self.bool_row(
                         "settings_view.sftp.console_enabled",
-                        "settings_view.sftp.console_enabled_hint",
+                        "",
                         settings.sftp.console_enabled,
                         |settings, enabled| settings.sftp.console_enabled = enabled,
                         cx,
@@ -180,7 +180,7 @@ impl SettingsControls<'_> {
                     ),
                     self.setting_row(
                         "settings_view.sftp.presentation",
-                        "settings_view.sftp.presentation_hint",
+                        "",
                         self.sftp_select_control(
                             SettingsSelect::SftpPresentation,
                             sftp_presentation_label(settings.sftp.presentation, self.i18n),
@@ -190,7 +190,7 @@ impl SettingsControls<'_> {
                     ),
                     self.setting_row(
                         "settings_view.sftp.protocol",
-                        "settings_view.sftp.protocol_hint",
+                        "",
                         self.sftp_select_control(
                             SettingsSelect::SftpProtocol,
                             file_transfer_protocol_label(
@@ -219,7 +219,7 @@ impl SettingsControls<'_> {
                 "",
                 vec![self.setting_row(
                     "settings_view.sftp.conflict",
-                    "settings_view.sftp.conflict_hint",
+                    "",
                     self.sftp_select_control(
                         SettingsSelect::SftpConflict,
                         conflict_label(settings.sftp.conflict_action, self.i18n),
@@ -242,7 +242,7 @@ impl SettingsControls<'_> {
             .gap(px(10.0))
             .child(self.bool_row(
                 "settings_view.sftp.bandwidth",
-                "settings_view.sftp.bandwidth_hint",
+                "",
                 settings.sftp.speed_limit_enabled,
                 |settings, enabled| settings.sftp.speed_limit_enabled = enabled,
                 cx,
@@ -266,7 +266,7 @@ impl SettingsControls<'_> {
         let performance_rows = vec![
             self.setting_row(
                 "settings_view.sftp.concurrent",
-                "settings_view.sftp.concurrent_hint",
+                "",
                 self.sftp_select_control(
                     SettingsSelect::SftpConcurrent,
                     sftp_transfer_count_label(self.i18n, settings.sftp.max_concurrent_transfers),
@@ -276,7 +276,7 @@ impl SettingsControls<'_> {
             ),
             self.setting_row(
                 "settings_view.sftp.directory_parallelism",
-                "settings_view.sftp.directory_parallelism_hint",
+                "",
                 self.sftp_select_control(
                     SettingsSelect::SftpDirectoryParallelism,
                     sftp_transfer_count_label(self.i18n, settings.sftp.directory_parallelism),
@@ -303,7 +303,7 @@ impl SettingsControls<'_> {
         let rows = vec![
             self.setting_row(
                 "settings_view.sftp.default_editor",
-                "settings_view.sftp.default_editor_hint",
+                "",
                 self.sftp_select_control(
                     SettingsSelect::SftpDefaultEditor,
                     sftp_default_editor_label(&settings.sftp, self.i18n),
@@ -313,14 +313,14 @@ impl SettingsControls<'_> {
             ),
             self.bool_row(
                 "settings_view.sftp.external_edit_auto_upload",
-                "settings_view.sftp.external_edit_auto_upload_hint",
+                "",
                 settings.sftp.external_edit_auto_upload,
                 |settings, enabled| settings.sftp.external_edit_auto_upload = enabled,
                 cx,
             ),
             self.setting_row(
                 "settings_view.sftp.external_edit_conflict",
-                "settings_view.sftp.external_edit_conflict_hint",
+                "",
                 self.sftp_select_control(
                     SettingsSelect::SftpExternalEditConflict,
                     sftp_external_edit_conflict_label(
@@ -617,7 +617,7 @@ impl SettingsControls<'_> {
                     .child(
                         self.setting_row(
                             "settings_view.sftp.editor_extensions",
-                            "settings_view.sftp.editor_extensions_hint",
+                            "",
                             self.settings_text_input_control_fill(
                                 SettingsInput::SftpEditorExtensions,
                                 &draft.extensions,

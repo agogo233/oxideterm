@@ -147,7 +147,7 @@ pub fn activity_button_with_pill(
             tokens.is_modern_shell() && active && paint_active_pill,
             |icon_el| {
                 icon_el
-                    .rounded(px(8.0))
+                    .rounded(px(tokens.radii.modern_row()))
                     .shadow(oxideterm_gpui_ui::surface::modern_pill_shadow(tokens))
             },
         )
@@ -198,6 +198,7 @@ pub fn tab_icon(kind: &TabKind) -> LucideIcon {
         TabKind::PluginManager | TabKind::Plugin { .. } => LucideIcon::Puzzle,
         TabKind::CloudSync => LucideIcon::Cloud,
         TabKind::Knowledge => LucideIcon::BookOpen,
+        TabKind::Sqlite => LucideIcon::Database,
         TabKind::Settings => LucideIcon::Settings,
         TabKind::Onboarding => LucideIcon::Sparkles,
     }

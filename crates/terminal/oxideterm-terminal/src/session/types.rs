@@ -236,6 +236,14 @@ pub trait TerminalSessionBackend: Send {
     fn reconnect_ssh(&mut self, _config: SshSessionConfig) -> Result<()> {
         bail!("Only SSH terminals support this reconnect operation")
     }
+    fn reply_to_tmux(
+        &mut self,
+        _origin: crate::TmuxReplyTarget,
+        _bytes: zeroize::Zeroizing<Vec<u8>>,
+    ) -> Result<()> {
+        anyhow::bail!("The tmux session has ended")
+    }
+
     fn write_protocol_bytes(&mut self, bytes: &[u8]) -> Result<()>;
     fn write_function_key(
         &mut self,
@@ -460,6 +468,11 @@ pub trait TerminalSessionBackend: Send {
     fn scroll_to_top(&mut self);
     fn scroll_to_bottom(&mut self);
     fn scroll_to_display_offset(&mut self, offset: usize);
+    /// One bounded turn against the display grid. A busy producer can defer
+    /// the whole read without exposing a partially assembled viewport.
+    fn try_fold_access(&self, _access: FoldAccess<'_>) -> Option<()> {
+        None
+    }
     fn retained_grid_bounds(&self) -> TerminalRetainedBounds;
     fn extract_grid_text(&self, request: GridTextExtractRequest) -> GridTextExtractResult;
     fn search_matches(&self, query: &str) -> Vec<TerminalSearchMatch>;
@@ -493,8 +506,9 @@ pub trait TerminalSessionBackend: Send {
     fn command_output_text(&self, _mark: &TerminalCommandMark) -> String {
         String::new()
     }
+    /// A successful attachment establishes the pane's first render baseline.
     fn try_initial_snapshot(&self) -> Option<TerminalSnapshot> {
-        Some(self.snapshot())
+        Some(self.snapshot_consuming_damage())
     }
     fn snapshot(&self) -> TerminalSnapshot;
     /// Takes a full snapshot and resets grid damage while still holding the

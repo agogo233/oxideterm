@@ -315,16 +315,18 @@ impl WorkspaceApp {
         cx: &mut Context<Self>,
     ) -> ShellContent {
         self.advance_theme_transition(window, cx);
-        self.rails
-            .fit(window.viewport_size().width.into(), &self.tokens);
-        self.rails.remember_focus(window, cx);
         let window_id = window.window_handle().window_id();
-        let previous_tab = self.active_tab_id(cx);
-        self.sync_tab_scope(cx);
-        self.sync_visible_main_tabs(cx);
-        if previous_tab != self.active_tab_id(cx) {
-            self.sync_active_tab_surface(cx);
-            self.needs_active_pane_focus = true;
+        if !self.app_lock.locked {
+            self.rails
+                .fit(window.viewport_size().width.into(), &self.tokens);
+            self.rails.remember_focus(window, cx);
+            let previous_tab = self.active_tab_id(cx);
+            self.sync_tab_scope(cx);
+            self.sync_visible_main_tabs(cx);
+            if previous_tab != self.active_tab_id(cx) {
+                self.sync_active_tab_surface(cx);
+                self.needs_active_pane_focus = true;
+            }
         }
         let mut active_ime_target = self.active_ime_target_for_window(window_id, cx);
         // Shared fields can take focus without changing GPUI's FocusHandle. An
@@ -343,15 +345,16 @@ impl WorkspaceApp {
         });
         self.begin_selectable_text_frame();
         self.schedule_pending_auto_close_terminal_sessions(window, cx);
+        if self.app_lock.locked {
+            let title = self.i18n.t("settings_view.general.app_lock_window_title");
+            if !cfg!(target_os = "macos") || window.window_title() != title {
+                window.set_window_title(&title);
+            }
+            return ShellContent::Exclusive(self.render_app_lock_screen(window, cx));
+        }
         self.sync_ai_workspace_visibility(cx);
         self.sync_knowledge_cache_visibility(cx);
         self.sync_terminal_render_caches(cx);
-        if self.app_lock.locked {
-            window.set_window_title(&SharedString::from(
-                self.i18n.t("settings_view.general.app_lock_window_title"),
-            ));
-            return ShellContent::Exclusive(self.render_app_lock_screen(window, cx));
-        }
         // Confirmation snapshots are immutable frame inputs. Sampling each
         // owner once avoids repeatedly cloning typed payloads during render.
         let ai_chat_confirm_snapshot = self.ai.state.read(cx).chat_confirm_snapshot();
@@ -364,9 +367,13 @@ impl WorkspaceApp {
             .map(|tab| self.tab_display_title(tab))
             .unwrap_or_else(|| "OxideTerm".to_string());
         // Keep Entity borrows out of window rendering callbacks.
-        let active_tab_projection = self
-            .active_tab(cx)
-            .map(|tab| (tab.id, tab.kind.clone(), tab.root_pane.clone()));
+        let active_tab_projection = self.active_tab(cx).map(|tab| {
+            (
+                tab.id,
+                tab.kind.clone(),
+                tab.root_pane.as_ref().map(|root| host.render_tree(root)),
+            )
+        });
         window.set_window_title(&SharedString::from(title));
         let vibrancy_mode =
             effective_vibrancy_mode(self.settings_store.settings(), &self.render_policy);
@@ -380,6 +387,16 @@ impl WorkspaceApp {
             appearance.in_app_frosted_glass_blur_strength as f32,
         );
         oxideterm_gpui_ui::set_privacy_mode(self.privacy_mode);
+        let privacy = &self.settings_store.settings().privacy;
+        oxideterm_gpui_ui::set_privacy_terminal_redaction(
+            privacy.redact_terminal_secrets,
+            privacy.redact_terminal_endpoints,
+        );
+        oxideterm_gpui_ui::set_privacy_surface_options(
+            privacy.mask_dashboard_names,
+            privacy.mask_sftp_files,
+            privacy.mask_local_files,
+        );
         if self.needs_active_pane_focus
             && !window.has_active_prompt()
             && active_tab_projection.as_ref().is_some_and(|(_, kind, _)| {
@@ -397,6 +414,7 @@ impl WorkspaceApp {
                         | TabKind::Plugin { .. }
                         | TabKind::CloudSync
                         | TabKind::Knowledge
+                        | TabKind::Sqlite
                         | TabKind::RemoteDesktop
                         | TabKind::Onboarding
                 )
@@ -445,6 +463,7 @@ impl WorkspaceApp {
                 }
                 (TabKind::CloudSync, _) => self.render_cloud_sync_surface(),
                 (TabKind::Knowledge, _) => self.render_knowledge_workspace_surface(),
+                (TabKind::Sqlite, _) => self.render_sqlite_surface(*tab_id, cx),
                 (TabKind::RemoteDesktop, _) => {
                     self.render_remote_desktop_surface(*tab_id, window, cx)
                 }
@@ -476,6 +495,19 @@ impl WorkspaceApp {
             window,
             cx,
         );
+        let content = if self.privacy_curtain {
+            div()
+                .size_full()
+                .relative()
+                .child(content)
+                .child(oxideterm_gpui_shell::panes::privacy_blur_curtain(
+                    &self.tokens,
+                    self.render_policy.allow_background_blur,
+                ))
+                .into_any_element()
+        } else {
+            content
+        };
         let active_tab_window_modals = active_tab_projection
             .as_ref()
             .map(|(tab_id, kind, _)| self.render_tab_window_modals(*tab_id, kind, window, cx))
@@ -679,6 +711,7 @@ impl WorkspaceApp {
                 return;
             }
             if this.audit.read(cx).owns_keyboard(window)
+                || this.host_tools.read(cx).quick_monitor_owns_keyboard(window)
                 || this
                     .host_tools_panel
                     .read(cx)
@@ -908,6 +941,14 @@ impl WorkspaceApp {
                     &this.settings_store.settings().keybindings.overrides,
                 )
                 && this.handle_file_manager_key_with_action(event, Some(action), cx)
+            {
+                window.prevent_default();
+                cx.stop_propagation();
+            } else if active_ime_target.is_none()
+                && this.active_window_modal_owner(cx).is_none()
+                && !(this.ai_sidebar_visible()
+                    && this.ai.state.read(cx).sidebar_keyboard_target_focused())
+                && this.handle_sqlite_key(event, window, cx)
             {
                 window.prevent_default();
                 cx.stop_propagation();
@@ -1170,7 +1211,26 @@ impl WorkspaceApp {
             }),
         )
         .when(!disclaimer_locked, |root| {
-            root.on_action(cx.listener(|this, _: &NewTerminal, window, cx| {
+            root.on_drop::<gpui::ExternalPaths>(cx.listener(
+                |this, paths: &gpui::ExternalPaths, window, cx| {
+                    let sqlite_paths: Vec<PathBuf> = paths
+                        .paths()
+                        .iter()
+                        .filter(|p| oxideterm_sqlite::is_sqlite_database_path(p))
+                        .cloned()
+                        .collect();
+                    for path in sqlite_paths {
+                        this.open_sqlite_tab(
+                            path,
+                            None,
+                            oxideterm_sqlite::SqliteOpenMode::ReadOnly,
+                            window,
+                            cx,
+                        );
+                    }
+                },
+            ))
+            .on_action(cx.listener(|this, _: &NewTerminal, window, cx| {
                 let _ = this.create_local_terminal_tab(window, cx);
             }))
             .on_action(cx.listener(
@@ -1403,9 +1463,25 @@ impl WorkspaceApp {
                 .then(|| tab_bar.take())
                 .flatten();
         let tabs_in_titlebar = merged_tabs.is_some();
-        let title_row = environment
-            .titlebar_visible
-            .then(|| self.render_title_bar(window, &environment, merged_tabs, cx));
+        let (title_row, leading_tabs_aligned) = if environment.titlebar_visible {
+            let (row, aligned) = self.render_title_bar(window, &environment, merged_tabs, cx);
+            (Some(row), aligned)
+        } else {
+            (None, false)
+        };
+        let first_tab_active = {
+            let host = self.tab_host.read(cx);
+            let active = host.group_selection(false);
+            active.is_some()
+                && host
+                    .group_tabs(false)
+                    .next()
+                    .is_some_and(|(_, tab)| Some(tab.id) == active)
+        };
+        let flush_active_leading_tab = tabs_in_titlebar
+            && leading_tabs_aligned
+            && first_tab_active
+            && self.main_window_tabs.read(cx).leading_edge_settled();
         let left_rail = self
             .rails
             .left
@@ -1478,8 +1554,19 @@ impl WorkspaceApp {
         let right_rail = right_rail.map(rail);
         use super::modal_owner::DesktopPortal;
         let frame = ShellFrameSlots {
-            root, environment, background: window_background_layer, title_row, left_rail, left_panel,
-            tab_bar, center: content, right_panel, right_rail, overlays: Default::default(),
+            root,
+            environment,
+            background: window_background_layer,
+            title_row,
+            left_rail,
+            left_panel,
+            tab_bar,
+            tabs_in_titlebar,
+            flush_active_leading_tab,
+            center: content,
+            right_panel,
+            right_rail,
+            overlays: Default::default(),
         }
             .when(embedded_sftp_resize_cursor_active, |root| {
                 root.child(
@@ -1526,10 +1613,6 @@ impl WorkspaceApp {
             }), |root, menu| root.child(menu))
             .at(DesktopPortal::ConnectionForm as u16)
             .child(self.connections.form_body())
-            .when_some(
-                self.render_plugin_connection_form(window, cx),
-                |root, form| root.child(form),
-            )
             .at(DesktopPortal::SftpPresentation as u16)
             .when_some(self.render_sftp_presentation_dialog(cx), |root, dialog| {
                 root.child(dialog)
@@ -1598,6 +1681,11 @@ impl WorkspaceApp {
             .at(DesktopPortal::TerminalTriggerQuickCommand as u16)
             .when_some(
                 self.render_terminal_trigger_quick_command_confirm(cx),
+                |root, dialog| root.child(dialog),
+            )
+            .at(DesktopPortal::ProgramResume as u16)
+            .when_some(
+                self.render_program_resume_confirm_dialog(cx),
                 |root, dialog| root.child(dialog),
             )
             .at(DesktopPortal::CloudSync as u16)
@@ -1757,6 +1845,10 @@ impl WorkspaceApp {
             .at(DesktopPortal::VersionMigration as u16)
             .when(self.version_migration.open, |root| {
                 root.child(self.render_version_migration_modal(window, cx))
+            })
+            .at(DesktopPortal::ModernUiPrompt as u16)
+            .when(self.modern_ui_prompt_visible(), |root| {
+                root.child(self.render_modern_ui_prompt_modal(cx))
             })
             .at(DesktopPortal::LegalNotice as u16)
             .when(

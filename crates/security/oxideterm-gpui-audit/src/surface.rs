@@ -86,6 +86,7 @@ enum AuditFilter {
     Outcome,
     Time,
     SearchField,
+    Export,
 }
 
 impl AuditFilter {
@@ -97,6 +98,7 @@ impl AuditFilter {
             Self::Outcome => SelectAnchorId::AuditOutcome,
             Self::Time => SelectAnchorId::AuditTime,
             Self::SearchField => SelectAnchorId::AuditSearchField,
+            Self::Export => SelectAnchorId::AuditExport,
         }
     }
 }
@@ -121,6 +123,7 @@ pub struct AuditState {
     sessions: AuditSessions,
     selected: Option<Arc<AuditRecord>>,
     query: AuditQuery,
+    active_query: Option<Arc<AuditQuery>>,
     cursors: Vec<Option<i64>>,
     next_cursor: Option<i64>,
     error: Option<AuditError>,
@@ -138,7 +141,9 @@ pub struct AuditState {
     task: Option<gpui::Task<()>>,
     generation: u64,
     observer: Option<gpui::Task<()>>,
+    observing_revisions: bool,
     last_health: Option<AuditHealth>,
+    refresh_pending: bool,
     requested_health: Option<AuditHealth>,
     scroll: UniformListScrollHandle,
     // Cancel page tasks and pending view operations before stopping collection.
@@ -177,6 +182,7 @@ impl AuditState {
                 limit: 100,
                 ..Default::default()
             },
+            active_query: None,
             cursors: vec![None],
             next_cursor: None,
             loading: false,
@@ -193,7 +199,9 @@ impl AuditState {
             task: None,
             generation: 0,
             observer: None,
+            observing_revisions: false,
             last_health: None,
+            refresh_pending: false,
             requested_health: None,
             scroll: UniformListScrollHandle::new(),
         }
@@ -224,9 +232,21 @@ impl std::ops::Deref for AuditView {
 }
 
 impl gpui::Render for AuditView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.audit.observing_revisions && (self.bindings.is_showing)(cx) {
+            self.start_audit_delivery(true, cx);
+        }
         if let Some(frame) = (self.bindings.frame)(cx) {
             self.frame = frame;
+        }
+        if self.audit.refresh_pending && !self.audit.loading && (self.bindings.is_showing)(cx) {
+            self.audit.refresh_pending = false;
+            let generation = self.audit.generation;
+            cx.defer_in(window, move |this, _, cx| {
+                if this.audit.generation == generation && (this.bindings.is_showing)(cx) {
+                    this.refresh_audit(false, cx);
+                }
+            });
         }
         let content = self.render_audit_content(cx);
         let filter_menu = self.render_audit_filter_menu(cx);
@@ -249,7 +269,7 @@ impl gpui::Render for AuditView {
                     cx.stop_propagation();
                     return;
                 }
-                if this.handle_audit_filter_key(&event.keystroke.key, cx)
+                if this.handle_audit_filter_key(&event.keystroke.key, window, cx)
                     || this.handle_audit_input_key(event, window, cx)
                 {
                     window.prevent_default();
@@ -290,7 +310,7 @@ impl AuditView {
             frame,
             select_anchors: Default::default(),
         };
-        view.start_audit_delivery(cx);
+        view.start_audit_delivery(false, cx);
         view
     }
 
@@ -308,6 +328,26 @@ impl AuditView {
         self.audit.confirm_dialog = None;
         self.dismiss_filter(cx);
         self.blur_input(cx);
+    }
+
+    pub(super) fn audit_has_active_filters(&self) -> bool {
+        let q = &self.audit.query;
+        self.audit.time_filter != 0
+            || !self.audit.search.trim().is_empty()
+            || q.category.is_some()
+            || q.severity.is_some()
+            || q.source.is_some()
+            || q.outcome.is_some()
+            || q.after_ms.is_some()
+            || q.until_ms.is_some()
+            || q.search.is_some()
+            || q.protocol.is_some()
+            || q.connection_id.is_some()
+            || q.remote_account.is_some()
+            || q.local_account.is_some()
+            || q.session_id.is_some()
+            || q.operation_id.is_some()
+            || q.parent_id.is_some()
     }
 
     pub fn show_page(&mut self, cx: &mut Context<Self>) {
@@ -330,6 +370,12 @@ impl AuditView {
         options: ToolbarButtonOptions,
         listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     ) -> gpui::Div {
+        let height = options.height.unwrap_or(match options.button.size {
+            ButtonSize::Default => self.tokens.metrics.ui_button_default_height,
+            ButtonSize::Sm => self.tokens.metrics.ui_button_sm_height,
+            ButtonSize::Lg => self.tokens.metrics.ui_button_lg_height,
+            ButtonSize::Icon => self.tokens.metrics.ui_button_icon_size,
+        });
         oxideterm_gpui_ui::button::toolbar_action_button(
             &self.tokens,
             label,
@@ -337,6 +383,9 @@ impl AuditView {
             options,
             listener,
         )
+        .when(self.tokens.is_modern_shell(), |button| {
+            button.rounded(px(self.tokens.radii.modern_capsule(height)))
+        })
     }
 
     fn render_lucide_icon(icon: LucideIcon, size: f32, color: gpui::Rgba) -> AnyElement {
@@ -347,11 +396,22 @@ impl AuditView {
             .into_any_element()
     }
 
-    fn start_audit_delivery(&mut self, cx: &mut Context<Self>) {
+    fn start_audit_delivery(&mut self, revisions: bool, cx: &mut Context<Self>) {
+        self.audit.observer = None;
+        self.audit.observing_revisions = revisions;
+        let Some(changes) = self
+            .audit
+            .client
+            .as_ref()
+            .map(|c| c.health_changes(revisions))
+        else {
+            return;
+        };
         self.audit.observer = Some(cx.spawn(async move |weak, cx| {
-            loop {
-                // Keep foreground wakeups on GPUI's scheduler, including its test clock.
+            while changes.recv().await.is_ok() {
+                // Coalesce bursts without scheduling any timer while idle.
                 cx.background_executor().timer(Duration::from_secs(1)).await;
+                let _ = changes.try_recv();
                 if weak
                     .update(cx, |this, cx| {
                         let Some(client) = &this.audit.client else {
@@ -364,8 +424,7 @@ impl AuditView {
                         {
                             this.dispatch(AuditWindowRequest::StorageUnavailable, cx);
                         }
-                        // Compare against the version at query start, not the last timer
-                        // tick: writes that arrived during a slow read still need delivery.
+                        // Compare against the query start, including writes during a slow read.
                         let dirty = this.audit.requested_health.is_none_or(|old| {
                             old.ready != health.ready
                                 || old.expired != health.expired
@@ -394,12 +453,12 @@ impl AuditView {
                                     && this.audit.recordings.player.is_none()
                             }
                         };
-                        if dirty
-                            && first_page
-                            && !this.audit.loading
-                            && (this.bindings.is_showing)(cx)
-                        {
-                            this.refresh_audit(false, cx);
+                        if dirty && first_page {
+                            if this.audit.loading || !(this.bindings.is_showing)(cx) {
+                                this.audit.refresh_pending = true;
+                            } else {
+                                this.refresh_audit(false, cx);
+                            }
                         } else if previous.is_none_or(|old| {
                             old.error != health.error
                                 || old.unrecorded != health.unrecorded
@@ -417,6 +476,10 @@ impl AuditView {
     }
 
     fn refresh_audit(&mut self, reset: bool, cx: &mut Context<Self>) {
+        self.audit.refresh_pending = false;
+        if reset {
+            self.audit.active_query = None;
+        }
         if self.audit.view == AuditPage::Recordings {
             self.refresh_audit_recordings(reset, cx);
             return;
@@ -434,8 +497,18 @@ impl AuditView {
         self.audit.requested_health = Some(client.health());
         self.audit.generation += 1;
         let generation = self.audit.generation;
-        let mut query = self.audit.query.clone();
-        query.before_sequence = self.audit.cursors.last().copied().flatten();
+        let before = self.audit.cursors.last().copied().flatten();
+        if self
+            .audit
+            .active_query
+            .as_deref()
+            .is_none_or(|old| old.before_sequence != before || old != &self.audit.query)
+        {
+            let mut query = self.audit.query.clone();
+            query.before_sequence = before;
+            self.audit.active_query = Some(Arc::new(query));
+        }
+        let query = self.audit.active_query.clone().expect("active query");
         self.audit.loading = true;
         if reset {
             self.audit.selected = None;
@@ -443,7 +516,7 @@ impl AuditView {
         self.audit.error = None;
         self.audit.task = Some(cx.spawn(async move |weak, cx| {
             let policy = client.policy().await;
-            let result = client.query(query).await;
+            let result = client.query_shared(query).await;
             let _ = weak.update(cx, |this, cx| {
                 if this.audit.generation != generation {
                     return;
@@ -776,7 +849,7 @@ impl AuditView {
                                     .w_full()
                                     .max_h(px(220.0))
                                     .rounded(px(if modern {
-                                        self.tokens.radii.md.max(8.0)
+                                        self.tokens.radii.modern_scaled(8.0, 12.0)
                                     } else {
                                         self.tokens.radii.md
                                     }))
@@ -922,16 +995,24 @@ impl AuditView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let tokens = self.tokens;
+        let modern = tokens.is_modern_shell();
         let label = self.i18n.t(label_key);
         oxideterm_gpui_ui::button::icon_button(
             &tokens,
             Self::render_lucide_icon(icon, 15.0, rgb(tokens.ui.text_muted)),
             IconButtonOptions {
                 disabled,
-                hover_background: Some(rgb(tokens.ui.bg_hover)),
+                hover_background: Some(if modern {
+                    oxideterm_gpui_ui::control_soft_hover_color(&tokens)
+                } else {
+                    rgb(tokens.ui.bg_hover)
+                }),
                 ..IconButtonOptions::opaque_toolbar(28.0, ButtonRadius::Sm)
             },
         )
+        .when(modern, |button| {
+            button.rounded(px(tokens.radii.modern_scaled(6.0, 10.0)))
+        })
         .id((gpui::ElementId::from("audit-action"), label_key.to_owned()))
         .aria_label(label.clone())
         .flex_none()

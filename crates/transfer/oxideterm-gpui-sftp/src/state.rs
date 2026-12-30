@@ -465,10 +465,19 @@ pub enum SftpActionMenuKind {
     Remote,
 }
 
+/// Active view inside a pane's overflow action popover.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SftpActionMenuPage {
+    Main,
+    Bookmarks,
+    Sort { from_main: bool },
+}
+
 /// Window-anchored pane action popover opened from the `···` button.
 #[derive(Clone, Copy, Debug)]
 pub struct SftpActionMenu {
     pub kind: SftpActionMenuKind,
+    pub page: SftpActionMenuPage,
     pub x: f32,
     pub y: f32,
 }
@@ -641,6 +650,7 @@ pub struct SftpWorkspaceEntity {
     pub(crate) remote_sort_field: SftpSortField,
     pub(crate) local_sort_direction: SftpSortDirection,
     pub(crate) remote_sort_direction: SftpSortDirection,
+    pub(crate) sort_case_sensitive: bool,
     pub local_selected: oxideterm_gpui_file_manager::FileSelection,
     pub remote_selected: oxideterm_gpui_file_manager::FileSelection,
     pub local_file_scroll: UniformListScrollHandle,
@@ -836,6 +846,7 @@ impl SftpWorkspaceEntity {
             remote_sort_field: SftpSortField::Name,
             local_sort_direction: SftpSortDirection::Asc,
             remote_sort_direction: SftpSortDirection::Asc,
+            sort_case_sensitive: false,
             local_selected: Default::default(),
             remote_selected: Default::default(),
             local_file_scroll: UniformListScrollHandle::new(),

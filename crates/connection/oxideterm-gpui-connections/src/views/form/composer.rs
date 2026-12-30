@@ -16,6 +16,7 @@ pub(super) const CONNECTION_STUDIO_COMPACT_VIEWPORT_MARGIN: f32 = 8.0;
 pub(super) const CONNECTION_STUDIO_SIDEBAR_WIDTH: f32 = 180.0;
 pub(super) const CONNECTION_STUDIO_SIDEBAR_SLIM_WIDTH: f32 = 144.0;
 pub(super) const CONNECTION_STUDIO_SIDEBAR_ICON_WIDTH: f32 = 54.0;
+const STUDIO_PROTOCOL_PAGE_SELECTOR_ID: &str = "new-connection-studio-protocol-page";
 
 /// Responsive breakpoints derived from the live modal width so small split
 /// windows, standard laptops, and 4K displays all avoid clipping or crowding.
@@ -202,6 +203,9 @@ impl ConnectionFormView {
                 LucideIcon::FolderSync,
                 self.i18n.t("modals.new_connection.transport_ftp"),
             ),
+            NewConnectionTransport::Sqlite => {
+                (LucideIcon::Database, self.i18n.t("sqlite.tab_title"))
+            }
         }
     }
 
@@ -225,9 +229,11 @@ impl ConnectionFormView {
             return div().into_any_element();
         };
         let preview_color = parse_rgb24_hex(&color_value).unwrap_or(theme.accent);
-        let preview_bg = parse_rgb24_hex(&bg_value)
+        let preview_bg_rgb = parse_rgb24_hex(&bg_value);
+        let preview_bg = preview_bg_rgb
             .map(rgb)
             .unwrap_or_else(|| rgba((preview_color << 8) | 0x20));
+        let preview_dark_surface = is_dark_surface(preview_bg_rgb.unwrap_or(theme.bg_card));
         let (default_icon, _) = self.transport_display_meta(transport);
         let active_icon = session_icon_from_id(Some(&icon_value)).unwrap_or(default_icon.into());
 
@@ -241,7 +247,7 @@ impl ConnectionFormView {
             .flex()
             .items_center()
             .justify_center()
-            .child(active_icon.render(icon_px, rgb(preview_color), true))
+            .child(active_icon.render(icon_px, rgb(preview_color), true, preview_dark_surface))
             .into_any_element()
     }
 
@@ -251,6 +257,7 @@ impl ConnectionFormView {
             "new-connection-modal-form-scroll",
             "standalone-sftp-form-scroll",
             "ssh-tunnel-form-scroll",
+            "plugin-connection-form-scroll",
         ] {
             self.selectable_text_scroll_handle(id).set_offset(origin);
         }
@@ -273,6 +280,9 @@ impl ConnectionFormView {
         }
         if self.environment.tunnel.is_some() {
             self.request(FormAction::LeaveTunnel, Some(window), cx);
+        }
+        if self.environment.plugin_form.is_some() {
+            self.request(FormAction::LeavePluginForm, Some(window), cx);
         }
         self.reset_studio_form_scroll();
         let mut should_refresh_ports = false;
@@ -314,16 +324,7 @@ impl ConnectionFormView {
                 }
                 #[cfg(not(target_family = "wasm"))]
                 if transport != NewConnectionTransport::Ble {
-                    form.ble.scan_generation += 1;
-                    form.ble.scanning = false;
-                    form.ble.scan_started = false;
-                    form.ble.inspecting = false;
-                    form.ble.devices.clear();
-                    form.ble.adapter_guard = None;
-                    form.ble.selected_device_id = None;
-                    form.ble.device_details = None;
-                    form.ble.inspect_error = None;
-                    form.ble.selected_service_uuid = None;
+                    form.ble.clear_discovery();
                 }
                 #[cfg(not(target_family = "wasm"))]
                 if transport != NewConnectionTransport::Container {
@@ -399,6 +400,11 @@ impl ConnectionFormView {
         let theme = self.tokens.ui;
         let icon_only = layout.icon_only_sidebar;
         let tunnel_active = self.environment.tunnel.is_some();
+        let active_plugin = self
+            .environment
+            .plugin_form
+            .as_ref()
+            .map(|form| (form.plugin_id.as_str(), form.type_id.as_str()));
         let active_transport = self
             .connection_form_state(cx)
             .form
@@ -410,57 +416,116 @@ impl ConnectionFormView {
         enum ProtocolEntry {
             BuiltIn(NewConnectionTransport, NewConnectionField),
             Tunnel,
+            Plugin(String, FormPluginType),
         }
 
-        let mut groups: Vec<Vec<ProtocolEntry>> = vec![
-            vec![
-                ProtocolEntry::BuiltIn(NewConnectionTransport::Ssh, NewConnectionField::Name),
-                ProtocolEntry::BuiltIn(NewConnectionTransport::Mosh, NewConnectionField::Name),
-                ProtocolEntry::BuiltIn(NewConnectionTransport::Et, NewConnectionField::Name),
-                ProtocolEntry::BuiltIn(NewConnectionTransport::Telnet, NewConnectionField::Host),
-                ProtocolEntry::BuiltIn(
-                    NewConnectionTransport::LocalTerminal,
-                    NewConnectionField::Name,
-                ),
-            ],
-            {
-                let mut remote_desktop = vec![
-                    ProtocolEntry::BuiltIn(NewConnectionTransport::Rdp, NewConnectionField::Host),
-                    ProtocolEntry::BuiltIn(NewConnectionTransport::Vnc, NewConnectionField::Host),
-                    ProtocolEntry::BuiltIn(NewConnectionTransport::Spice, NewConnectionField::Host),
-                ];
-                if cfg!(target_os = "windows") {
-                    remote_desktop.push(ProtocolEntry::BuiltIn(
-                        NewConnectionTransport::WslGraphics,
+        let (db_plugins, general_plugins): (Vec<_>, Vec<_>) = plugin_types
+            .into_iter()
+            .partition(|(_, definition)| definition.is_database());
+
+        let has_page_two =
+            self.environment.browser.is_none() && !matches!(&self.flow, FormOwner::Portable(..));
+        let active_is_db_plugin = active_plugin.is_some_and(|(plugin_id, type_id)| {
+            db_plugins
+                .iter()
+                .any(|(p, def)| p.as_str() == plugin_id && def.id.as_str() == type_id)
+        });
+        let active_page: u8 = if has_page_two
+            && !tunnel_active
+            && (active_is_db_plugin
+                || (active_plugin.is_none() && active_transport == NewConnectionTransport::Sqlite))
+        {
+            2
+        } else {
+            1
+        };
+
+        let mut groups: Vec<Vec<ProtocolEntry>> = if active_page == 2 {
+            let mut db_groups = vec![vec![ProtocolEntry::BuiltIn(
+                NewConnectionTransport::Sqlite,
+                NewConnectionField::SqlitePath,
+            )]];
+            if !db_plugins.is_empty() {
+                db_groups.push(
+                    db_plugins
+                        .into_iter()
+                        .map(|(plugin, definition)| ProtocolEntry::Plugin(plugin, definition))
+                        .collect(),
+                );
+            }
+            db_groups
+        } else {
+            let mut page_one = vec![
+                vec![
+                    ProtocolEntry::BuiltIn(NewConnectionTransport::Ssh, NewConnectionField::Name),
+                    ProtocolEntry::BuiltIn(NewConnectionTransport::Mosh, NewConnectionField::Name),
+                    ProtocolEntry::BuiltIn(NewConnectionTransport::Et, NewConnectionField::Name),
+                    ProtocolEntry::BuiltIn(
+                        NewConnectionTransport::Telnet,
+                        NewConnectionField::Host,
+                    ),
+                    ProtocolEntry::BuiltIn(
+                        NewConnectionTransport::LocalTerminal,
                         NewConnectionField::Name,
-                    ));
-                }
-                remote_desktop
-            },
-            vec![
-                ProtocolEntry::BuiltIn(
-                    NewConnectionTransport::Serial,
-                    NewConnectionField::SerialPortPath,
-                ),
-                #[cfg(not(target_family = "wasm"))]
-                ProtocolEntry::BuiltIn(
-                    NewConnectionTransport::Container,
-                    NewConnectionField::ContainerShell,
-                ),
-                ProtocolEntry::BuiltIn(
-                    NewConnectionTransport::Ble,
-                    NewConnectionField::BleProfileName,
-                ),
-            ],
-            vec![
-                ProtocolEntry::BuiltIn(
-                    NewConnectionTransport::StandaloneSftp,
-                    NewConnectionField::Name,
-                ),
-                ProtocolEntry::BuiltIn(NewConnectionTransport::Ftp, NewConnectionField::Name),
-                ProtocolEntry::Tunnel,
-            ],
-        ];
+                    ),
+                ],
+                {
+                    let mut remote_desktop = vec![
+                        ProtocolEntry::BuiltIn(
+                            NewConnectionTransport::Rdp,
+                            NewConnectionField::Host,
+                        ),
+                        ProtocolEntry::BuiltIn(
+                            NewConnectionTransport::Vnc,
+                            NewConnectionField::Host,
+                        ),
+                        ProtocolEntry::BuiltIn(
+                            NewConnectionTransport::Spice,
+                            NewConnectionField::Host,
+                        ),
+                    ];
+                    if cfg!(target_os = "windows") {
+                        remote_desktop.push(ProtocolEntry::BuiltIn(
+                            NewConnectionTransport::WslGraphics,
+                            NewConnectionField::Name,
+                        ));
+                    }
+                    remote_desktop
+                },
+                vec![
+                    ProtocolEntry::BuiltIn(
+                        NewConnectionTransport::Serial,
+                        NewConnectionField::SerialPortPath,
+                    ),
+                    #[cfg(not(target_family = "wasm"))]
+                    ProtocolEntry::BuiltIn(
+                        NewConnectionTransport::Container,
+                        NewConnectionField::ContainerShell,
+                    ),
+                    ProtocolEntry::BuiltIn(
+                        NewConnectionTransport::Ble,
+                        NewConnectionField::BleProfileName,
+                    ),
+                ],
+                vec![
+                    ProtocolEntry::BuiltIn(
+                        NewConnectionTransport::StandaloneSftp,
+                        NewConnectionField::Name,
+                    ),
+                    ProtocolEntry::BuiltIn(NewConnectionTransport::Ftp, NewConnectionField::Name),
+                    ProtocolEntry::Tunnel,
+                ],
+            ];
+            if self.environment.browser.is_none() && !general_plugins.is_empty() {
+                page_one.push(
+                    general_plugins
+                        .into_iter()
+                        .map(|(plugin, definition)| ProtocolEntry::Plugin(plugin, definition))
+                        .collect(),
+                );
+            }
+            page_one
+        };
 
         if let Some(caps) = self.environment.browser {
             for group in &mut groups {
@@ -472,7 +537,10 @@ impl ConnectionFormView {
                 group.retain(|entry| {
                     !matches!(
                         entry,
-                        ProtocolEntry::BuiltIn(NewConnectionTransport::WslGraphics, _)
+                        ProtocolEntry::BuiltIn(
+                            NewConnectionTransport::WslGraphics | NewConnectionTransport::Sqlite,
+                            _
+                        )
                     )
                 });
             }
@@ -506,9 +574,13 @@ impl ConnectionFormView {
                 let index = item_offsets_y.len();
                 let is_active = match entry {
                     ProtocolEntry::BuiltIn(transport, _) => {
-                        !tunnel_active && *transport == active_transport
+                        !tunnel_active && active_plugin.is_none() && *transport == active_transport
                     }
                     ProtocolEntry::Tunnel => tunnel_active,
+                    ProtocolEntry::Plugin(plugin, definition) => {
+                        !tunnel_active
+                            && active_plugin == Some((plugin.as_str(), definition.id.as_str()))
+                    }
                 };
                 if is_active {
                     active_index = index;
@@ -534,7 +606,7 @@ impl ConnectionFormView {
                 .absolute()
                 .inset_0()
                 .rounded(px(if modern {
-                    self.tokens.radii.md.max(8.0)
+                    self.tokens.radii.md
                 } else {
                     self.tokens.radii.md
                 }))
@@ -594,6 +666,15 @@ impl ConnectionFormView {
                         "new-connection-transport-Tunnel".to_string(),
                         LucideIcon::Network,
                         self.i18n.t("ssh_tunnel.title"),
+                    ),
+                    ProtocolEntry::Plugin(plugin, definition) => (
+                        SharedString::from(format!(
+                            "studio-transport-plugin-{plugin}-{}",
+                            definition.id
+                        )),
+                        format!("new-connection-transport-plugin-{plugin}-{}", definition.id),
+                        LucideIcon::from_plugin_name(&definition.icon),
+                        definition.title.clone(),
                     ),
                 };
 
@@ -671,6 +752,26 @@ impl ConnectionFormView {
                                         this.request(FormAction::OpenTunnel, Some(window), cx);
                                     }
                                 }
+                                ProtocolEntry::Plugin(ref plugin, ref definition) => {
+                                    let already_open =
+                                        this.environment.plugin_form.as_ref().is_some_and(
+                                            |active| {
+                                                active.plugin_id == *plugin
+                                                    && active.type_id == definition.id
+                                            },
+                                        );
+                                    if !already_open {
+                                        this.close_new_connection_select(cx);
+                                        this.request(
+                                            FormAction::OpenPluginForm {
+                                                plugin: plugin.clone(),
+                                                type_id: definition.id.clone(),
+                                            },
+                                            Some(window),
+                                            cx,
+                                        );
+                                    }
+                                }
                             }
                             cx.stop_propagation();
                         }),
@@ -679,58 +780,149 @@ impl ConnectionFormView {
             }
         }
 
-        if self.environment.browser.is_none() && !plugin_types.is_empty() {
-            list = list.child(divider());
-            for (plugin, definition) in plugin_types {
-                list = list.child(
-                    div()
-                        .flex_none()
-                        .w_full()
-                        .h(px(protocol_row_height))
-                        .px(px(if icon_only { 0.0 } else { 8.0 }))
-                        .rounded(px(self.tokens.radii.md))
-                        .cursor_pointer()
-                        .hover(|el| el.bg(rgba((theme.bg_hover << 8) | 0x99)))
-                        .flex()
-                        .items_center()
-                        .when(icon_only, |el| el.justify_center())
-                        .when(!icon_only, |el| el.gap(px(8.0)).child(div().w(px(2.5))))
-                        .child(Self::render_lucide_icon(
-                            LucideIcon::from_plugin_name(&definition.icon),
-                            protocol_icon_size,
-                            rgb(theme.text_muted),
-                        ))
-                        .when(!icon_only, |el| {
-                            el.child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(protocol_font_size))
-                                    .text_color(rgb(theme.text))
-                                    .child(definition.title),
-                            )
+        let scroll = self.selectable_text_scroll_handle("new-connection-transport-scroll");
+        let active_page_index = usize::from(active_page.saturating_sub(1));
+        let page_transitioning = self
+            .user_motion
+            .is_active_for(STUDIO_PROTOCOL_PAGE_SELECTOR_ID, active_page_index);
+        let previous_page_index = self
+            .user_motion
+            .previous_index_for(STUDIO_PROTOCOL_PAGE_SELECTOR_ID, active_page_index)
+            .unwrap_or(active_page_index)
+            .min(1);
+        let pager = has_page_two.then(|| {
+            let item_width = 0.5_f32;
+            let indicator = div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .w(gpui::relative(item_width))
+                .rounded(px(self.tokens.radii.sm))
+                .bg(rgb(theme.bg_card))
+                .border_1()
+                .border_color(if modern {
+                    oxideterm_gpui_ui::control_border_color(&self.tokens)
+                } else {
+                    rgb(theme.border).into()
+                })
+                .when(modern, |pill| {
+                    pill.shadow(oxideterm_gpui_ui::modern_pill_shadow(&self.tokens))
+                });
+            let indicator = oxideterm_gpui_ui::segmented_control::selection_indicator(
+                &self.tokens,
+                STUDIO_PROTOCOL_PAGE_SELECTOR_ID,
+                indicator,
+                previous_page_index as f32 * item_width,
+                active_page_index as f32 * item_width,
+                page_transitioning,
+            );
+            let page_button = |page: u8, active: bool| {
+                let target_index = usize::from(page.saturating_sub(1));
+                div()
+                    .id(("studio-protocol-page", page as u64))
+                    .relative()
+                    .h(px(24.0))
+                    .rounded(px(self.tokens.radii.sm))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(self.tokens.metrics.ui_text_xs))
+                    .font_weight(if active {
+                        gpui::FontWeight::SEMIBOLD
+                    } else {
+                        gpui::FontWeight::NORMAL
+                    })
+                    .text_color(rgb(if active {
+                        theme.text_heading
+                    } else {
+                        theme.text_muted
+                    }))
+                    .when(!active, |pill| {
+                        pill.hover(|hover| {
+                            hover
+                                .bg(rgba((theme.bg_hover << 8) | 0x99))
+                                .text_color(rgb(theme.text))
                         })
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, window, cx| {
-                                this.close_new_connection_select(cx);
-                                this.request(
-                                    FormAction::OpenPluginForm {
-                                        plugin: plugin.clone(),
-                                        type_id: definition.id.clone(),
-                                    },
-                                    Some(window),
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _event, window, cx| {
+                            if target_index != active_page_index {
+                                this.begin_user_segmented_control_transition_with_history(
+                                    STUDIO_PROTOCOL_PAGE_SELECTOR_ID,
+                                    Some(active_page_index),
+                                    target_index,
+                                    None,
                                     cx,
                                 );
-                                cx.stop_propagation();
-                            }),
+                            }
+                            if page == 1 && active_page != 1 {
+                                this.select_composer_transport(
+                                    NewConnectionTransport::Ssh,
+                                    NewConnectionField::Name,
+                                    window,
+                                    cx,
+                                );
+                            } else if page == 2 && active_page != 2 {
+                                this.select_composer_transport(
+                                    NewConnectionTransport::Sqlite,
+                                    NewConnectionField::SqlitePath,
+                                    window,
+                                    cx,
+                                );
+                            }
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child(page.to_string())
+            };
+            div()
+                .flex_none()
+                .px(px(if icon_only { 6.0 } else { 10.0 }))
+                .pt(px(8.0))
+                .pb(px(6.0))
+                .border_b_1()
+                .border_color(oxideterm_gpui_ui::chrome_seam_color(&self.tokens, false))
+                .child(
+                    div()
+                        .w_full()
+                        .p(px(2.0))
+                        .rounded(px(self.tokens.radii.md))
+                        .bg(rgb(theme.bg))
+                        .border_1()
+                        .border_color(oxideterm_gpui_ui::control_border_color(&self.tokens))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .relative()
+                                .w_full()
+                                .grid()
+                                .grid_cols(2)
+                                .child(indicator)
+                                .child(page_button(1, active_page == 1))
+                                .child(page_button(2, active_page == 2)),
                         ),
-                );
-            }
-        }
+                )
+        });
 
-        let scroll = self.selectable_text_scroll_handle("new-connection-transport-scroll");
+        let animated_list: AnyElement = if page_transitioning {
+            let offset_x = if active_page_index >= previous_page_index {
+                12.0
+            } else {
+                -12.0
+            };
+            oxideterm_gpui_ui::motion::slide_fade_in_x(
+                &self.tokens,
+                ("studio-protocol-list-page", active_page as u64),
+                list,
+                offset_x,
+                oxideterm_gpui_ui::motion::MotionDuration::Control,
+            )
+        } else {
+            list.into_any_element()
+        };
+
         div()
             .w(px(sidebar_width))
             .flex_none()
@@ -738,18 +930,27 @@ impl ConnectionFormView {
             .bg(rgb(theme.bg_panel))
             .border_r_1()
             .border_color(oxideterm_gpui_ui::chrome_seam_color(&self.tokens, false))
-            .relative()
+            .flex()
+            .flex_col()
+            .when_some(pager, |rail, pager| rail.child(pager))
             .child(
                 div()
-                    .id("new-connection-transport-scroll")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&scroll)
-                    .px(px(if icon_only { 6.0 } else { 10.0 }))
-                    .py(px(8.0))
-                    .child(list),
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .relative()
+                    .child(
+                        div()
+                            .id("new-connection-transport-scroll")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&scroll)
+                            .px(px(if icon_only { 6.0 } else { 10.0 }))
+                            .py(px(8.0))
+                            .child(animated_list),
+                    )
+                    .child(Scrollbar::new(&scroll).axis(ScrollbarAxis::Vertical)),
             )
-            .child(Scrollbar::new(&scroll).axis(ScrollbarAxis::Vertical))
             .into_any_element()
     }
 
@@ -764,7 +965,7 @@ impl ConnectionFormView {
     ) -> AnyElement {
         let theme = self.tokens.ui;
         let shell_radius = if self.tokens.is_modern_shell() {
-            self.tokens.radii.lg.max(12.0)
+            self.tokens.radii.modern_modal()
         } else {
             self.tokens.radii.lg
         };
@@ -882,7 +1083,7 @@ impl ConnectionFormView {
             .max_h(px(popover_max_height))
             .overflow_hidden()
             .rounded(px(if modern {
-                self.tokens.radii.lg.max(10.0)
+                self.tokens.radii.lg
             } else {
                 self.tokens.radii.lg
             }))

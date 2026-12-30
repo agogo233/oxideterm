@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     fmt,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
@@ -8,7 +8,7 @@ use std::{
 use indexmap::IndexMap;
 use oxideterm_terminal::{
     TerminalCommandMark, TerminalCommandMarkClosedBy, TerminalCommandMarkConfidence,
-    TerminalCommandMarkDetectionSource, terminal_autosuggest_fuzzy_score,
+    TerminalCommandMarkDetectionSource, folded_autosuggest_score,
 };
 use parking_lot::Mutex;
 use zeroize::Zeroize;
@@ -140,7 +140,11 @@ impl LocalShellHistories {
 
 #[derive(Default)]
 struct TerminalCommandHistoryState {
-    records: Vec<TerminalAutosuggestCommandRecord>,
+    records: VecDeque<TerminalAutosuggestCommandRecord>,
+    index: Option<Arc<[SuggestionSource]>>,
+    // None requires reconciliation (restore, explicit deletes, or failed commit).
+    pending_tail: Option<usize>,
+    evicted: Vec<String>,
     revision: u64,
     persistence: Option<persistence::HistoryBinding>,
     persistent_ids: std::collections::HashSet<String>,
@@ -150,6 +154,48 @@ struct TerminalCommandHistoryState {
     paused: bool,
 }
 
+struct SuggestionSource {
+    command: zeroize::Zeroizing<String>,
+    folded: std::sync::OnceLock<zeroize::Zeroizing<String>>,
+    use_count: usize,
+    last_used_at: u64,
+}
+impl TerminalCommandHistoryState {
+    fn invalidate(&mut self) {
+        self.index = None;
+        self.revision = self.revision.wrapping_add(1);
+    }
+    fn trim(&mut self) {
+        while self.records.len() > MAX_AUTOSUGGEST_RECORDS {
+            let mut old = self.records.pop_front().unwrap();
+            old.command.zeroize();
+            if self.persistent_ids.remove(&old.command_id) && self.pending_tail.is_some() {
+                self.evicted.push(old.command_id);
+            }
+        }
+    }
+    fn suggestions(&mut self) -> Arc<[SuggestionSource]> {
+        self.index
+            .get_or_insert_with(|| {
+                let mut unique = IndexMap::<&str, SuggestionSource>::new();
+                for record in &self.records {
+                    let item = unique
+                        .entry(&record.command)
+                        .or_insert_with(|| SuggestionSource {
+                            command: zeroize::Zeroizing::new(record.command.clone()),
+                            folded: Default::default(),
+                            use_count: 0,
+                            last_used_at: 0,
+                        });
+                    item.use_count += 1;
+                    item.last_used_at = item.last_used_at.max(record.finished_at);
+                }
+                unique.into_values().collect::<Vec<_>>().into()
+            })
+            .clone()
+    }
+}
+
 // The draft belongs to the pane, not the shared (possibly persistent) history.
 // Keep only the last top matches, and erase them with the draft on invalidation.
 #[derive(Default)]
@@ -157,8 +203,26 @@ pub(crate) struct SuggestionCache {
     revision: u64,
     query: String,
     matches: Box<[TerminalAutosuggestCandidate]>,
+    matching: Vec<usize>,
 }
 
+impl SuggestionCache {
+    pub(crate) fn draft_changed(&mut self, next: &str) {
+        if next.len() > self.query.len()
+            && !self.query.is_empty()
+            && next.is_ascii()
+            && next.starts_with(&self.query)
+        {
+            // The original prefix is still part of this live draft. Retain only row indices.
+            for candidate in &mut self.matches {
+                candidate.command.zeroize();
+            }
+            self.matches = Box::default();
+        } else {
+            *self = Self::default();
+        }
+    }
+}
 impl Drop for SuggestionCache {
     fn drop(&mut self) {
         self.query.zeroize();
@@ -188,9 +252,9 @@ impl SharedTerminalCommandHistory {
         let mut pending = pending.state.lock();
         let mut state = self.state.lock();
         state.records.append(&mut pending.records);
-        pending.revision = pending.revision.wrapping_add(1);
-        state.revision = state.revision.wrapping_add(1);
-        trim_autosuggest_records(&mut state.records);
+        pending.invalidate();
+        state.invalidate();
+        state.trim();
     }
 
     pub fn from_commands(commands: Vec<String>) -> Self {
@@ -229,8 +293,8 @@ impl SharedTerminalCommandHistory {
             }
         }
         trim_autosuggest_records(&mut records);
-        state.records = records;
-        state.revision = state.revision.wrapping_add(1);
+        state.records = records.into();
+        state.invalidate();
     }
 
     pub fn same_history(&self, other: &Self) -> bool {
@@ -246,7 +310,7 @@ impl SharedTerminalCommandHistory {
     }
 
     pub fn records(&self) -> Vec<TerminalAutosuggestCommandRecord> {
-        self.state.lock().records.clone()
+        self.state.lock().records.iter().cloned().collect()
     }
 
     pub(crate) fn candidates(
@@ -257,7 +321,8 @@ impl SharedTerminalCommandHistory {
         if !state.is_cursor_at_end {
             return Vec::new();
         }
-        autosuggest_candidates_for_records(&self.state.lock().records, &state.value, limit)
+        let index = self.state.lock().suggestions();
+        ranked_suggestions(&index, &state.value, limit, &mut (0..index.len()).collect())
     }
 
     pub(crate) fn pane_candidates(
@@ -265,20 +330,42 @@ impl SharedTerminalCommandHistory {
         query: &str,
         cache: &mut SuggestionCache,
     ) -> Vec<TerminalAutosuggestCandidate> {
-        let state = self.state.lock();
+        let mut state = self.state.lock();
         if cache.revision != state.revision || cache.query != query {
-            *cache = SuggestionCache {
-                revision: state.revision,
-                query: query.to_owned(),
-                matches: autosuggest_candidates_for_records(
-                    &state.records,
-                    query,
-                    TERMINAL_AUTOSUGGEST_MAX_CANDIDATES,
-                )
-                .into_boxed_slice(),
+            let revision = state.revision;
+            let index = state.suggestions();
+            drop(state);
+            // Unicode lowercasing can change a preceding character (e.g. final sigma).
+            let mut matching = if cache.revision == revision
+                && !cache.query.is_empty()
+                && query.is_ascii()
+                && query.starts_with(&cache.query)
+                && !cache.query.trim().is_empty()
+            {
+                std::mem::take(&mut cache.matching)
+            } else {
+                (0..index.len()).collect()
             };
+            let matches = ranked_suggestions(
+                &index,
+                query,
+                TERMINAL_AUTOSUGGEST_MAX_CANDIDATES,
+                &mut matching,
+            );
+            // A background restore or prune can finish while ranking without the lock.
+            *cache = SuggestionCache {
+                revision,
+                query: query.to_owned(),
+                matches: matches.into(),
+                matching,
+            };
+            if self.state.lock().revision != revision {
+                *cache = SuggestionCache::default();
+                return Vec::new();
+            }
+        } else {
+            drop(state);
         }
-        drop(state);
         cache.matches.to_vec()
     }
 
@@ -304,23 +391,21 @@ impl SharedTerminalCommandHistory {
         let binding = state.persistence.clone();
         if binding.as_ref().is_some_and(|binding| binding.enabled()) {
             state.persistent_ids.insert(id.clone());
+            if let Some(n) = &mut state.pending_tail {
+                *n += 1;
+            }
+        } else {
+            state.pending_tail = None;
         }
-        state.records.push(TerminalAutosuggestCommandRecord {
+        state.records.push_back(TerminalAutosuggestCommandRecord {
             command_id: id,
             command: command.to_string(),
             started_at: now,
             finished_at: now,
         });
-        state.revision = state.revision.wrapping_add(1);
-        trim_autosuggest_records(&mut state.records);
-        if state.persistent_ids.len() > MAX_AUTOSUGGEST_RECORDS {
-            let retained = state
-                .records
-                .iter()
-                .map(|record| record.command_id.clone())
-                .collect::<std::collections::HashSet<_>>();
-            state.persistent_ids.retain(|id| retained.contains(id));
-        }
+        state.invalidate();
+        state.trim();
+
         drop(state);
         if let Some(binding) = binding.filter(|binding| binding.enabled()) {
             binding.changed();
@@ -330,6 +415,7 @@ impl SharedTerminalCommandHistory {
 
     pub fn remove(&self, command: &str) -> bool {
         let mut state = self.state.lock();
+        state.pending_tail = None;
         let previous_len = state.records.len();
         let removed_ids = state
             .records
@@ -354,7 +440,7 @@ impl SharedTerminalCommandHistory {
         let binding = state.persistence.clone();
         let changed = state.records.len() != previous_len;
         if changed {
-            state.revision = state.revision.wrapping_add(1);
+            state.invalidate();
         }
         drop(state);
         if let Some(binding) = binding {
@@ -369,7 +455,8 @@ impl SharedTerminalCommandHistory {
             record.command.zeroize();
         }
         state.records.clear();
-        state.revision = state.revision.wrapping_add(1);
+        state.pending_tail = None;
+        state.invalidate();
         state.persistent_ids.clear();
         state.restore_cleared = true;
         let binding = state.persistence.clone();
@@ -408,7 +495,7 @@ struct TransientLiteralQuery {
 struct StoredCommandFact {
     source: TerminalCommandMarkDetectionSource,
     submitted_by: Option<TerminalCommandMarkDetectionSource>,
-    command: Option<Box<str>>,
+    command: Option<std::num::NonZeroUsize>,
     start_global_line: usize,
     command_global_line: usize,
     output_start_global_line: usize,
@@ -422,18 +509,42 @@ struct StoredCommandFact {
 }
 
 #[derive(Default)]
+pub(crate) struct PaneFacts {
+    latest: Option<usize>,
+    highlight: Option<TransientCommandHighlight>,
+}
+
+#[derive(Default)]
 pub(crate) struct CommandFactLedger {
+    latest: Option<usize>,
     audit: Option<oxideterm_audit::AuditContext>,
     audit_commands: HashMap<String, oxideterm_audit::AuditOperation>,
     // Preserve submission order even when the shell closes an earlier ID late.
     facts: IndexMap<Box<str>, StoredCommandFact>,
     fact_text_bytes: usize,
-    ai_records: Vec<TerminalAiCommandRecord>,
+    // Facts are append-only: indices never change, even for late shell replies.
+    commands: indexmap::IndexSet<Arc<str>>,
+    ai_records: std::collections::VecDeque<(usize, u64)>,
     autosuggest_records: Vec<TerminalAutosuggestCommandRecord>,
     transient_command_highlight: Option<TransientCommandHighlight>,
 }
 
 impl CommandFactLedger {
+    // Keep the chronological ledger shared; only the live range is pane-local.
+    pub(crate) fn swap_pane(&mut self, state: &mut PaneFacts) {
+        std::mem::swap(&mut self.latest, &mut state.latest);
+        std::mem::swap(&mut self.transient_command_highlight, &mut state.highlight);
+    }
+
+    pub(crate) fn retire_pane(&mut self, state: &mut PaneFacts) {
+        self.swap_pane(state);
+        self.invalidate_open(TerminalCommandMarkClosedBy::SessionLost);
+        if let Some((id, _)) = self.latest.and_then(|index| self.facts.get_index(index)) {
+            self.audit_commands.remove(id.as_ref());
+        }
+        self.swap_pane(state);
+    }
+
     pub(crate) fn set_audit_context(&mut self, context: Option<oxideterm_audit::AuditContext>) {
         // In-flight guards retain their original connection snapshot.
         self.audit = context;
@@ -513,6 +624,19 @@ impl CommandFactLedger {
         self.audit_commands.clear();
     }
 
+    pub(crate) fn invalidate_open(&mut self, reason: TerminalCommandMarkClosedBy) {
+        self.transient_command_highlight = None;
+        if let Some((_, fact)) = self
+            .latest
+            .and_then(|index| self.facts.get_index_mut(index))
+            && fact.status == TerminalCommandFactStatus::Open
+        {
+            fact.status = TerminalCommandFactStatus::Stale;
+            fact.closed_by = Some(reason);
+            fact.closed_at = Some(now_millis());
+        }
+    }
+
     pub(crate) fn facts(&self) -> Vec<TerminalCommandFact> {
         self.facts
             .iter()
@@ -521,7 +645,9 @@ impl CommandFactLedger {
                 client_mark_id: id.to_string(),
                 source: fact.source,
                 submitted_by: fact.submitted_by,
-                command: fact.command.as_deref().map(str::to_owned),
+                command: fact
+                    .command
+                    .map(|slot| self.commands[slot.get() - 1].to_string()),
                 start_global_line: fact.start_global_line,
                 command_global_line: fact.command_global_line,
                 output_start_global_line: fact.output_start_global_line,
@@ -539,19 +665,38 @@ impl CommandFactLedger {
     pub(crate) fn fact_storage_bytes(&self) -> usize {
         // Exclude the map's control bytes rather than scanning every historical command.
         self.facts.capacity() * std::mem::size_of::<(Box<str>, StoredCommandFact)>()
+            + self.commands.capacity() * std::mem::size_of::<Arc<str>>()
+            + self.ai_records.capacity() * std::mem::size_of::<(usize, u64)>()
             + self.fact_text_bytes
     }
 
     pub(crate) fn ai_records(&self) -> Vec<TerminalAiCommandRecord> {
-        self.ai_records.clone()
+        self.ai_records
+            .iter()
+            .filter_map(|&(index, started_at)| {
+                let (id, fact) = self.facts.get_index(index)?;
+                Some(TerminalAiCommandRecord {
+                    command_id: id.to_string(),
+                    command: self.commands[fact.command?.get() - 1].trim().to_owned(),
+                    source: fact.source,
+                    status: fact.status,
+                    started_at,
+                    finished_at: fact.closed_at,
+                    exit_code: fact.exit_code,
+                    start_line: fact.start_global_line,
+                    end_line: fact.end_global_line,
+                })
+            })
+            .collect()
     }
 
     pub(crate) fn ai_command_status(&self, id: &str) -> Option<TerminalCommandFactStatus> {
+        let (index, _, fact) = self.facts.get_full(id)?;
         self.ai_records
             .iter()
             .rev()
-            .find(|record| record.command_id == id)
-            .map(|record| record.status)
+            .any(|&(i, _)| i == index)
+            .then_some(fact.status)
     }
 
     pub(crate) fn autosuggest_records(&self) -> Vec<TerminalAutosuggestCommandRecord> {
@@ -603,7 +748,27 @@ impl CommandFactLedger {
     }
 
     pub(crate) fn create_from_mark(&mut self, mark: &TerminalCommandMark) {
-        if self.facts.contains_key(mark.command_id.as_str()) {
+        if mark.is_bookmark() {
+            return;
+        }
+        if let Some((index, _, fact)) = self.facts.get_full_mut(mark.command_id.as_str()) {
+            // A shell boundary refines the existing dispatch; it must not
+            // launch a second audit operation or reopen a completed fact.
+            if mark.submitted_by.is_some() && fact.status == TerminalCommandFactStatus::Open {
+                fact.submitted_by = mark.submitted_by;
+                fact.command_global_line = mark.command_line;
+                fact.start_global_line = mark.start_line;
+                fact.output_start_global_line = mark.output_start_line();
+                fact.confidence = mark.confidence;
+                if let Some(highlight) = self
+                    .transient_command_highlight
+                    .as_mut()
+                    .filter(|h| h.command_id.as_ref() == mark.command_id)
+                {
+                    highlight.output_start_global_line = mark.output_start_line();
+                }
+                Self::record_ai_command_if_eligible(&mut self.ai_records, index, mark, fact);
+            }
             return;
         }
 
@@ -668,9 +833,15 @@ impl CommandFactLedger {
             submitted_by: mark.submitted_by,
             command: mark
                 .command
-                .as_deref()
-                .filter(|command| !command.trim().is_empty())
-                .map(Box::from),
+                .as_ref()
+                .filter(|text| !text.trim().is_empty())
+                .and_then(|text| {
+                    let (index, inserted) = self.commands.insert_full(Arc::clone(text));
+                    if inserted {
+                        self.fact_text_bytes += text.len();
+                    }
+                    std::num::NonZeroUsize::new(index + 1)
+                }),
             start_global_line: mark.start_line,
             command_global_line: mark.command_line,
             output_start_global_line: mark.output_start_line(),
@@ -682,15 +853,18 @@ impl CommandFactLedger {
             created_at: now_millis(),
             closed_at: None,
         };
-        Self::record_ai_command_if_eligible(&mut self.ai_records, mark, &fact);
-        self.fact_text_bytes += mark.command_id.len() + fact.command.as_deref().map_or(0, str::len);
+        Self::record_ai_command_if_eligible(&mut self.ai_records, self.facts.len(), mark, &fact);
+        self.fact_text_bytes += mark.command_id.len();
+        self.latest = Some(self.facts.len());
         self.facts.insert(Box::from(mark.command_id.as_str()), fact);
     }
 
     pub(crate) fn trim_history(&mut self, lines: usize) {
         // Closed facts are historical metadata, not live grid annotations. Only
         // the latest open fact needs rebasing before its closing boundary arrives.
-        if let Some((_, fact)) = self.facts.last_mut()
+        if let Some((_, fact)) = self
+            .latest
+            .and_then(|index| self.facts.get_index_mut(index))
             && fact.status == TerminalCommandFactStatus::Open
         {
             fact.start_global_line = fact.start_global_line.saturating_sub(lines);
@@ -715,7 +889,9 @@ impl CommandFactLedger {
     }
 
     pub(crate) fn reflow_visual_ranges(&mut self, marks: &[TerminalCommandMark]) {
-        if let Some((id, fact)) = self.facts.last_mut()
+        if let Some((id, fact)) = self
+            .latest
+            .and_then(|index| self.facts.get_index_mut(index))
             && fact.status == TerminalCommandFactStatus::Open
             && let Some(mark) = marks.iter().find(|mark| mark.command_id == id.as_ref())
         {
@@ -758,7 +934,8 @@ impl CommandFactLedger {
             operation.finish(outcome, evidence, mark.exit_code, None);
         }
         let mut end_line = None;
-        if let Some(fact) = self.facts.get_mut(mark.command_id.as_str()) {
+        if let Some((index, _, fact)) = self.facts.get_full_mut(mark.command_id.as_str()) {
+            fact.submitted_by = mark.submitted_by.or(fact.submitted_by);
             fact.end_global_line = Some(
                 mark.end_line
                     .unwrap_or(mark.start_line)
@@ -773,7 +950,7 @@ impl CommandFactLedger {
             fact.exit_code = mark.exit_code;
             fact.closed_at = Some(mark.finished_at.unwrap_or_else(now_millis));
             end_line = fact.end_global_line;
-            Self::record_ai_command_if_eligible(&mut self.ai_records, mark, fact);
+            Self::record_ai_command_if_eligible(&mut self.ai_records, index, mark, fact);
         }
 
         if self
@@ -790,7 +967,9 @@ impl CommandFactLedger {
     }
 
     fn close_previous_open(&mut self, next_start_line: usize) {
-        for (_, operation) in self.audit_commands.drain() {
+        if let Some((id, _)) = self.latest.and_then(|index| self.facts.get_index(index))
+            && let Some(operation) = self.audit_commands.remove(id.as_ref())
+        {
             operation.finish(
                 oxideterm_audit::AuditOutcome::Unknown,
                 oxideterm_audit::AuditEvidence::InputInference,
@@ -799,7 +978,9 @@ impl CommandFactLedger {
             );
         }
         // Each insertion closes its predecessor before appending the new open fact.
-        if let Some((_, fact)) = self.facts.last_mut()
+        if let Some((_, fact)) = self
+            .latest
+            .and_then(|index| self.facts.get_index_mut(index))
             && fact.status == TerminalCommandFactStatus::Open
         {
             fact.status = TerminalCommandFactStatus::Closed;
@@ -814,19 +995,12 @@ impl CommandFactLedger {
     }
 
     fn record_ai_command_if_eligible(
-        ai_records: &mut Vec<TerminalAiCommandRecord>,
+        ai_records: &mut std::collections::VecDeque<(usize, u64)>,
+        index: usize,
         mark: &TerminalCommandMark,
         fact: &StoredCommandFact,
     ) {
-        let Some(command) = mark
-            .command
-            .as_deref()
-            .map(str::trim)
-            .filter(|command| !command.is_empty())
-        else {
-            return;
-        };
-        if fact.confidence != TerminalCommandMarkConfidence::High {
+        if fact.command.is_none() || fact.confidence != TerminalCommandMarkConfidence::High {
             return;
         }
         if !matches!(
@@ -838,35 +1012,14 @@ impl CommandFactLedger {
         ) {
             return;
         }
-        if let Some(record) = ai_records
-            .iter_mut()
-            .find(|record| record.command_id == mark.command_id)
-        {
-            // The opening record gives AI a stable identifier immediately;
-            // closing the same fact fills in its authoritative status/exit code.
-            record.status = fact.status;
-            record.finished_at = mark.finished_at;
-            record.exit_code = mark.exit_code;
-            record.end_line = fact.end_global_line;
+        if ai_records.iter().rev().any(|&(i, _)| i == index) {
             return;
         }
-
-        ai_records.push(TerminalAiCommandRecord {
-            command_id: mark.command_id.clone(),
-            command: command.to_string(),
-            source: fact.source,
-            status: fact.status,
-            started_at: mark.started_at,
-            finished_at: mark.finished_at,
-            exit_code: mark.exit_code,
-            start_line: mark.start_line,
-            end_line: fact.end_global_line,
-        });
         const MAX_AI_RECORDS: usize = 200;
-        if ai_records.len() > MAX_AI_RECORDS {
-            let overflow = ai_records.len() - MAX_AI_RECORDS;
-            ai_records.drain(0..overflow);
+        if ai_records.len() == MAX_AI_RECORDS {
+            ai_records.pop_front();
         }
+        ai_records.push_back((index, mark.started_at));
     }
 }
 
@@ -896,45 +1049,49 @@ fn transient_literal_query(command: &str) -> Option<TransientLiteralQuery> {
     None
 }
 
-fn autosuggest_candidates_for_records(
-    records: &[TerminalAutosuggestCommandRecord],
+fn ranked_suggestions(
+    index: &[SuggestionSource],
     query: &str,
     limit: usize,
+    matching: &mut Vec<usize>,
 ) -> Vec<TerminalAutosuggestCandidate> {
     if query.trim().is_empty() || limit == 0 {
         return Vec::new();
     }
-
     struct Match<'a> {
         command: &'a str,
         score: f64,
         use_count: usize,
         last_used_at: u64,
     }
-    let mut candidates_by_command = HashMap::<&str, Match<'_>>::new();
-    for record in records {
-        if record.command == query {
-            continue;
-        }
-        let candidate = match candidates_by_command.entry(&record.command) {
-            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                let score = terminal_autosuggest_fuzzy_score(&record.command, query);
-                if score <= 0.0 {
-                    continue;
-                }
-                entry.insert(Match {
-                    command: &record.command,
-                    score,
-                    use_count: 0,
-                    last_used_at: record.finished_at,
-                })
-            }
+    let folded = zeroize::Zeroizing::new(query.to_lowercase());
+    let mut candidates = Vec::new();
+    matching.retain(|&i| {
+        let item = &index[i];
+        let command = item.command.as_str();
+        let score = if command.starts_with(query) {
+            1000. + query.len() as f64 * 8.
+        } else {
+            folded_autosuggest_score(
+                item.folded
+                    .get_or_init(|| zeroize::Zeroizing::new(command.to_lowercase())),
+                &folded,
+                query.len(),
+            )
         };
-        candidate.use_count = candidate.use_count.saturating_add(1);
-        candidate.last_used_at = candidate.last_used_at.max(record.finished_at);
-    }
-
+        if score <= 0. {
+            return false;
+        }
+        if command != query {
+            candidates.push(Match {
+                command,
+                score,
+                use_count: item.use_count,
+                last_used_at: item.last_used_at,
+            });
+        }
+        true
+    });
     let compare = |left: &Match<'_>, right: &Match<'_>| {
         right
             .score
@@ -943,7 +1100,6 @@ fn autosuggest_candidates_for_records(
             .then_with(|| right.last_used_at.cmp(&left.last_used_at))
             .then_with(|| left.command.cmp(right.command))
     };
-    let mut candidates = candidates_by_command.into_values().collect::<Vec<_>>();
     if candidates.len() > limit {
         candidates.select_nth_unstable_by(limit - 1, compare);
         candidates.truncate(limit);
@@ -1088,7 +1244,8 @@ mod tests {
     fn mark(command_id: &str, command: Option<&str>, closed: bool) -> TerminalCommandMark {
         TerminalCommandMark {
             command_id: command_id.to_string(),
-            command: command.map(str::to_string),
+            command: command.map(Into::into),
+            grid: None,
             start_line: 10,
             command_line: 10,
             command_line_clipped: false,
@@ -1467,6 +1624,14 @@ mod tests {
             ["gts-tool", "GTS-cache", "echo gts", "git status"]
         );
         assert_eq!(candidates[3].use_count, 2);
+        let mut cache = SuggestionCache::default();
+        history.pane_candidates("g", &mut cache);
+        cache.draft_changed("gt");
+        history.pane_candidates("gt", &mut cache);
+        cache.draft_changed("gts");
+        assert!(history.pane_candidates("gts", &mut cache) == candidates);
+        history.remove("git status");
+        assert_eq!(history.pane_candidates("gts", &mut cache).len(), 3);
         assert_eq!(
             history
                 .candidates(&state, 2)

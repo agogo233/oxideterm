@@ -84,7 +84,7 @@ const IDE_WORKSPACE_HEADER_HEIGHT: f32 = 34.0;
 const IDE_TAB_PADDING_X: f32 = 12.0;
 const IDE_TAB_PADDING_Y: f32 = 6.0;
 const IDE_ICON_SIZE: f32 = 16.0;
-const IDE_EMPTY_ICON_SIZE: f32 = 64.0;
+const IDE_EMPTY_ICON_SIZE: f32 = 24.0;
 const IDE_ROW_HEIGHT: f32 = 22.0;
 const IDE_TREE_INDENT_STEP: f32 = 12.0;
 const IDE_FILE_ICON_SIZE: f32 = 14.0;
@@ -443,7 +443,9 @@ pub struct IdeSurface {
     tree_scroll_handle: UniformListScrollHandle,
     tab_scroll_handle: ScrollHandle,
     search: ProjectSearchState,
+    search_task: Option<gpui::Task<()>>,
     quick_open: Option<QuickOpenState>,
+    quick_index: Option<(IdeLocation, Instant, QuickIndex)>,
     quick_open_focus: Option<EditorTabId>,
     search_cache: HashMap<String, SearchCacheEntry>,
     search_cache_order: Vec<String>,

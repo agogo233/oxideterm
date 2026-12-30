@@ -1,8 +1,41 @@
 use crate::{ShellContent, host::FrameSource};
+#[cfg(test)]
+mod tests;
 use gpui::{
     AnyElement, App, Context, CursorStyle, FocusHandle, Focusable, MouseButton, Window, div,
     prelude::*, px,
 };
+
+/// Shared Modern workbench sheet outer border and internal split hairline,
+/// smoothly blended across background luminance so light/dark crossfades stay
+/// continuous and titlebar tabs match the sheet's vertical edge seamlessly.
+pub(crate) fn modern_sheet_border_and_seam(
+    tokens: &oxideterm_theme::ThemeTokens,
+    solid_chrome: bool,
+) -> (gpui::Rgba, gpui::Rgba) {
+    let r = ((tokens.ui.bg >> 16) & 0xff) as f32 / 255.0;
+    let g = ((tokens.ui.bg >> 8) & 0xff) as f32 / 255.0;
+    let b = (tokens.ui.bg & 0xff) as f32 / 255.0;
+    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let light_t = ((luma - 0.18) / (0.65 - 0.18)).clamp(0.0, 1.0);
+    let mix = |dark: gpui::Rgba, light: gpui::Rgba| gpui::Rgba {
+        r: dark.r + (light.r - dark.r) * light_t,
+        g: dark.g + (light.g - dark.g) * light_t,
+        b: dark.b + (light.b - dark.b) * light_t,
+        a: dark.a + (light.a - dark.a) * light_t,
+    };
+    let border = mix(
+        gpui::rgba(0xffffff1c),
+        gpui::rgba((tokens.ui.border_strong << 8) | 0xb3),
+    );
+    // Keep the internal split hairline noticeably softer than the outer
+    // sheet rim while staying legible when both panes share `theme.bg`.
+    let seam = mix(
+        gpui::rgba(if solid_chrome { 0xffffff14 } else { 0xffffff0e }),
+        gpui::rgba((tokens.ui.border_strong << 8) | if solid_chrome { 0x66 } else { 0x38 }),
+    );
+    (border, seam)
+}
 
 pub struct WorkspaceShell {
     focus: FocusHandle,
@@ -45,11 +78,7 @@ impl Render for WorkspaceShell {
         // Modern mode merges the tab bar into the titlebar. The offset must follow the
         // real merge condition rather than slot emptiness: split groups keep `tab_bar`
         // empty while every column still draws its own strip.
-        let tabs_in_titlebar = env.tabbar_visible
-            && env.titlebar_visible
-            && !env.zen_mode
-            && env.tokens.is_modern_shell();
-        let toolbar = if !env.tabbar_visible || tabs_in_titlebar {
+        let toolbar = if !env.tabbar_visible || slots.tabs_in_titlebar {
             0.
         } else {
             env.tokens.metrics.tabbar_height
@@ -145,7 +174,6 @@ impl Render for WorkspaceShell {
         let solid_chrome = env.chrome_background.a >= 0.99;
         let sheet_radius = oxideterm_gpui_ui::surface::modern_workspace_sheet_radius(&env.tokens);
         let title_row = slots.title_row.filter(|_| !env.zen_mode);
-        let has_title_row = title_row.is_some();
         // In Modern mode, dock the context sidebar and its tool rail inside the
         // workbench sheet alongside the main canvas (separated by 1px internal
         // hairlines), while navigation remains on the outer matte chrome.
@@ -163,36 +191,9 @@ impl Render for WorkspaceShell {
             .flatten();
         let nav_on_left = !env.swap_sidebars && (left_rail.is_some() || left.drawer.is_some());
         let nav_on_right = env.swap_sidebars && (right_rail.is_some() || right.drawer.is_some());
+        let round_left = nav_on_left && !slots.flush_active_leading_tab;
         let sheet_bg = gpui::rgb(env.tokens.ui.bg);
-        let (sheet_border, internal_seam) = {
-            // Blend smoothly across luminance instead of snapping at `is_light()` so
-            // light/dark appearance crossfades animate the sheet rim and internal
-            // split hairline without a jump.
-            let r = ((env.tokens.ui.bg >> 16) & 0xff) as f32 / 255.0;
-            let g = ((env.tokens.ui.bg >> 8) & 0xff) as f32 / 255.0;
-            let b = (env.tokens.ui.bg & 0xff) as f32 / 255.0;
-            let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-            let light_t = ((luma - 0.18) / (0.65 - 0.18)).clamp(0.0, 1.0);
-            let mix = |dark: gpui::Rgba, light: gpui::Rgba| gpui::Rgba {
-                r: dark.r + (light.r - dark.r) * light_t,
-                g: dark.g + (light.g - dark.g) * light_t,
-                b: dark.b + (light.b - dark.b) * light_t,
-                a: dark.a + (light.a - dark.a) * light_t,
-            };
-            let border = mix(
-                gpui::rgba(0xffffff1c),
-                gpui::rgba((env.tokens.ui.border_strong << 8) | 0xb3),
-            );
-            // Keep the internal split hairline noticeably softer than the outer
-            // sheet rim while staying legible when both panes share `theme.bg`.
-            let seam = mix(
-                gpui::rgba(if solid_chrome { 0xffffff14 } else { 0xffffff0e }),
-                gpui::rgba(
-                    (env.tokens.ui.border_strong << 8) | if solid_chrome { 0x66 } else { 0x38 },
-                ),
-            );
-            (border, seam)
-        };
+        let (sheet_border, internal_seam) = modern_sheet_border_and_seam(&env.tokens, solid_chrome);
         let main_content = div()
             .flex_1()
             .debug_selector(|| "workspace-main-content".into())
@@ -224,12 +225,17 @@ impl Render for WorkspaceShell {
                 .flex_row()
                 .overflow_hidden()
                 // Run flush to the window's right and bottom edges; round only
-                // the inner corner where the workbench meets docked navigation.
-                .when(nav_on_left, |sheet| {
+                // the inner corner where the workbench meets docked navigation,
+                // unless the active first tab sits flush above it and absorbs
+                // that corner into one continuous vertical left edge.
+                .when(round_left, |sheet| {
                     sheet
                         .rounded_tl(px(sheet_radius))
                         .clip_rounded()
                         .border_l_1()
+                })
+                .when(nav_on_left && slots.flush_active_leading_tab, |sheet| {
+                    sheet.border_l_1()
                 })
                 .when(nav_on_right, |sheet| {
                     sheet
@@ -237,7 +243,6 @@ impl Render for WorkspaceShell {
                         .clip_rounded()
                         .border_r_1()
                 })
-                .when(has_title_row, |sheet| sheet.border_t_1())
                 .when(solid_chrome, |sheet| sheet.bg(sheet_bg))
                 .border_color(sheet_border)
                 .when_some(chrome(sheet_left_rail), |sheet, rail| {
@@ -286,9 +291,33 @@ impl Render for WorkspaceShell {
                 .min_w(px(env.tokens.metrics.min_main_width))
                 .min_h_0()
                 .h_full()
+                .relative()
                 .flex()
                 .flex_col()
                 .when(solid_chrome, |gutter| gutter.bg(env.chrome_background))
+                .when(
+                    !solid_chrome && (round_left || nav_on_right) && sheet_radius > 0.,
+                    |gutter| {
+                        // Extend the rail tint only outside the clipped sheet. A negative
+                        // spread makes a rounded hole; offset it to pin the hole's outer
+                        // corner to the sheet, keeping the other three edges out of view.
+                        let radius = px(sheet_radius);
+                        let dx = if round_left { radius } else { -radius };
+                        gutter.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .when(round_left, |corner| corner.left_0())
+                                .when(nav_on_right, |corner| corner.right_0())
+                                .size(radius * 2.)
+                                .shadow(vec![
+                                    gpui::BoxShadow::new(dx, radius, env.chrome_background.into())
+                                        .spread_radius(-radius)
+                                        .inset(),
+                                ]),
+                        )
+                    },
+                )
                 .child(sheet)
         } else {
             div()

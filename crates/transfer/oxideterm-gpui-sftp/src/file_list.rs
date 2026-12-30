@@ -80,6 +80,11 @@ fn filename_match_ranges(name: &str, needle: &str) -> Vec<Range<usize>> {
 }
 
 fn file_label(file: &SftpFileEntry, needle: &str, accent: u32) -> AnyElement {
+    if oxideterm_gpui_ui::privacy_mask_sftp_files() {
+        return div()
+            .child(oxideterm_gpui_ui::mask_filename(&file.name))
+            .into_any_element();
+    }
     let mut label = oxideterm_sftp::display_remote_path(&file.name).into_owned();
     // The filter searches the name, not the appended symlink destination.
     let ranges = (!needle.is_empty()).then(|| filename_match_ranges(&label, needle));
@@ -120,6 +125,7 @@ struct OrderedRows {
     filter: String,
     field: SftpSortField,
     direction: SftpSortDirection,
+    case_sensitive: bool,
     indices: Rc<Vec<usize>>,
 }
 
@@ -130,12 +136,22 @@ impl FileOrder {
         filter: &str,
         field: SftpSortField,
         direction: SftpSortDirection,
+        case_sensitive: bool,
     ) -> Rc<Vec<usize>> {
         let mut cache = self.order.borrow_mut();
         if cache.as_ref().is_none_or(|rows| {
-            rows.sorted.len() != files.len() || rows.field != field || rows.direction != direction
+            rows.sorted.len() != files.len()
+                || rows.field != field
+                || rows.direction != direction
+                || rows.case_sensitive != case_sensitive
         }) {
-            let sorted = Rc::new(sftp_sorted_filtered_indices(files, "", field, direction));
+            let sorted = Rc::new(sftp_sorted_filtered_indices(
+                files,
+                "",
+                field,
+                direction,
+                case_sensitive,
+            ));
             *cache = Some(OrderedRows {
                 indices: sorted.clone(),
                 sorted,
@@ -143,6 +159,7 @@ impl FileOrder {
                 filter: String::new(),
                 field,
                 direction,
+                case_sensitive,
             });
         }
         let rows = cache.as_mut().unwrap();
@@ -178,6 +195,7 @@ pub struct SftpFileListData<'a> {
     pub filter: &'a str,
     pub sort_field: SftpSortField,
     pub sort_direction: SftpSortDirection,
+    pub sort_case_sensitive: bool,
     pub selected: &'a oxideterm_gpui_file_manager::FileSelection,
     pub scroll: &'a UniformListScrollHandle,
     pub compact: bool,
@@ -194,6 +212,7 @@ impl SftpFileListData<'_> {
             self.filter,
             self.sort_field,
             self.sort_direction,
+            self.sort_case_sensitive,
         )
     }
 }
@@ -396,88 +415,118 @@ impl SftpFileListView {
                         let menu_file = row_file.clone();
                         let menu_dispatch = dispatch.clone();
                         let menu_focus = focus.clone();
+                        let modern = tokens.is_modern_shell();
+                        let hover_bg = if modern {
+                            oxideterm_gpui_ui::control_soft_hover_color(&tokens)
+                        } else {
+                            sftp_hover_bg(theme.bg_hover, has_background)
+                        };
+                        let selected_bg = rgba(
+                            (theme.accent << 8)
+                                | if modern {
+                                    if theme.is_light() { 0x1a } else { 0x26 }
+                                } else {
+                                    SFTP_SELECTED_BG_ALPHA
+                                },
+                        );
                         Some(
                             div()
                                 .w_full()
                                 .h(px(ui.size(SFTP_ROW_HEIGHT)))
+                                .when(modern, |row| row.px(px(6.0)).py(px(1.0)))
                                 .flex()
-                                .flex_row()
-                                .items_center()
-                                .px(px(8.0))
-                                .py(px(4.0))
-                                .border_b_1()
-                                .border_color(rgba(theme.border << 8))
-                                .text_size(px(ui.text_xs))
-                                .text_color(if is_selected {
-                                    rgb(theme.accent)
-                                } else {
-                                    rgb(theme.text)
-                                })
-                                .bg(if is_selected {
-                                    rgba((theme.accent << 8) | SFTP_SELECTED_BG_ALPHA)
-                                } else {
-                                    rgba(theme.bg << 8)
-                                })
-                                .when(!is_selected, |row| {
-                                    row.hover(move |row| {
-                                        row.bg(sftp_hover_bg(theme.bg_hover, has_background))
-                                    })
-                                })
-                                .cursor_pointer()
-                                .child(div().w(px(12.0 * row.depth as f32)).flex_none())
-                                .child(chevron)
                                 .child(
                                     div()
                                         .flex_1()
                                         .min_w(px(0.0))
+                                        .h_full()
                                         .flex()
                                         .flex_row()
                                         .items_center()
-                                        .gap(px(8.0))
-                                        .child({
-                                            let icon = if is_directory {
-                                                oxideterm_gpui_ui::file_icons::folder_icon(
-                                                    &file.name, false,
-                                                )
-                                            } else {
-                                                oxideterm_gpui_ui::file_icons::file_icon(&file.name)
-                                            };
-                                            icon.with_symlink(file.is_symlink)
-                                                .render(ui.size(SFTP_ICON_MD), &tokens)
+                                        .px(px(if modern { 6.0 } else { 8.0 }))
+                                        .when(!modern, |row| {
+                                            row.py(px(4.0))
+                                                .border_b_1()
+                                                .border_color(rgba(theme.border << 8))
                                         })
-                                        .child(div().truncate().child(display_name)),
-                                )
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    move |event: &MouseDownEvent, window, cx| {
-                                        window.focus(&row_focus, cx);
-                                        row_dispatch(
-                                            &SftpFileListRequest::TreePressed {
-                                                file: (*row_file).clone(),
-                                                activate: event.click_count >= 2,
+                                        .when(modern, |row| {
+                                            row.rounded(px(tokens.radii.modern_row()))
+                                        })
+                                        .text_size(px(ui.text_xs))
+                                        .when(modern && is_selected, |row| {
+                                            row.font_weight(gpui::FontWeight::MEDIUM)
+                                        })
+                                        .text_color(if is_selected {
+                                            rgb(theme.accent)
+                                        } else {
+                                            rgb(theme.text)
+                                        })
+                                        .bg(if is_selected {
+                                            selected_bg
+                                        } else {
+                                            rgba(theme.bg << 8)
+                                        })
+                                        .when(!is_selected, |row| {
+                                            row.hover(move |row| row.bg(hover_bg))
+                                        })
+                                        .cursor_pointer()
+                                        .child(div().w(px(12.0 * row.depth as f32)).flex_none())
+                                        .child(chevron)
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w(px(0.0))
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap(px(8.0))
+                                                .child({
+                                                    let icon = if is_directory {
+                                                        oxideterm_gpui_ui::file_icons::folder_icon(
+                                                            &file.name, false,
+                                                        )
+                                                    } else {
+                                                        oxideterm_gpui_ui::file_icons::file_icon(
+                                                            &file.name,
+                                                        )
+                                                    };
+                                                    icon.with_symlink(file.is_symlink)
+                                                        .render(ui.size(SFTP_ICON_MD), &tokens)
+                                                })
+                                                .child(div().truncate().child(display_name)),
+                                        )
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            move |event: &MouseDownEvent, window, cx| {
+                                                window.focus(&row_focus, cx);
+                                                row_dispatch(
+                                                    &SftpFileListRequest::TreePressed {
+                                                        file: (*row_file).clone(),
+                                                        activate: event.click_count >= 2,
+                                                    },
+                                                    window,
+                                                    cx,
+                                                );
+                                                cx.stop_propagation();
                                             },
-                                            window,
-                                            cx,
-                                        );
-                                        cx.stop_propagation();
-                                    },
-                                )
-                                .on_mouse_down(
-                                    MouseButton::Right,
-                                    move |event: &MouseDownEvent, window, cx| {
-                                        window.focus(&menu_focus, cx);
-                                        menu_dispatch(
-                                            &SftpFileListRequest::Menu {
-                                                pane: SftpPane::Remote,
-                                                file: Some((*menu_file).clone()),
-                                                tree: true,
-                                                event: event.clone(),
+                                        )
+                                        .on_mouse_down(
+                                            MouseButton::Right,
+                                            move |event: &MouseDownEvent, window, cx| {
+                                                window.focus(&menu_focus, cx);
+                                                menu_dispatch(
+                                                    &SftpFileListRequest::Menu {
+                                                        pane: SftpPane::Remote,
+                                                        file: Some((*menu_file).clone()),
+                                                        tree: true,
+                                                        event: event.clone(),
+                                                    },
+                                                    window,
+                                                    cx,
+                                                );
+                                                cx.stop_propagation();
                                             },
-                                            window,
-                                            cx,
-                                        );
-                                        cx.stop_propagation();
-                                    },
+                                        ),
                                 )
                                 .into_any_element(),
                         )
@@ -631,127 +680,164 @@ impl Render for SftpFileListView {
                             } else {
                                 format_file_size(file.size)
                             };
+                        let modern = tokens.is_modern_shell();
+                        let hover_bg = if modern {
+                            oxideterm_gpui_ui::control_soft_hover_color(&tokens)
+                        } else {
+                            sftp_hover_bg(theme.bg_hover, has_background)
+                        };
+                        let selected_bg = rgba(
+                            (theme.accent << 8)
+                                | if modern {
+                                    if theme.is_light() { 0x1a } else { 0x26 }
+                                } else {
+                                    SFTP_SELECTED_BG_ALPHA
+                                },
+                        );
                         div()
                             .w_full()
                             .h(px(ui.size(SFTP_ROW_HEIGHT)))
+                            .when(modern, |row| row.px(px(6.0)).py(px(1.0)))
                             .flex()
-                            .flex_row()
-                            .items_center()
-                            .px(px(8.0))
-                            .py(px(4.0))
-                            .border_b_1()
-                            .border_color(rgba(theme.border << 8))
-                            .text_size(px(ui.text_xs))
-                            .text_color(if is_selected {
-                                rgb(theme.accent)
-                            } else {
-                                rgb(theme.text)
-                            })
-                            .bg(if is_selected {
-                                rgba((theme.accent << 8) | SFTP_SELECTED_BG_ALPHA)
-                            } else {
-                                rgba(theme.bg << 8)
-                            })
-                            .when(!is_selected, |row| {
-                                row.hover(move |row| {
-                                    row.bg(sftp_hover_bg(theme.bg_hover, has_background))
-                                })
-                            })
-                            .cursor_pointer()
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w(px(0.0))
+                                    .h_full()
                                     .flex()
                                     .flex_row()
                                     .items_center()
-                                    .gap(px(8.0))
-                                    .child({
-                                        let icon = if file.file_type == SftpFileType::Directory {
-                                            oxideterm_gpui_ui::file_icons::folder_icon(
-                                                &file.name, false,
-                                            )
-                                        } else {
-                                            oxideterm_gpui_ui::file_icons::file_icon(&file.name)
-                                        };
-                                        icon.with_symlink(file.is_symlink)
-                                            .render(ui.size(SFTP_ICON_MD), &tokens)
+                                    .px(px(if modern { 6.0 } else { 8.0 }))
+                                    .when(!modern, |row| {
+                                        row.py(px(4.0))
+                                            .border_b_1()
+                                            .border_color(rgba(theme.border << 8))
                                     })
-                                    .child(div().truncate().child(display_name)),
-                            )
-                            .when(!compact, |row| {
-                                row.child(
-                                    div()
-                                        .w(px(ui.size(SFTP_SIZE_COL)))
-                                        .flex_none()
-                                        .text_align(gpui::TextAlign::Right)
-                                        .font_features(oxideterm_gpui_ui::tabular_nums_features())
-                                        .text_color(rgb(theme.text_muted))
-                                        .child(size_text),
-                                )
-                            })
-                            .when(!compact, |row| {
-                                let modified = local_modified_time(file.modified);
-                                let date = modified.map_or_else(
-                                    || "-".to_owned(),
-                                    |time| time.format("%Y/%-m/%-d").to_string(),
-                                );
-                                row.child(
-                                    div()
-                                        .w(px(ui.size(SFTP_MODIFIED_COL)))
-                                        .flex_none()
-                                        .text_align(gpui::TextAlign::Right)
-                                        .font_features(oxideterm_gpui_ui::tabular_nums_features())
-                                        .text_color(rgb(theme.text_muted))
-                                        .child(date)
-                                        .id(format!("sftp-mtime-{}:{}", pane as u64, file.path))
-                                        .when_some(modified, |cell, time| {
-                                            cell.tooltip(move |_, cx| {
-                                                oxideterm_gpui_ui::tooltip::tooltip_view(
-                                                    tokens,
-                                                    time.format("%Y/%-m/%-d %H:%M:%S").to_string(),
-                                                    None,
-                                                    cx,
-                                                )
+                                    .when(modern, |row| row.rounded(px(tokens.radii.modern_row())))
+                                    .text_size(px(ui.text_xs))
+                                    .when(modern && is_selected, |row| {
+                                        row.font_weight(gpui::FontWeight::MEDIUM)
+                                    })
+                                    .text_color(if is_selected {
+                                        rgb(theme.accent)
+                                    } else {
+                                        rgb(theme.text)
+                                    })
+                                    .bg(if is_selected {
+                                        selected_bg
+                                    } else {
+                                        rgba(theme.bg << 8)
+                                    })
+                                    .when(!is_selected, |row| {
+                                        row.hover(move |row| row.bg(hover_bg))
+                                    })
+                                    .cursor_pointer()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.0))
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .child({
+                                                let icon =
+                                                    if file.file_type == SftpFileType::Directory {
+                                                        oxideterm_gpui_ui::file_icons::folder_icon(
+                                                            &file.name, false,
+                                                        )
+                                                    } else {
+                                                        oxideterm_gpui_ui::file_icons::file_icon(
+                                                            &file.name,
+                                                        )
+                                                    };
+                                                icon.with_symlink(file.is_symlink)
+                                                    .render(ui.size(SFTP_ICON_MD), &tokens)
                                             })
-                                        }),
-                                )
-                            })
-                            .on_mouse_down(MouseButton::Left, {
-                                let focus = focus.clone();
-                                let dispatch = dispatch.clone();
-                                move |event: &MouseDownEvent, window, cx| {
-                                    window.focus(&focus, cx);
-                                    dispatch(
-                                        &SftpFileListRequest::RowPressed {
-                                            pane,
-                                            file: row_file.clone(),
-                                            event: event.clone(),
-                                        },
-                                        window,
-                                        cx,
-                                    );
-                                    cx.stop_propagation();
-                                }
-                            })
-                            .on_mouse_down(MouseButton::Right, {
-                                let focus = focus.clone();
-                                let dispatch = dispatch.clone();
-                                move |event: &MouseDownEvent, window, cx| {
-                                    window.focus(&focus, cx);
-                                    dispatch(
-                                        &SftpFileListRequest::Menu {
-                                            pane,
-                                            file: Some(context_file.clone()),
-                                            tree: false,
-                                            event: event.clone(),
-                                        },
-                                        window,
-                                        cx,
-                                    );
-                                    cx.stop_propagation();
-                                }
-                            })
+                                            .child(div().truncate().child(display_name)),
+                                    )
+                                    .when(!compact, |row| {
+                                        row.child(
+                                            div()
+                                                .w(px(ui.size(SFTP_SIZE_COL)))
+                                                .flex_none()
+                                                .text_align(gpui::TextAlign::Right)
+                                                .font_features(
+                                                    oxideterm_gpui_ui::tabular_nums_features(),
+                                                )
+                                                .text_color(rgb(theme.text_muted))
+                                                .child(size_text),
+                                        )
+                                    })
+                                    .when(!compact, |row| {
+                                        let modified = local_modified_time(file.modified);
+                                        let date = modified.map_or_else(
+                                            || "-".to_owned(),
+                                            |time| time.format("%Y/%-m/%-d").to_string(),
+                                        );
+                                        row.child(
+                                            div()
+                                                .w(px(ui.size(SFTP_MODIFIED_COL)))
+                                                .flex_none()
+                                                .text_align(gpui::TextAlign::Right)
+                                                .font_features(
+                                                    oxideterm_gpui_ui::tabular_nums_features(),
+                                                )
+                                                .text_color(rgb(theme.text_muted))
+                                                .child(date)
+                                                .id(format!(
+                                                    "sftp-mtime-{}:{}",
+                                                    pane as u64, file.path
+                                                ))
+                                                .when_some(modified, |cell, time| {
+                                                    cell.tooltip(move |_, cx| {
+                                                        oxideterm_gpui_ui::tooltip::tooltip_view(
+                                                            tokens,
+                                                            time.format("%Y/%-m/%-d %H:%M:%S")
+                                                                .to_string(),
+                                                            None,
+                                                            cx,
+                                                        )
+                                                    })
+                                                }),
+                                        )
+                                    })
+                                    .on_mouse_down(MouseButton::Left, {
+                                        let focus = focus.clone();
+                                        let dispatch = dispatch.clone();
+                                        move |event: &MouseDownEvent, window, cx| {
+                                            window.focus(&focus, cx);
+                                            dispatch(
+                                                &SftpFileListRequest::RowPressed {
+                                                    pane,
+                                                    file: row_file.clone(),
+                                                    event: event.clone(),
+                                                },
+                                                window,
+                                                cx,
+                                            );
+                                            cx.stop_propagation();
+                                        }
+                                    })
+                                    .on_mouse_down(MouseButton::Right, {
+                                        let focus = focus.clone();
+                                        let dispatch = dispatch.clone();
+                                        move |event: &MouseDownEvent, window, cx| {
+                                            window.focus(&focus, cx);
+                                            dispatch(
+                                                &SftpFileListRequest::Menu {
+                                                    pane,
+                                                    file: Some(context_file.clone()),
+                                                    tree: false,
+                                                    event: event.clone(),
+                                                },
+                                                window,
+                                                cx,
+                                            );
+                                            cx.stop_propagation();
+                                        }
+                                    }),
+                            )
                             .into_any_element()
                     })
                     .collect::<Vec<_>>()

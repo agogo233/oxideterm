@@ -96,15 +96,13 @@ pub use oxideterm_plugin_host_api::bridge::subscriptions::PluginSubscriptionSamp
 pub enum PluginRuntimeAdapterRefresh {
     None,
     TerminalHooks,
-    TerminalInputInterceptors,
+    Subscriptions,
     All,
 }
 
 pub enum PluginRuntimeIntent {
     DiscoveryInstanceInvalidated(String),
-    PreparePush {
-        resolver: tokio::sync::oneshot::Sender<plugin_runtime::NativeHostApiResolver>,
-    },
+    PrepareView(oxideterm_plugin_host_api::bridge::dispatch::ViewRequest),
     ApplyEffects {
         plugin_id: String,
         audit_context: Option<oxideterm_audit::AuditContext>,
@@ -190,7 +188,7 @@ pub struct PluginWorkspaceEntity {
     #[cfg(windows)]
     x11_reapers: Vec<std::thread::JoinHandle<()>>,
     runtime_hosts: plugin_runtime::NativePluginRuntimeHosts,
-    wasm_queues: HashMap<String, activation::WasmQueue>,
+    invocation_queues: HashMap<String, activation::InvocationQueue>,
     runtime_delivery_tx: delivery::ActiveDeliverySender<NativePluginRuntimeDelivery>,
     runtime_delivery_rx: std::sync::mpsc::Receiver<NativePluginRuntimeDelivery>,
     runtime_intents: VecDeque<PluginRuntimeIntent>,
@@ -286,7 +284,7 @@ impl PluginWorkspaceEntity {
             #[cfg(windows)]
             x11_reapers: Vec::new(),
             runtime_hosts: Default::default(),
-            wasm_queues: Default::default(),
+            invocation_queues: Default::default(),
             runtime_delivery_tx,
             runtime_delivery_rx,
             runtime_intents: VecDeque::new(),
@@ -342,10 +340,6 @@ impl PluginWorkspaceEntity {
             plugin_deactivation_sink: None,
         };
         entity.schedule_runtime_delivery(cx);
-        entity.schedule_runtime_pushes(
-            entity.runtime_hosts.shared(),
-            tokio_util::sync::CancellationToken::new(),
-        );
         entity.schedule_manager_delivery(cx);
         entity.schedule_runtime_request_delivery(cx);
         entity.schedule_oxide_import_delivery(cx);
@@ -401,18 +395,6 @@ impl PluginWorkspaceEntity {
         self.manager_operation_in_flight
             || self.manager_state.active_install.is_some()
             || !self.remote_desktop_removals.is_empty()
-    }
-
-    pub fn take_next_package_install(
-        &mut self,
-    ) -> Option<plugin_manager::NativePluginInstallRequest> {
-        if self.release_shutdown_started
-            || self.manager_operation_in_flight()
-            || self.manager_state.pending_overwrite.is_some()
-        {
-            return None;
-        }
-        self.manager_state.install_queue.pop_front()
     }
 
     pub fn plugin_change_in_flight(&self, id: &str) -> bool {
@@ -744,6 +726,7 @@ impl PluginWorkspaceEntity {
     }
 
     fn reconcile_registry(&mut self, cx: &mut Context<Self>) {
+        self.manager_state.invalidate_marketplace();
         let enabled_runtime_plugin_ids = self
             .registry
             .plugins()
@@ -763,7 +746,7 @@ impl PluginWorkspaceEntity {
             .active_runtime_plugin_ids
             .iter()
             .chain(
-                self.wasm_queues
+                self.invocation_queues
                     .keys()
                     .filter(|id| !self.active_runtime_plugin_ids.contains(*id)),
             )
@@ -801,6 +784,7 @@ impl PluginWorkspaceEntity {
             }
         }
         if result.is_ok() {
+            self.manager_state.invalidate_marketplace();
             self.invalidate_toolbar(cx);
             self.sync_language_plugins(cx);
             self.sync_remote_agent_plugins();
@@ -939,6 +923,7 @@ impl PluginWorkspaceEntity {
                 }
                 binaries.push(oxideterm_ide_fs::PluginRemoteAgentBinary {
                     plugin_id: plugin.manifest.id.clone(),
+                    plugin_version: plugin.manifest.version.clone(),
                     target: target.clone(),
                     compatibility_version: remote_agents.compatibility_version,
                     path: canonical_candidate,
@@ -1124,3 +1109,6 @@ impl PluginWorkspaceEntity {
     }
 }
 impl gpui::EventEmitter<PluginWorkspaceEvent> for PluginWorkspaceEntity {}
+
+pub(crate) struct InstallProgress;
+impl gpui::EventEmitter<InstallProgress> for PluginWorkspaceEntity {}

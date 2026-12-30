@@ -37,14 +37,14 @@ impl SettingsControls<'_> {
                 let mut rows = vec![
                     self.bool_row(
                         "settings_view.terminal.command_bar",
-                        "settings_view.terminal.command_bar_hint",
+                        "",
                         settings.terminal.command_bar.enabled,
                         set_command_bar_enabled,
                         cx,
                     ),
                     self.bool_row(
                         "settings_view.terminal.command_bar_show_command_sender",
-                        "settings_view.terminal.command_bar_show_command_sender_hint",
+                        "",
                         settings.terminal.command_bar.show_command_sender,
                         set_command_bar_show_command_sender,
                         cx,
@@ -54,28 +54,28 @@ impl SettingsControls<'_> {
                     rows.extend([
                         self.bool_row(
                             "settings_view.terminal.command_bar_git_status",
-                            "settings_view.terminal.command_bar_git_status_hint",
+                            "",
                             settings.terminal.command_bar.git_status,
                             set_command_bar_git_status,
                             cx,
                         ),
                         self.bool_row(
                             "settings_view.terminal.command_bar_project_tasks",
-                            "settings_view.terminal.command_bar_project_tasks_hint",
+                            "",
                             settings.terminal.command_bar.project_tasks,
                             set_command_bar_project_tasks,
                             cx,
                         ),
                         self.bool_row(
                             "settings_view.terminal.command_bar_ssh_latency",
-                            "settings_view.terminal.command_bar_ssh_latency_hint",
+                            "",
                             settings.terminal.command_bar.ssh_latency,
                             set_command_bar_ssh_latency,
                             cx,
                         ),
                         self.select_setting_row(
                             "settings_view.terminal.ssh_latency_interval",
-                            "settings_view.terminal.ssh_latency_interval_hint",
+                            "",
                             SettingsSelect::SshLatencyInterval,
                             settings
                                 .terminal
@@ -89,7 +89,7 @@ impl SettingsControls<'_> {
                 }
                 rows.push(self.bool_row(
                     "settings_view.terminal.command_bar_current_directory_awareness",
-                    "settings_view.terminal.command_bar_current_directory_awareness_hint",
+                    "",
                     settings.terminal.command_bar.show_current_directory,
                     set_command_bar_show_current_directory,
                     cx,
@@ -110,21 +110,21 @@ impl SettingsControls<'_> {
                     vec![
                         self.bool_row(
                             "settings_view.terminal.autosuggest_enabled",
-                            "settings_view.terminal.autosuggest_enabled_hint",
+                            "",
                             settings.terminal.autosuggest.enabled,
                             set_terminal_autosuggest_enabled,
                             cx,
                         ),
                         self.bool_row(
                             "settings_view.terminal.autosuggest_local_history",
-                            "settings_view.terminal.autosuggest_local_history_hint",
+                            "",
                             settings.terminal.autosuggest.local_shell_history,
                             set_autosuggest_local_history,
                             cx,
                         ),
                         self.bool_row(
                             "settings_view.terminal.autosuggest_ssh_fallback",
-                            "settings_view.terminal.autosuggest_ssh_fallback_hint",
+                            "",
                             settings
                                 .terminal
                                 .autosuggest
@@ -141,7 +141,7 @@ impl SettingsControls<'_> {
                         ),
                         self.number_row(
                             "terminal.history.retention",
-                            "terminal.history.retention_hint",
+                            "",
                             SettingsInput::CommandHistoryRetention,
                             i64::from(settings.terminal.autosuggest.history_retention_days),
                             cx,
@@ -170,7 +170,7 @@ impl SettingsControls<'_> {
                 let focus_handoff = extras.focus_handoff;
                 self.settings_card(
                     "settings_view.terminal.command_bar_focus_handoff",
-                    "settings_view.terminal.command_bar_focus_handoff_hint",
+                    "",
                     focus_handoff.into_iter().collect(),
                 )
             }
@@ -178,21 +178,21 @@ impl SettingsControls<'_> {
                 let mut rows = vec![
                     self.bool_row(
                         "settings_view.terminal.quick_commands",
-                        "settings_view.terminal.quick_commands_hint",
+                        "",
                         settings.terminal.command_bar.quick_commands_enabled,
                         set_quick_commands_enabled,
                         cx,
                     ),
                     self.bool_row(
                         "settings_view.terminal.quick_bar",
-                        "settings_view.terminal.quick_bar_hint",
+                        "",
                         settings.terminal.command_bar.quick_bar_enabled,
                         set_quick_bar_enabled,
                         cx,
                     ),
                     self.bool_row(
                         "settings_view.terminal.quick_commands_confirm",
-                        "settings_view.terminal.quick_commands_confirm_hint",
+                        "",
                         settings
                             .terminal
                             .command_bar
@@ -202,7 +202,7 @@ impl SettingsControls<'_> {
                     ),
                     self.bool_row(
                         "settings_view.terminal.quick_commands_toast",
-                        "settings_view.terminal.quick_commands_toast_hint",
+                        "",
                         settings.terminal.command_bar.quick_commands_show_toast,
                         set_quick_commands_toast,
                         cx,
@@ -218,7 +218,7 @@ impl SettingsControls<'_> {
             SettingsSectionId::TerminalAwarenessControls => {
                 let mut rows = vec![self.bool_row(
                     "settings_view.terminal.awareness_enabled",
-                    "settings_view.terminal.awareness_enabled_hint",
+                    "",
                     settings.terminal.command_bar.current_directory_awareness,
                     set_command_bar_current_directory_awareness,
                     cx,
@@ -226,7 +226,7 @@ impl SettingsControls<'_> {
                 if !extras.browser {
                     rows.push(self.select_setting_row(
                         "settings_view.connections.shell_integration.mode_label",
-                        "settings_view.connections.shell_integration.mode_hint",
+                        "",
                         SettingsSelect::RemoteShellIntegrationMode,
                         remote_shell_integration_mode_label(
                             settings.terminal.remote_shell_integration_mode,
@@ -238,7 +238,7 @@ impl SettingsControls<'_> {
                 }
                 self.settings_card(
                     "settings_view.terminal.awareness_title",
-                    "settings_view.terminal.awareness_description",
+                    "",
                     self.separated_settings_rows(rows),
                 )
             }
@@ -261,7 +261,7 @@ impl SettingsControls<'_> {
                 "",
                 vec![self.select_setting_row(
                     "settings_view.general.language",
-                    "settings_view.general.language_hint",
+                    "",
                     SettingsSelect::Language,
                     language_label(settings.general.language),
                     self.tokens.metrics.settings_select_width,
@@ -274,7 +274,7 @@ impl SettingsControls<'_> {
                 let hint_key = if forced.is_some() {
                     "settings_view.general.offline_mode_env_hint"
                 } else {
-                    "settings_view.general.offline_mode_hint"
+                    ""
                 };
                 let row = if forced.is_some() {
                     self.setting_row(
@@ -306,10 +306,10 @@ impl SettingsControls<'_> {
             }
             SettingsSectionId::GeneralExternalConnectionUris => self.settings_card(
                 "settings_view.general.connection_uri_integration",
-                "settings_view.general.connection_uri_integration_hint",
+                "",
                 vec![self.bool_row(
                     "settings_view.general.external_connection_uris",
-                    "settings_view.general.external_connection_uris_hint",
+                    "",
                     settings.general.external_connection_uris_enabled,
                     |settings, enabled| settings.general.external_connection_uris_enabled = enabled,
                     cx,
@@ -329,14 +329,73 @@ impl SettingsControls<'_> {
                 }
                 rows.push(self.bool_row(
                     "settings_view.general.wrap_tab_switching",
-                    "settings_view.general.wrap_tab_switching_hint",
+                    "",
                     settings.general.wrap_tab_switching,
                     |settings, enabled| settings.general.wrap_tab_switching = enabled,
                     cx,
                 ));
                 self.settings_card(
                     "settings_view.general.window_behavior",
-                    "settings_view.general.window_behavior_hint",
+                    "",
+                    self.separated_settings_rows(rows),
+                )
+            }
+            SettingsSectionId::GeneralPrivacy => {
+                let mut rows = Vec::new();
+                if cfg!(any(target_os = "macos", target_os = "windows")) {
+                    rows.push(self.bool_row(
+                        "settings_view.general.privacy_screen_capture_protection",
+                        "settings_view.general.privacy_screen_capture_protection_hint",
+                        settings.privacy.screen_capture_protection,
+                        |settings, enabled| settings.privacy.screen_capture_protection = enabled,
+                        cx,
+                    ));
+                }
+                rows.push(self.bool_row(
+                    "settings_view.general.privacy_blur_inactive_panes",
+                    "",
+                    settings.privacy.blur_inactive_panes,
+                    |settings, enabled| settings.privacy.blur_inactive_panes = enabled,
+                    cx,
+                ));
+                rows.push(self.bool_row(
+                    "settings_view.general.privacy_redact_terminal_secrets",
+                    "",
+                    settings.privacy.redact_terminal_secrets,
+                    |settings, enabled| settings.privacy.redact_terminal_secrets = enabled,
+                    cx,
+                ));
+                rows.push(self.bool_row(
+                    "settings_view.general.privacy_redact_terminal_endpoints",
+                    "",
+                    settings.privacy.redact_terminal_endpoints,
+                    |settings, enabled| settings.privacy.redact_terminal_endpoints = enabled,
+                    cx,
+                ));
+                rows.push(self.bool_row(
+                    "settings_view.general.privacy_mask_dashboard_names",
+                    "",
+                    settings.privacy.mask_dashboard_names,
+                    |settings, enabled| settings.privacy.mask_dashboard_names = enabled,
+                    cx,
+                ));
+                rows.push(self.bool_row(
+                    "settings_view.general.privacy_mask_sftp_files",
+                    "",
+                    settings.privacy.mask_sftp_files,
+                    |settings, enabled| settings.privacy.mask_sftp_files = enabled,
+                    cx,
+                ));
+                rows.push(self.bool_row(
+                    "settings_view.general.privacy_mask_local_files",
+                    "",
+                    settings.privacy.mask_local_files,
+                    |settings, enabled| settings.privacy.mask_local_files = enabled,
+                    cx,
+                ));
+                self.settings_card(
+                    "settings_view.general.privacy_title",
+                    "",
                     self.separated_settings_rows(rows),
                 )
             }
@@ -347,14 +406,8 @@ impl SettingsControls<'_> {
 
 fn close_to_background_label_keys() -> (&'static str, &'static str) {
     if cfg!(target_os = "macos") {
-        (
-            "settings_view.general.keep_running_on_close",
-            "settings_view.general.keep_running_on_close_hint",
-        )
+        ("settings_view.general.keep_running_on_close", "")
     } else {
-        (
-            "settings_view.general.minimize_to_tray_on_close",
-            "settings_view.general.minimize_to_tray_on_close_hint",
-        )
+        ("settings_view.general.minimize_to_tray_on_close", "")
     }
 }

@@ -80,6 +80,12 @@ fn start_app_quit(cx: &mut App) {
                 .ide_workspace
                 .clone()
                 .update(cx, |ide, cx| ide.has_unsaved_changes(cx))
+                || ws
+                    .plugin_entity
+                    .read(cx)
+                    .connections
+                    .has_unsaved_or_busy_sessions()
+                || ws.sqlite.entity.read(cx).has_unsaved_changes()
         })
     });
     let task = cx.spawn(async move |cx| {
@@ -93,9 +99,10 @@ fn start_app_quit(cx: &mut App) {
                     .or_else(|| cx.windows().first().copied())?;
                 window
                     .update(cx, |_, window, cx| {
-                        let cancel = i18n.t("ai.history.cancel_quit");
-                        let discard = i18n.t("ai.history.discard_quit");
-                        let buttons = [cancel.as_str(), discard.as_str()];
+                        let buttons = [
+                            gpui::PromptButton::cancel(i18n.t("ai.history.cancel_quit")),
+                            gpui::PromptButton::new(i18n.t("ai.history.discard_quit")),
+                        ];
                         window.prompt(
                             gpui::PromptLevel::Warning,
                             &if locked {
@@ -186,9 +193,9 @@ fn start_app_quit(cx: &mut App) {
                             },
                             Some(&i18n.t("ai.history.quit_detail")),
                             &[
-                                i18n.t("common.actions.retry").as_str(),
-                                i18n.t("ai.history.cancel_quit").as_str(),
-                                i18n.t("ai.history.discard_quit").as_str(),
+                                gpui::PromptButton::new(i18n.t("common.actions.retry")),
+                                gpui::PromptButton::cancel(i18n.t("ai.history.cancel_quit")),
+                                gpui::PromptButton::new(i18n.t("ai.history.discard_quit")),
                             ],
                             cx,
                         )

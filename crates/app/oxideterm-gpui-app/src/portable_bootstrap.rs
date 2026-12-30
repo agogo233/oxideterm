@@ -18,8 +18,7 @@ use oxideterm_gpui_ui::text_input::{
     TextInputViewport, text_input_visual_range, text_input_with_viewport,
 };
 use oxideterm_gpui_ui::{
-    ButtonTone, MonospaceDatumOptions, MonospaceDatumTone, TextInputView, apply_ui_font, button,
-    monospace_datum, text_input_anchor_probe,
+    ButtonTone, TextInputView, apply_ui_font, button, text_input_anchor_probe,
 };
 use oxideterm_i18n::I18n;
 use oxideterm_portable_runtime::{PortableBootstrapStatus, PortableStatusSnapshot};
@@ -33,10 +32,10 @@ use crate::workspace::{
     locale_from_settings, lock_screen_visual, portable_bootstrap_tokens_from_settings,
 };
 
-const BOOTSTRAP_CONSOLE_WIDE_WIDTH: f32 = 780.0;
-const BOOTSTRAP_CONSOLE_NARROW_WIDTH: f32 = 440.0;
-const BOOTSTRAP_CONSOLE_WIDE_BREAKPOINT: f32 = 780.0;
-const BOOTSTRAP_CHAMBER_WIDE_RATIO: f32 = 0.44;
+const BOOTSTRAP_CONSOLE_WIDE_WIDTH: f32 = 860.0;
+const BOOTSTRAP_CONSOLE_NARROW_WIDTH: f32 = 460.0;
+const BOOTSTRAP_CONSOLE_WIDE_BREAKPOINT: f32 = 860.0;
+const BOOTSTRAP_CHAMBER_WIDE_RATIO: f32 = 0.38;
 const BOOTSTRAP_BRAND_ICON_SIZE: f32 = 22.0;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -86,6 +85,7 @@ struct BootstrapLaunch {
 struct BootstrapWindow {
     action: BootstrapAction,
     portable_status: Option<PortableStatusSnapshot>,
+    title: SharedString,
     i18n: I18n,
     tokens: ThemeTokens,
     ui_font_family: String,
@@ -218,10 +218,18 @@ impl BootstrapWindow {
     ) -> Self {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
+        let i18n = I18n::new(locale_from_settings(settings.general.language));
+        let title = SharedString::from(i18n.t(if portable_status.is_some() {
+            "portable_bootstrap.title"
+        } else {
+            "vault_bootstrap.title"
+        }));
+        window.set_window_title(&title);
         Self {
             action,
             portable_status,
-            i18n: I18n::new(locale_from_settings(settings.general.language)),
+            title,
+            i18n,
             tokens: portable_bootstrap_tokens_from_settings(
                 &settings,
                 matches!(
@@ -463,6 +471,16 @@ impl BootstrapWindow {
             return;
         }
 
+        #[cfg(target_os = "macos")]
+        if self.accepts_input()
+            && self.focus_handle.is_focused(window)
+            && let Some(text) = crate::platform::password_key_text(&event.keystroke)
+        {
+            self.replace_active_text(None, text, cx);
+            cx.stop_propagation();
+            return;
+        }
+
         let modifiers = event.keystroke.modifiers;
         let text_edit_modifier = if cfg!(target_os = "macos") {
             modifiers.platform
@@ -524,6 +542,12 @@ impl BootstrapWindow {
         placeholder_key: &str,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let modern = self.tokens.is_modern_shell();
+        let control_radius = if modern {
+            self.tokens.radii.modern_scaled(10.0, 12.0)
+        } else {
+            self.tokens.radii.md
+        };
         let focused = self.active_input == input;
         let entity = cx.entity();
         let input_id = match input {
@@ -564,6 +588,9 @@ impl BootstrapWindow {
                     }),
                 )
                 .w_full()
+                .when(modern, |field| {
+                    field.h(px(38.0)).px(px(14.0)).rounded(px(control_radius))
+                })
                 .cursor(CursorStyle::IBeam)
                 .on_mouse_down(
                     MouseButton::Left,
@@ -612,6 +639,7 @@ impl BootstrapWindow {
         label_key: &str,
         value: String,
     ) -> impl IntoElement {
+        let text_size = self.tokens.metrics.ui_text_xs;
         div()
             .w_full()
             .min_w(px(0.0))
@@ -619,7 +647,7 @@ impl BootstrapWindow {
             .py(px(9.0))
             .flex()
             .flex_col()
-            .gap(px(3.0))
+            .gap(px(4.0))
             .child(
                 div()
                     .flex()
@@ -634,35 +662,54 @@ impl BootstrapWindow {
                     )
                     .child(
                         div()
-                            .text_size(px(self.tokens.metrics.ui_text_xs))
+                            .text_size(px(text_size))
                             .text_color(rgb(self.tokens.ui.text_muted))
                             .child(self.i18n.t(label_key)),
                     ),
             )
+            // Wrap full filesystem paths across lines so neither data_dir nor
+            // keystore_path is silently clipped on narrower windows or deep drives.
             .child(
-                div().w_full().min_w(px(0.0)).overflow_hidden().child(
-                    monospace_datum(
-                        &self.tokens,
-                        value,
-                        Some(SharedString::from(
-                            self.tokens.metrics.markdown_code_font_family,
-                        )),
-                        MonospaceDatumOptions::new(MonospaceDatumTone::Primary)
-                            .text_size(self.tokens.metrics.ui_text_xs),
-                    )
-                    .text_color(rgb(self.tokens.ui.text_secondary)),
-                ),
+                div()
+                    .w_full()
+                    .min_w(px(0.0))
+                    .whitespace_normal()
+                    .font_family(SharedString::from(
+                        self.tokens.metrics.markdown_code_font_family,
+                    ))
+                    .text_size(px(text_size))
+                    .line_height(px(text_size + 5.0))
+                    .text_color(rgb(self.tokens.ui.text_secondary))
+                    .child(value),
             )
     }
 
     fn render_portable_paths_card(&self, status: &PortableStatusSnapshot) -> impl IntoElement {
+        let modern = self.tokens.is_modern_shell();
+        let divider_color = if modern {
+            oxideterm_gpui_ui::hairline_divider_color(&self.tokens, false)
+        } else {
+            rgb(self.tokens.ui.border)
+        };
         div()
             .w_full()
             .min_w(px(0.0))
-            .rounded(px(self.tokens.radii.md))
+            .rounded(px(if modern {
+                self.tokens.radii.modern_row()
+            } else {
+                self.tokens.radii.md
+            }))
             .border_1()
-            .border_color(rgb(self.tokens.ui.border))
-            .bg(rgb(self.tokens.ui.bg_sunken))
+            .border_color(if modern {
+                oxideterm_gpui_ui::control_border_color(&self.tokens)
+            } else {
+                rgb(self.tokens.ui.border)
+            })
+            .bg(if modern {
+                oxideterm_gpui_ui::control_field_fill_color(&self.tokens)
+            } else {
+                rgb(self.tokens.ui.bg_sunken)
+            })
             .overflow_hidden()
             .flex()
             .flex_col()
@@ -671,7 +718,7 @@ impl BootstrapWindow {
                 "portable_bootstrap.data_dir_label",
                 status.data_dir.clone(),
             ))
-            .child(div().w_full().h(px(1.0)).bg(rgb(self.tokens.ui.border)))
+            .child(div().w_full().h(px(1.0)).bg(divider_color))
             .child(
                 self.render_path_item(
                     LucideIcon::FileLock,
@@ -693,12 +740,6 @@ impl Focusable for BootstrapWindow {
 
 impl Render for BootstrapWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let title = if self.portable_status.is_some() {
-            self.i18n.t("portable_bootstrap.title")
-        } else {
-            self.i18n.t("vault_bootstrap.title")
-        };
-        window.set_window_title(&SharedString::from(title.clone()));
         let setup = self.action.is_setup();
         let pending = self.action_task.is_some();
         let description = match self.action {
@@ -730,11 +771,18 @@ impl Render for BootstrapWindow {
             (BootstrapAction::CreateVault, true) => self.i18n.t("vault_bootstrap.setup_pending"),
             (BootstrapAction::UnlockVault, true) => self.i18n.t("vault_bootstrap.unlock_pending"),
         };
+        let modern = self.tokens.is_modern_shell();
+        let control_radius = if modern {
+            self.tokens.radii.modern_scaled(10.0, 12.0)
+        } else {
+            self.tokens.radii.md
+        };
         let submit_disabled = pending || (self.accepts_input() && self.password.is_empty());
         let submit = button(&self.tokens, submit_label, ButtonTone::Primary)
             .w_full()
-            .h(px(36.0))
+            .h(px(if modern { 38.0 } else { 36.0 }))
             .justify_center()
+            .when(modern, |button| button.rounded(px(control_radius)))
             .opacity(if submit_disabled { 0.55 } else { 1.0 })
             .when(!pending, |button| {
                 button.on_mouse_down(
@@ -820,20 +868,33 @@ impl Render for BootstrapWindow {
             BOOTSTRAP_BRAND_ICON_SIZE,
         );
 
+        let card_radius = if modern {
+            self.tokens.radii.modern_modal()
+        } else if self.tokens.radii.lg > 0.0 {
+            self.tokens.radii.lg + 4.0
+        } else {
+            0.0
+        };
+        let seam_color = if modern {
+            oxideterm_gpui_ui::hairline_divider_color(&self.tokens, false)
+        } else {
+            rgb(self.tokens.ui.border)
+        };
         let chamber = div()
-            .bg(rgb(self.tokens.ui.bg_panel))
+            .bg(if modern {
+                oxideterm_gpui_ui::control_field_fill_color(&self.tokens)
+            } else {
+                rgb(self.tokens.ui.bg_panel)
+            })
             .when(wide, |chamber| {
                 chamber
                     .w(relative(BOOTSTRAP_CHAMBER_WIDE_RATIO))
                     .flex_none()
                     .border_r_1()
-                    .border_color(rgb(self.tokens.ui.border))
+                    .border_color(seam_color)
             })
             .when(!wide, |chamber| {
-                chamber
-                    .w_full()
-                    .border_b_1()
-                    .border_color(rgb(self.tokens.ui.border))
+                chamber.w_full().border_b_1().border_color(seam_color)
             })
             .px(px(if wide { 28.0 } else { 24.0 }))
             .py(px(if wide { 28.0 } else { 20.0 }))
@@ -888,7 +949,6 @@ impl Render for BootstrapWindow {
         let form_panel = div()
             .flex_1()
             .min_w(px(0.0))
-            .bg(rgb(self.tokens.ui.bg_card))
             .px(px(if wide { 36.0 } else { 26.0 }))
             .py(px(if wide { 34.0 } else { 24.0 }))
             .flex()
@@ -901,7 +961,7 @@ impl Render for BootstrapWindow {
                     .line_height(px(26.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(self.tokens.ui.text_heading))
-                    .child(title),
+                    .child(self.title.clone()),
             )
             .when_some(self.portable_status.as_ref(), |panel, status| {
                 panel.child(self.render_portable_paths_card(status))
@@ -941,12 +1001,19 @@ impl Render for BootstrapWindow {
                 BOOTSTRAP_CONSOLE_NARROW_WIDTH
             }))
             .when(wide, |card| card.min_h(px(412.0)))
-            .rounded(px(self.tokens.radii.lg + 6.0))
+            .rounded(px(card_radius))
             .bg(rgb(self.tokens.ui.bg_card))
             .border_1()
-            .border_color(rgb(self.tokens.ui.border))
+            .border_color(if modern {
+                oxideterm_gpui_ui::modern_popover_border_color(&self.tokens)
+            } else {
+                rgb(self.tokens.ui.border)
+            })
             .shadow(console_shadows)
             .overflow_hidden()
+            // Clip child panels to the rounded silhouette; GPUI's overflow_hidden
+            // only clips to a rectangular mask.
+            .when(card_radius > 0.0, |card| card.clip_rounded())
             .flex()
             .when(wide, |card| card.flex_row())
             .when(!wide, |card| card.flex_col())

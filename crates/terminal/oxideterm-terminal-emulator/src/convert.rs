@@ -12,8 +12,8 @@ use oxideterm_terminal_engine::{
 };
 
 use crate::{
-    TerminalAttrs, TerminalCell, TerminalCursorShape, TerminalGraphicsState, TerminalPalette,
-    TerminalRow, TerminalSize, TerminalSnapshot, TerminalStyleOrigin,
+    TerminalAttrs, TerminalCell, TerminalColor, TerminalCursorShape, TerminalGraphicsState,
+    TerminalPalette, TerminalRow, TerminalSize, TerminalSnapshot, TerminalStyleOrigin,
     graphics::resolve_sixel_backgrounds,
     palette::{attrs_from_flags, style_colors_for_cell, style_origin_for_cell},
 };
@@ -129,11 +129,7 @@ fn update_snapshot<T: EventListener>(
                 .mode()
                 .contains(oxideterm_terminal_engine::screen::TermMode::REVERSE_VIDEO)
             && source.palette == *palette
-            && source
-                .overrides
-                .iter()
-                .enumerate()
-                .all(|(i, color)| *color == term.colors()[i])
+            && source.overrides == *term.colors()
     });
     let unchanged = |term: &Term<T>, row: usize, original: usize| {
         let Some(source) = reuse else { return false };
@@ -175,14 +171,7 @@ fn update_snapshot<T: EventListener>(
                 Some(previous),
             );
         }
-        FrameUpdate::ScrollUp { lines, mut rebuild } => {
-            // Cursor movement is conservative across multiple scrolls. Compare
-            // candidate rows against their original sources, not their old slots.
-            for (row, dirty) in rebuild[..size.rows - lines].iter_mut().enumerate() {
-                if *dirty && unchanged(term, row, row + lines) {
-                    *dirty = false;
-                }
-            }
+        FrameUpdate::ScrollUp { lines } => {
             return snapshot_from_term_after_scroll_up(
                 term,
                 size,
@@ -190,12 +179,15 @@ fn update_snapshot<T: EventListener>(
                 palette,
                 scrollback_lines,
                 lines,
-                rebuild,
                 previous,
+                |row, original| unchanged(term, row, original),
             );
         }
         FrameUpdate::Viewport(shift) => {
-            return viewport_snapshot(term, size, graphics, palette, previous, shift);
+            return viewport_snapshot(term, size, graphics, palette, previous, shift, |original| {
+                // Scrolling the viewport changes the visual index, not the grid line.
+                unchanged(term, original, original)
+            });
         }
         FrameUpdate::Rows(rows) => rows,
     };
@@ -228,7 +220,14 @@ fn update_snapshot<T: EventListener>(
         logical_context: Vec::new(),
         images: Vec::new(),
     };
-    if dirty_rows.is_empty() && reuse.is_some_and(|source| source.history == history_stamp(term)) {
+    let grapheme_width = term
+        .mode()
+        .contains(oxideterm_terminal_engine::screen::TermMode::GRAPHEME_CLUSTER);
+    if dirty_rows.is_empty()
+        && reuse.is_some_and(|source| {
+            source.history == history_stamp(term) && source.grapheme_width == grapheme_width
+        })
+    {
         snapshot.row_reuse = previous.row_reuse.clone();
         snapshot.logical_context = previous.logical_context.clone();
         let cursor = term.renderable_content().cursor;
@@ -268,7 +267,12 @@ fn update_snapshot<T: EventListener>(
         snapshot.cursor_shape = cursor.shape.into();
         // Graphics can change independently of text, even if only an image
         // deletion was received.
-        snapshot.images = graphics.view().visible_images(display_offset, size.rows);
+        snapshot.images = graphics.view().visible_images_in(
+            display_offset,
+            size.rows,
+            size.cols,
+            term.visible_graphics_page(),
+        );
         resolve_sixel_backgrounds(&mut snapshot.images, palette, term.colors());
         return snapshot;
     }
@@ -364,6 +368,7 @@ fn update_snapshot<T: EventListener>(
                     |cell| *destinations.next().unwrap() = cell,
                 );
             });
+            target.set_output_millis(source.output_millis());
         } else {
             let mut next =
                 snapshot_row_from_term(term, size, palette, display_offset, row, &mut blank_cells);
@@ -391,6 +396,7 @@ fn update_snapshot<T: EventListener>(
             };
         }
         snapshot.row_reuse = Some(Arc::new(crate::snapshot::TerminalSnapshotRowReuse {
+            grapheme_width,
             reverse_video: old.reverse_video,
             history,
             revisions,
@@ -400,7 +406,12 @@ fn update_snapshot<T: EventListener>(
             overrides: old.overrides,
         }));
         crate::logical_context::capture_edits(term, &mut snapshot, previous, &ranges);
-        snapshot.images = graphics.view().visible_images(display_offset, size.rows);
+        snapshot.images = graphics.view().visible_images_in(
+            display_offset,
+            size.rows,
+            size.cols,
+            term.visible_graphics_page(),
+        );
         resolve_sixel_backgrounds(&mut snapshot.images, palette, term.colors());
         if let Some(edit) = edit {
             snapshot
@@ -428,14 +439,16 @@ fn snapshot_from_term_after_scroll_up<T: EventListener>(
     palette: &TerminalPalette,
     scrollback_lines: usize,
     scroll_up: usize,
-    rebuild_rows: Vec<bool>,
     previous: &TerminalSnapshot,
+    unchanged: impl Fn(usize, usize) -> bool,
 ) -> TerminalSnapshot {
     let mut lines = Vec::with_capacity(size.rows);
     let mut blank_cells = None;
-    for (row, rebuild) in rebuild_rows.into_iter().enumerate() {
+    for row in 0..size.rows {
         let previous_row = row + scroll_up;
-        if !rebuild {
+        // Even a clean row may belong to another line if the previous snapshot
+        // was taken between the scroll and the next damage acknowledgement.
+        if unchanged(row, previous_row) {
             let mut retained = previous.lines[previous_row].clone();
             retained.absolute_line = row as i64;
             lines.push(retained);
@@ -443,8 +456,11 @@ fn snapshot_from_term_after_scroll_up<T: EventListener>(
         }
 
         let mut next_row = snapshot_row_from_term(term, size, palette, 0, row, &mut blank_cells);
-        if previous_row < previous.lines.len() {
-            next_row.line_id = previous.lines[previous_row].line_id;
+        if let Some(old) = previous.lines.get(previous_row)
+            && old.source_id != 0
+            && old.source_id == next_row.source_id
+        {
+            next_row.line_id = old.line_id;
         }
         lines.push(next_row);
     }
@@ -482,6 +498,7 @@ fn viewport_snapshot<T: EventListener>(
     palette: &TerminalPalette,
     previous: &TerminalSnapshot,
     shift: ViewportShift,
+    unchanged: impl Fn(usize) -> bool,
 ) -> TerminalSnapshot {
     let scrollback_lines = term.grid().history_size();
     let display_offset = term.grid().display_offset().min(scrollback_lines);
@@ -490,6 +507,7 @@ fn viewport_snapshot<T: EventListener>(
         .map(|row| {
             shift
                 .reusable_source(row)
+                .filter(|&original| unchanged(original))
                 .and_then(|previous_row| previous.lines.get(previous_row))
                 .cloned()
                 .unwrap_or_else(|| {
@@ -553,11 +571,7 @@ pub fn snapshot_from_term_with_display_offset<T: EventListener>(
                     .mode()
                     .contains(oxideterm_terminal_engine::screen::TermMode::REVERSE_VIDEO)
                 && source.palette == *palette
-                && source
-                    .overrides
-                    .iter()
-                    .enumerate()
-                    .all(|(index, color)| *color == term.colors()[index])
+                && source.overrides == *term.colors()
         });
     let mut blank_cells = None;
     let lines = (0..requested_rows)
@@ -610,6 +624,118 @@ pub fn snapshot_from_term_with_display_offset<T: EventListener>(
         previous,
     );
     snapshot
+}
+
+pub fn same_grid_history<T: EventListener>(term: &Term<T>, previous: &TerminalSnapshot) -> bool {
+    previous.row_reuse.as_ref().is_some_and(|old| {
+        old.history == history_stamp(term) && old.prefix == term.grid().history_prefix_stamp()
+    }) && previous.scrollback_lines == term.grid().history_size()
+        && previous.rows == term.screen_lines()
+        && previous.cols == term.columns()
+}
+
+/// Read the gaps of a folded viewport under the same grid guard. The rows
+/// are packed in request order; image positions remain relative to the
+/// first physical row. This read never consumes or resets renderer damage.
+pub fn snapshot_fold_gaps<T: EventListener>(
+    term: &Term<T>,
+    size: TerminalSize,
+    graphics: &TerminalGraphicsState,
+    palette: &TerminalPalette,
+    previous: &TerminalSnapshot,
+    gaps: &[std::ops::Range<usize>],
+) -> Option<TerminalSnapshot> {
+    let history = term.grid().history_size();
+    let basis = previous.row_reuse.as_deref()?;
+    if term
+        .mode()
+        .contains(oxideterm_terminal_engine::screen::TermMode::ALT_SCREEN)
+        || previous.display_offset > history
+        || previous.cols != size.cols
+        || previous.rows != size.rows
+        || !same_grid_history(term, previous)
+        || previous.lines.len() > size.rows
+        || basis.palette != *palette
+        || basis.overrides != *term.colors()
+        || basis.reverse_video
+            != term
+                .mode()
+                .contains(oxideterm_terminal_engine::screen::TermMode::REVERSE_VIDEO)
+    {
+        return None;
+    }
+    // In-place edits need not move history. Reject a mixed frame even for
+    // a prompt overwrite with unchanged dimensions and scrollback length.
+    for (index, row) in previous.lines.iter().enumerate() {
+        let grid_line = index as i32 - previous.display_offset as i32;
+        let current = &term.grid()[Line(grid_line)];
+        if current.identity() != row.source_id
+            || basis.revisions.get(index) != Some(&current.revision())
+        {
+            return None;
+        }
+    }
+    let origin = gaps.first()?.start.min(history);
+    let mut result = TerminalSnapshot {
+        lines: Default::default(),
+        logical_context: Vec::new(),
+        images: Vec::new(),
+        display_offset: history - origin,
+        row_reuse: None,
+        ..*previous
+    };
+    let mut contexts = Vec::new();
+    let mut blank = None;
+    let mut end = origin;
+    for gap in gaps {
+        if gap.start < end
+            || gap.is_empty()
+            || gap.end > history + size.rows
+            || gap.len()
+                > size
+                    .rows
+                    .saturating_add(1)
+                    .saturating_sub(result.lines.len())
+        {
+            return None;
+        }
+        end = gap.end;
+        let window = gap.start - origin..gap.end - origin;
+        crate::logical_context::capture_window(
+            term,
+            &result,
+            Some(previous),
+            window.clone(),
+            &mut contexts,
+        );
+        for index in window {
+            let mut row = snapshot_row_from_term(
+                term,
+                size,
+                palette,
+                result.display_offset,
+                index,
+                &mut blank,
+            );
+            let absolute = origin + index;
+            row.set_active_input(
+                absolute == history + term.grid().cursor.point.line.0 as usize
+                    || contexts.last().is_some_and(|ctx| {
+                        ctx.active_input && (ctx.start_line..=ctx.end_line).contains(&absolute)
+                    }),
+            );
+            result.lines.push(row);
+        }
+    }
+    result.logical_context = contexts;
+    result.images = graphics.view().visible_images_in(
+        result.display_offset,
+        end - origin,
+        size.cols,
+        term.visible_graphics_page(),
+    );
+    resolve_sixel_backgrounds(&mut result.images, palette, term.colors());
+    Some(result)
 }
 
 /// Hash while the newly produced cells are hot. Active input is a separate toggle.
@@ -705,6 +831,7 @@ fn snapshot_row_from_term<T: EventListener>(
     } else {
         row.finish_scan(scan);
     }
+    row.set_output_millis(source.and_then(|line| line.output_millis()));
     row
 }
 
@@ -768,6 +895,30 @@ fn visit_styled_cells<'a>(
                 (colors, origin)
             }
         };
+        let (fg, style_origin) = if overrides.special_modes() != 0 {
+            let flags = u8::from(attrs.bold())
+                | (u8::from(attrs.underline()) << 1)
+                | (u8::from(cell.effects() & 3 != 0) << 2)
+                | (u8::from(attrs.inverse()) << 3)
+                | (u8::from(attrs.italic()) << 4);
+            let modes = overrides.special_modes() & flags;
+            let color = (0..5).find_map(|i| {
+                if modes & (1 << i) == 0 {
+                    return None;
+                }
+                overrides[oxideterm_terminal_engine::screen::color::SPECIAL + i]
+            });
+            if let Some(c) = color {
+                (
+                    TerminalColor::rgb(c.r, c.g, c.b),
+                    TerminalStyleOrigin::new(true, style_origin.background_explicit()),
+                )
+            } else {
+                (fg, style_origin)
+            }
+        } else {
+            (fg, style_origin)
+        };
         let style_origin = if leading_wide_spacer {
             style_origin.with_leading_wide_spacer()
         } else {
@@ -799,6 +950,9 @@ fn visit_styled_cells<'a>(
                     hyperlink.as_ref().map(|link| link.uri().to_owned()),
                     underline_color,
                 );
+                if let Some(link) = &hyperlink {
+                    snapshot_cell.set_hyperlink_id(link.id());
+                }
                 previous_extra = Some((
                     zerowidth,
                     hyperlink,
@@ -908,11 +1062,17 @@ fn refresh_snapshot_metadata<T: EventListener>(
     snapshot.cursor_col = cursor_col;
     snapshot.cursor_row = cursor_row;
     snapshot.cursor_shape = content.cursor.shape.into();
-    snapshot.images = graphics
-        .view()
-        .visible_images(display_offset, snapshot.lines.len());
+    snapshot.images = graphics.view().visible_images_in(
+        display_offset,
+        snapshot.lines.len(),
+        size.cols,
+        term.visible_graphics_page(),
+    );
     resolve_sixel_backgrounds(&mut snapshot.images, palette, term.colors());
     snapshot.row_reuse = Some(Arc::new(crate::snapshot::TerminalSnapshotRowReuse {
+        grapheme_width: term
+            .mode()
+            .contains(oxideterm_terminal_engine::screen::TermMode::GRAPHEME_CLUSTER),
         reverse_video: term
             .mode()
             .contains(oxideterm_terminal_engine::screen::TermMode::REVERSE_VIDEO),
@@ -920,7 +1080,7 @@ fn refresh_snapshot_metadata<T: EventListener>(
         prefix: term.grid().history_prefix_stamp(),
         history_len: term.grid().history_size(),
         palette: *palette,
-        overrides: std::array::from_fn(|index| term.colors()[index]),
+        overrides: *term.colors(),
         revisions,
     }));
 }

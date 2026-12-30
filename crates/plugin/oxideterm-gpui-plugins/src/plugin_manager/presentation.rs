@@ -56,7 +56,7 @@ impl ManagerStyle<'_> {
         let theme = self.tokens.ui;
         let modern = self.tokens.is_modern_shell();
         let radius = if modern {
-            self.tokens.radii.md.max(8.0)
+            self.tokens.radii.md
         } else {
             self.tokens.radii.md
         };
@@ -172,11 +172,29 @@ impl ManagerStyle<'_> {
         let theme = self.tokens.ui;
         let modern = self.tokens.is_modern_shell();
         let radius = if modern {
-            self.tokens.radii.md.max(8.0)
+            self.tokens.radii.md
         } else {
             self.tokens.radii.md
         };
         let is_installed_check = disabled && matches!(icon, LucideIcon::CheckCircle);
+        if is_installed_check {
+            // Render already-installed state as a quiet status indicator rather
+            // than a disabled button frame so primary Install/Update CTAs stand out.
+            return div()
+                .flex_none()
+                .h(px(PLUGIN_MANAGER_ROW_ACTION_SIZE))
+                .px(px(6.0))
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .whitespace_nowrap()
+                .text_size(px(self.tokens.metrics.ui_text_xs))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(rgb(theme.text_secondary))
+                .child(Self::render_lucide_icon(icon, 13.0, rgb(theme.success)))
+                .child(label)
+                .into_any_element();
+        }
         div()
             .flex_none()
             .h(px(PLUGIN_MANAGER_ROW_ACTION_SIZE))
@@ -225,9 +243,7 @@ impl ManagerStyle<'_> {
             .child(Self::render_lucide_icon(
                 icon,
                 13.0,
-                rgb(if is_installed_check {
-                    theme.success
-                } else if disabled {
+                rgb(if disabled {
                     theme.text_muted
                 } else {
                     theme.accent_text
@@ -246,7 +262,7 @@ impl ManagerStyle<'_> {
         let theme = self.tokens.ui;
         let modern = self.tokens.is_modern_shell();
         let radius = if modern {
-            self.tokens.radii.md.max(8.0)
+            self.tokens.radii.md
         } else {
             self.tokens.radii.md
         };
@@ -312,11 +328,22 @@ impl ManagerStyle<'_> {
             capabilities: permission_capabilities,
             requires_review: permission_requires_review,
         } = native_plugin_permission_details(plugin);
-        let main_entry = manifest.main.clone().unwrap_or_else(|| "-".to_string());
+        let main_entry = manifest
+            .main
+            .as_deref()
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty() && *entry != "-")
+            .map(ToOwned::to_owned);
         let required_version = manifest
             .engines
             .as_ref()
             .and_then(|engines| engines.oxideterm.clone());
+        let chip_radius = if modern {
+            self.tokens.radii.xs.min(6.0)
+        } else {
+            self.tokens.radii.sm
+        };
+        let section_label_color = if modern { theme.text_muted } else { theme.text };
 
         oxideterm_gpui_settings_view::plugin_manager::plugin_inset_details_tray(
             &self.tokens,
@@ -325,7 +352,7 @@ impl ManagerStyle<'_> {
         .mt(px(4.0))
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(px(if modern { 10.0 } else { 8.0 }))
         .text_size(px(self.tokens.metrics.ui_text_xs))
         .line_height(px(18.0))
         .text_color(rgb(theme.text_muted))
@@ -338,18 +365,28 @@ impl ManagerStyle<'_> {
                     self.plugin_page()
                         .detail(self.i18n.t("plugin.create_plugin_id"), manifest.id.clone()),
                 )
-                .child(
-                    self.plugin_page()
-                        .detail(self.i18n.t("plugin.detail_entry"), main_entry),
-                )
-                .when_some(manifest.author.clone(), |details, author| {
+                .when_some(main_entry, |details, entry| {
                     details.child(
                         self.plugin_page()
-                            .detail(self.i18n.t("plugin.detail_author"), author),
+                            .detail(self.i18n.t("plugin.detail_entry"), entry),
                     )
                 })
+                .when_some(
+                    manifest
+                        .author
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|author| !author.is_empty())
+                        .map(ToOwned::to_owned),
+                    |details, author| {
+                        details.child(
+                            self.plugin_page()
+                                .detail(self.i18n.t("plugin.detail_author"), author),
+                        )
+                    },
+                )
                 .child(
-                    self.plugin_page().license(
+                    self.plugin_page().license_detail_row(
                         manifest.license.as_deref(),
                         native_plugin_package_document_url(
                             &plugin.install_dir,
@@ -384,7 +421,7 @@ impl ManagerStyle<'_> {
         .when(!contribution_labels.is_empty(), |panel| {
             panel.child(
                 div()
-                    .pt(px(8.0))
+                    .pt(px(if modern { 10.0 } else { 8.0 }))
                     .border_t_1()
                     .border_color(section_divider)
                     .flex()
@@ -393,24 +430,28 @@ impl ManagerStyle<'_> {
                     .child(
                         div()
                             .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(rgb(theme.text))
+                            .text_color(rgb(section_label_color))
                             .child(self.i18n.t("plugin.detail_contributes")),
                     )
-                    .child(div().child(contribution_labels.join(" · "))),
+                    .child(
+                        div()
+                            .when(modern, |el| el.text_color(rgb(theme.text)))
+                            .child(contribution_labels.join(" · ")),
+                    ),
             )
         })
         .child(
             div()
-                .pt(px(8.0))
+                .pt(px(if modern { 10.0 } else { 8.0 }))
                 .border_t_1()
                 .border_color(section_divider)
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
+                .gap(px(8.0))
                 .child(
                     div()
                         .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(rgb(theme.text))
+                        .text_color(rgb(section_label_color))
                         .child(self.i18n.t("plugin.detail_permissions")),
                 )
                 .when(permission_capabilities.is_empty(), |permissions| {
@@ -431,27 +472,52 @@ impl ManagerStyle<'_> {
                                 } else {
                                     (capability, false)
                                 };
+                                let chip_bg = if is_trusted_process {
+                                    plugin_manager_theme_alpha(
+                                        theme.warning,
+                                        if modern { 0x16 } else { 0x1a },
+                                    )
+                                } else if modern {
+                                    oxideterm_gpui_ui::control_soft_fill_color(&self.tokens)
+                                } else {
+                                    rgb(theme.bg_card)
+                                };
+                                let chip_border = if is_trusted_process {
+                                    plugin_manager_theme_alpha(
+                                        theme.warning,
+                                        if modern { 0x45 } else { 0x4d },
+                                    )
+                                } else if modern {
+                                    oxideterm_gpui_ui::control_border_color(&self.tokens)
+                                } else {
+                                    section_divider
+                                };
                                 div()
-                                    .rounded(px(self.tokens.radii.sm))
+                                    .rounded(px(chip_radius))
                                     .border_1()
-                                    .border_color(if is_trusted_process {
-                                        plugin_manager_theme_alpha(theme.warning, 0x4d)
-                                    } else {
-                                        section_divider
-                                    })
-                                    .bg(if is_trusted_process {
-                                        plugin_manager_theme_alpha(theme.warning, 0x1a)
-                                    } else {
-                                        rgb(theme.bg_card)
-                                    })
-                                    .px(px(7.0))
-                                    .py(px(2.0))
+                                    .border_color(chip_border)
+                                    .bg(chip_bg)
+                                    .px(px(if modern { 8.0 } else { 7.0 }))
+                                    .py(px(if modern { 3.0 } else { 2.0 }))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.0))
                                     .text_size(px(11.0))
+                                    .line_height(px(15.0))
                                     .text_color(rgb(if is_trusted_process {
                                         theme.warning
+                                    } else if modern {
+                                        theme.text_secondary
                                     } else {
                                         theme.text
                                     }))
+                                    .when(modern && is_trusted_process, |chip| {
+                                        chip.child(Self::render_lucide_icon(
+                                            LucideIcon::ShieldAlert,
+                                            12.0,
+                                            rgb(theme.warning),
+                                        ))
+                                    })
                                     .child(label)
                             })),
                     )
@@ -543,8 +609,10 @@ impl ManagerStyle<'_> {
 pub enum ManagerAction {
     Details(String),
     Cancel(Option<String>),
+    RetryHistory(String),
     Install {
         expected_id: String,
+        release: (String, Option<u64>),
         download_url: Zeroizing<String>,
         checksum: String,
         overwrite: bool,
@@ -582,53 +650,30 @@ impl ManagerView<'_> {
         has_background: bool,
     ) -> (bool, AnyElement) {
         let theme = self.tokens.ui;
-        let compatible = plugin_host::NativePluginRegistry::select_registry_release(entry);
-        let latest = plugin_host::NativePluginRegistry::latest_registry_release(entry);
-        let newer_requirement = latest
-            .as_ref()
-            .filter(|latest| {
-                !plugin_host::NativePluginRegistry::registry_entry_supports_current_version(latest)
-                    && compatible.as_ref().is_none_or(|selected| {
-                        plugin_host::NativePluginRegistry::registry_entry_is_update(
-                            latest,
-                            &selected.version,
-                        )
-                    })
-            })
-            .map(|latest| {
-                let requirement = latest
-                    .engines
-                    .as_ref()
-                    .and_then(|engines| engines.oxideterm.as_deref())
-                    .map(str::to_string)
-                    .or_else(|| {
-                        latest
-                            .min_oxideterm_version
-                            .as_ref()
-                            .map(|version| format!(">={version}"))
-                    })
-                    .unwrap_or_default();
-                self.i18n
-                    .t("plugin.marketplace_newer_requires")
-                    .replace("{{version}}", &latest.version)
-                    .replace("{{requirement}}", &requirement)
-            });
-        let entry = compatible.as_ref().or(latest.as_ref()).unwrap_or(entry);
+        let listing = self.entity.manager_state().listing(entry);
+        let entry = &listing.entry;
+        let newer_requirement = listing.newer.as_ref().map(|(version, requirement)| {
+            self.i18n
+                .t("plugin.marketplace_newer_requires")
+                .replace("{{version}}", version)
+                .replace("{{requirement}}", requirement)
+        });
         let installed_version = installed_version.map(str::to_owned);
-        let update_available = compatible.is_some()
-            && installed_version.as_deref().is_some_and(|version| {
-                plugin_host::NativePluginRegistry::registry_entry_is_update(entry, version)
-            });
-        let host_supported =
-            plugin_host::NativePluginRegistry::registry_entry_supports_current_host(entry);
+        let host_supported = !entry.packages.is_empty();
         let version_supported =
             plugin_host::NativePluginRegistry::registry_entry_supports_current_version(entry);
-        let package = plugin_host::NativePluginRegistry::resolve_registry_package(entry).ok();
-        let package_verified = package
-            .as_ref()
+        let update_available = host_supported
+            && version_supported
+            && installed_version.as_deref().is_some_and(|v| {
+                plugin_host::NativePluginRegistry::registry_entry_is_update(entry, v)
+            });
+        let package_verified = entry
+            .packages
+            .first()
             .is_some_and(|package| !package.checksum.trim().is_empty());
         let installed = installed_version.is_some();
-        let action_disabled = !host_supported
+        let action_disabled = self.entity.manager_state().catalog_preview
+            || !host_supported
             || !version_supported
             || !package_verified
             || (installed && !update_available)
@@ -638,11 +683,18 @@ impl ManagerView<'_> {
                 .pending_overwrite
                 .as_ref()
                 .is_some_and(|pending| pending.expected_id.as_deref() == Some(&entry.id));
-        let failed = self
-            .entity
-            .manager_state()
-            .failed_install_ids
-            .contains(&entry.id);
+        let retry_history = entry.history_pending()
+            && self
+                .entity
+                .manager_state()
+                .failed_histories
+                .contains(&entry.id);
+        let failed = retry_history
+            || self
+                .entity
+                .manager_state()
+                .failed_install_ids
+                .contains(&entry.id);
         let (action_label, action_icon) = if failed {
             (self.i18n.t("common.actions.retry"), LucideIcon::RefreshCw)
         } else if update_available {
@@ -701,13 +753,13 @@ impl ManagerView<'_> {
             .contains(&entry.id);
         let detail_id = entry.id.clone();
         let expected_id = entry.id.clone();
-        let package_for_install = package;
+        let version = entry.version.clone();
+        let package_for_install = listing.clone();
         let homepage = entry
             .homepage
             .as_deref()
             .and_then(native_plugin_safe_https_url);
-        let mut actions = Vec::with_capacity(3);
-        actions.push(
+        let header_action = Some(
             (self.button)(
                 if expanded {
                     LucideIcon::ChevronDown
@@ -730,20 +782,25 @@ impl ManagerView<'_> {
             )
             .into_any_element(),
         );
-        actions.push(
+        let actions = vec![
             self.render_native_plugin_install_activity(Some(&entry.id))
                 .unwrap_or_else(|| {
                     self.render_native_plugin_manager_button(
                         action_icon,
                         action_label,
-                        action_disabled,
+                        action_disabled && !retry_history,
                         {
                             let dispatch = self.dispatch.clone();
                             move |_, _, cx| {
-                                if let Some(package) = package_for_install.clone() {
+                                if retry_history {
+                                    dispatch(ManagerAction::RetryHistory(expected_id.clone()), cx);
+                                } else if let Some(package) =
+                                    package_for_install.entry.packages.first().cloned()
+                                {
                                     dispatch(
                                         ManagerAction::Install {
                                             expected_id: expected_id.clone(),
+                                            release: (version.clone(), package.size),
                                             download_url: Zeroizing::new(package.download_url),
                                             checksum: package.checksum,
                                             overwrite: installed,
@@ -755,7 +812,7 @@ impl ManagerView<'_> {
                         },
                     )
                 }),
-        );
+        ];
 
         let notice = newer_requirement
             .map(|message| (message, theme.warning))
@@ -784,6 +841,7 @@ impl ManagerView<'_> {
                     .and_then(native_plugin_safe_https_url),
                 failed,
                 notice,
+                header_action,
                 actions,
             },
             has_background,
@@ -798,6 +856,7 @@ impl ManagerView<'_> {
         let theme = self.tokens.ui;
         let package = plugin_host::NativePluginRegistry::resolve_registry_package(entry).ok();
         let expected_id = entry.id.clone();
+        let version = entry.version.clone();
         let package_available = package
             .as_ref()
             .is_some_and(|package| !package.checksum.trim().is_empty());
@@ -858,6 +917,7 @@ impl ManagerView<'_> {
                                             dispatch(
                                                 ManagerAction::Install {
                                                     expected_id: expected_id.clone(),
+                                                    release: (version.clone(), package.size),
                                                     download_url: Zeroizing::new(
                                                         package.download_url,
                                                     ),
@@ -886,6 +946,8 @@ impl ManagerView<'_> {
             .install_queue
             .iter()
             .position(|request| request.expected_id.as_deref() == id);
+        let preparation =
+            position.and_then(|index| manager.install_queue[index].preparation.as_ref());
         if !active && position.is_none() {
             return None;
         }
@@ -915,11 +977,26 @@ impl ManagerView<'_> {
         } else {
             Some(
                 content
-                    .child(
-                        self.i18n
+                    .child(match preparation {
+                        Some(job) if job.ready.is_some() => self.i18n.t("plugin.install_ready"),
+                        Some(job) => match job.progress {
+                            Some((done, Some(total))) if total > 0 => format!(
+                                "{} {}%",
+                                self.i18n.t("plugin.install_downloading"),
+                                (done * 100 / total).min(100)
+                            ),
+                            Some((done, _)) => format!(
+                                "{} {}",
+                                self.i18n.t("plugin.install_downloading"),
+                                format_local_archive_size(done)
+                            ),
+                            None => self.i18n.t("plugin.install_downloading"),
+                        },
+                        None => self
+                            .i18n
                             .t("plugin.install_queued")
                             .replace("{{position}}", &(position.unwrap() + 1).to_string()),
-                    )
+                    })
                     .child((self.button)(
                         LucideIcon::X,
                         PLUGIN_MANAGER_ACTION_ICON_SIZE,

@@ -242,17 +242,13 @@ impl CoreAppearancePage<'_> {
         &self,
         settings: &PersistedSettings,
         target: ThemeTarget,
-        show_hint: bool,
+        _show_hint: bool,
         cx: &App,
     ) -> AnyElement {
         let (title_key, hint_key, select, (id_new, id_edit, id_import, id_export)) = match target {
             ThemeTarget::Application => (
                 "settings_view.appearance.application_theme",
-                if show_hint {
-                    "settings_view.appearance.application_theme_hint"
-                } else {
-                    ""
-                },
+                "",
                 SettingsSelect::AppearanceTheme,
                 (
                     "theme-app-new",
@@ -263,11 +259,7 @@ impl CoreAppearancePage<'_> {
             ),
             ThemeTarget::Terminal => (
                 "settings_view.appearance.terminal_theme",
-                if show_hint {
-                    "settings_view.appearance.color_theme_hint"
-                } else {
-                    ""
-                },
+                "",
                 SettingsSelect::AppearanceTerminalTheme,
                 (
                     "theme-term-new",
@@ -473,12 +465,12 @@ impl CoreAppearancePage<'_> {
         let rows = vec![
             self.appearance_row(
                 "settings_view.appearance.ui_style",
-                "settings_view.appearance.ui_style_hint",
+                "",
                 self.appearance_ui_style_control(settings.appearance.ui_style, cx),
             ),
             self.appearance_row(
                 "settings_view.appearance.density",
-                "settings_view.appearance.density_hint",
+                "",
                 self.appearance_select_control(
                     SettingsSelect::AppearanceDensity,
                     density_label(settings.appearance.ui_density, &self.i18n),
@@ -488,17 +480,17 @@ impl CoreAppearancePage<'_> {
             ),
             self.appearance_row(
                 "settings_view.appearance.corner_style",
-                "settings_view.appearance.corner_style_hint",
+                "",
                 self.appearance_corner_style_control(settings.appearance.corner_style, cx),
             ),
             self.appearance_row(
                 "settings_view.appearance.border_radius",
-                "settings_view.appearance.border_radius_hint",
+                "",
                 self.appearance_radius_control(settings, cx),
             ),
             self.appearance_row(
                 "settings_view.appearance.ui_font",
-                "settings_view.appearance.ui_font_hint",
+                "",
                 self.appearance_text_input_control(
                     SettingsInput::AppearanceUiFont,
                     settings.appearance.ui_font_family.clone(),
@@ -509,7 +501,7 @@ impl CoreAppearancePage<'_> {
             ),
             self.appearance_row(
                 "settings_view.appearance.ui_font_size",
-                "settings_view.appearance.ui_font_size_hint",
+                "",
                 self.appearance_slider_value_control(
                     SettingsSlider::AppearanceUiFontSize,
                     SelectAnchorId::SettingsAppearanceUiFontSizeSlider,
@@ -532,7 +524,7 @@ impl CoreAppearancePage<'_> {
             ),
             self.appearance_row(
                 "settings_view.appearance.dim_inactive_panes",
-                "settings_view.appearance.dim_inactive_panes_hint",
+                "",
                 switch(self.tokens, "dim-inactive-panes", "", dim_inactive_panes)
                     .on_mouse_down(
                         MouseButton::Left,
@@ -565,7 +557,7 @@ impl CoreAppearancePage<'_> {
     fn appearance_system_titlebar_row(&self, checked: bool, _cx: &App) -> AnyElement {
         self.appearance_row(
             "settings_view.appearance.use_system_titlebar",
-            "settings_view.appearance.use_system_titlebar_hint",
+            "",
             switch(&self.tokens, "system-titlebar", String::new(), checked)
                 .on_mouse_down(
                     MouseButton::Left,
@@ -578,7 +570,7 @@ impl CoreAppearancePage<'_> {
     fn appearance_window_titlebar_row(&self, checked: bool, _cx: &App) -> AnyElement {
         self.appearance_row(
             "settings_view.appearance.show_window_titlebar",
-            "settings_view.appearance.show_window_titlebar_hint",
+            "",
             switch(&self.tokens, "window-titlebar", String::new(), checked)
                 .on_mouse_down(
                     MouseButton::Left,
@@ -677,7 +669,7 @@ impl CoreAppearancePage<'_> {
     pub(crate) fn animation_row(&self, settings: &PersistedSettings, cx: &App) -> AnyElement {
         self.appearance_row(
             "settings_view.appearance.animation",
-            "settings_view.appearance.animation_hint",
+            "",
             self.appearance_select_control(
                 SettingsSelect::AppearanceAnimation,
                 animation_label(settings.appearance.animation_speed, &self.i18n),
@@ -856,27 +848,13 @@ impl CoreAppearancePage<'_> {
             .flex_col()
             .gap(px(12.0))
             .child(
-                div()
-                    .min_w(px(0.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_size(px(self.tokens.metrics.ui_text_sm))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(rgb(self.tokens.ui.text))
-                            .child(self.i18n.t("settings_view.appearance.app_icon_variant")),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(self.tokens.metrics.ui_text_xs))
-                            .text_color(rgb(self.tokens.ui.text_muted))
-                            .child(
-                                self.i18n
-                                    .t("settings_view.appearance.app_icon_variant_hint"),
-                            ),
-                    ),
+                div().min_w(px(0.0)).flex().flex_col().gap(px(4.0)).child(
+                    div()
+                        .text_size(px(self.tokens.metrics.ui_text_sm))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(rgb(self.tokens.ui.text))
+                        .child(self.i18n.t("settings_view.appearance.app_icon_variant")),
+                ),
             )
             .child(groups)
             .into_any_element();
