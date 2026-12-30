@@ -10,6 +10,8 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
+      - '.github/actions/**'
+      - '.github/scripts/**'
       - '.github/workflows/checks.yml'
   pull_request:
     branches: [main]
