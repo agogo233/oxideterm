@@ -191,7 +191,7 @@ fn connection_declarations_validate_provider_permissions_and_form_boundaries() {
         ),
         (
             "form",
-            serde_json::json!({"controls":[{"kind":"textWorkbench","id":"run"}]}),
+            serde_json::json!({"controls":[{"kind":"textWorkbench","id":"run","options":[{"label":"Run","value":{"command":"device.run"}}]}]}),
             "fields and layout",
         ),
         (
