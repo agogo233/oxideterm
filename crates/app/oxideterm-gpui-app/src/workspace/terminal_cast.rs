@@ -573,6 +573,11 @@ mod tests {
             terminal.begin_cast_seek_drag();
             terminal.toggle_cast_playback(cx);
         });
+        // Upstream defers the cast search on a 120ms background timer; advance the
+        // test clock so the search completes before its results are asserted.
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(120));
+        cx.run_until_parked();
 
         let active_generation = terminal.read_with(cx, |terminal, _cx| {
             let snapshot = terminal

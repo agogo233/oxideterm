@@ -886,6 +886,9 @@ mod tests {
                 ws.toggle_zen_mode(cx);
             })
         });
+        // The queued sidebar layout save is flushed on a background task; park so
+        // the toggle is persisted to disk before the test reads it back.
+        cx.run_until_parked();
         let persisted = SettingsStore::load_from_path(default_settings_path()).unwrap();
         assert!(persisted.settings().sidebar_ui.zen_mode);
         assert!(persisted.settings().sidebar_ui.navigation_floating);
