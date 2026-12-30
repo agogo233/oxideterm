@@ -842,7 +842,9 @@
         "description": "Configura el comportamiento y rendimiento de transferencias de archivos.",
         "concurrent": {
           "title": "Transferencias simultáneas máximas",
-          "hint": "Número máximo de archivos transferidos a la vez. Valores más altos pueden mejorar el rendimiento pero aumentan el uso de memoria."
+          "hint": "Número máximo de archivos transferidos a la vez. Valores más altos pueden mejorar el rendimiento pero aumentan el uso de memoria.",
+          "transfer_count_one": "{{count}} transferencia",
+          "transfer_count_other": "{{count}} transferencias"
         },
         "bandwidth": {
           "enable": "Habilitar límite de ancho de banda",

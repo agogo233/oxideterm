@@ -842,7 +842,9 @@
         "description": "Configura comportamento e prestazioni del trasferimento file.",
         "concurrent": {
           "title": "Trasferimenti Simultanei Massimi",
-          "hint": "Numero massimo di file trasferiti simultaneamente. Valori più alti possono migliorare il throughput ma aumentano l'uso di memoria."
+          "hint": "Numero massimo di file trasferiti simultaneamente. Valori più alti possono migliorare il throughput ma aumentano l'uso di memoria.",
+          "transfer_count_one": "{{count}} trasferimento",
+          "transfer_count_other": "{{count}} trasferimenti"
         },
         "bandwidth": {
           "enable": "Abilita Limite Banda",

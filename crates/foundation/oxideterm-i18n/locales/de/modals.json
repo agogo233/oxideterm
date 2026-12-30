@@ -842,7 +842,9 @@
         "description": "Dateiübertragungsverhalten und Leistung konfigurieren.",
         "concurrent": {
           "title": "Maximale gleichzeitige Übertragungen",
-          "hint": "Maximale Anzahl gleichzeitig übertragener Dateien. Höhere Werte können den Durchsatz verbessern, erhöhen aber den Speicherverbrauch."
+          "hint": "Maximale Anzahl gleichzeitig übertragener Dateien. Höhere Werte können den Durchsatz verbessern, erhöhen aber den Speicherverbrauch.",
+          "transfer_count_one": "{{count}} Übertragung",
+          "transfer_count_other": "{{count}} Übertragungen"
         },
         "bandwidth": {
           "enable": "Bandbreitenlimitierung aktivieren",

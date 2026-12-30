@@ -828,7 +828,9 @@
         "description": "Konfigurasikan perilaku dan performa transfer file.",
         "concurrent": {
           "title": "Transfer Bersamaan Maksimum",
-          "hint": "Jumlah maksimum file yang ditransfer secara bersamaan. Nilai lebih tinggi dapat meningkatkan throughput tetapi menambah penggunaan memori."
+          "hint": "Jumlah maksimum file yang ditransfer secara bersamaan. Nilai lebih tinggi dapat meningkatkan throughput tetapi menambah penggunaan memori.",
+          "transfer_count_one": "{{count}} transfer",
+          "transfer_count_other": "{{count}} transfer"
         },
         "bandwidth": {
           "enable": "Aktifkan Pembatasan Bandwidth",

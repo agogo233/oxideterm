@@ -828,7 +828,9 @@
         "description": "Dosya aktarımı davranışını ve performansını yapılandırın.",
         "concurrent": {
           "title": "En Fazla Eşzamanlı Aktarım",
-          "hint": "Aynı anda aktarılacak en fazla dosya sayısı. Daha yüksek değerler aktarım hızını artırabilir ancak bellek kullanımını yükseltir."
+          "hint": "Aynı anda aktarılacak en fazla dosya sayısı. Daha yüksek değerler aktarım hızını artırabilir ancak bellek kullanımını yükseltir.",
+          "transfer_count_one": "{{count}} aktarım",
+          "transfer_count_other": "{{count}} aktarım"
         },
         "bandwidth": {
           "enable": "Bant Genişliği Sınırlamasını Etkinleştir",

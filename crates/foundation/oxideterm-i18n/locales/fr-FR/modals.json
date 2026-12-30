@@ -842,7 +842,9 @@
         "description": "Configurer le comportement et les performances du transfert de fichiers.",
         "concurrent": {
           "title": "Transferts simultanés max",
-          "hint": "Nombre maximum de fichiers transférés simultanément. Des valeurs plus élevées peuvent améliorer le débit mais augmentent l'utilisation de la mémoire."
+          "hint": "Nombre maximum de fichiers transférés simultanément. Des valeurs plus élevées peuvent améliorer le débit mais augmentent l'utilisation de la mémoire.",
+          "transfer_count_one": "{{count}} transfert",
+          "transfer_count_other": "{{count}} transferts"
         },
         "bandwidth": {
           "enable": "Activer la limitation de bande passante",

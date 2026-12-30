@@ -856,7 +856,10 @@
         "description": "Skonfiguruj zachowanie i wydajność transferu plików.",
         "concurrent": {
           "title": "Maksymalna liczba równoczesnych transferów",
-          "hint": "Maksymalna liczba plików przesyłanych jednocześnie. Wyższe wartości mogą zwiększyć przepustowość, ale zwiększają zużycie pamięci."
+          "hint": "Maksymalna liczba plików przesyłanych jednocześnie. Wyższe wartości mogą zwiększyć przepustowość, ale zwiększają zużycie pamięci.",
+          "transfer_count_one": "{{count}} transfer",
+          "transfer_count_few": "{{count}} transfery",
+          "transfer_count_many": "{{count}} transferów"
         },
         "bandwidth": {
           "enable": "Włącz ograniczanie przepustowości",

@@ -842,7 +842,9 @@
         "description": "Configure file transfer behavior and performance.",
         "concurrent": {
           "title": "Max Concurrent Transfers",
-          "hint": "Maximum number of files transferred simultaneously. Higher values may improve throughput but increase memory usage."
+          "hint": "Maximum number of files transferred simultaneously. Higher values may improve throughput but increase memory usage.",
+          "transfer_count_one": "{{count}} transfer",
+          "transfer_count_other": "{{count}} transfers"
         },
         "bandwidth": {
           "enable": "Enable Bandwidth Limiting",
