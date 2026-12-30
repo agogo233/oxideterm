@@ -164,6 +164,13 @@ impl PublicMcpHost {
             .any(|client| client.enabled)
     }
 
+    /// Start the loopback listener lazily when a client change enables it.
+    /// Delegates to `start_listener`, which already guards on registry
+    /// health, running state and stale handles.
+    pub fn ensure_server_started(&mut self, runtime: &tokio::runtime::Handle) {
+        let _ = self.start_listener(runtime);
+    }
+
     /// Binds the loopback endpoint only when no healthy listener exists yet.
     fn start_listener(&mut self, runtime: &tokio::runtime::Handle) -> std::io::Result<()> {
         if let Some(error) = self.registry_error.clone() {
