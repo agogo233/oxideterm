@@ -45,6 +45,26 @@ fn object_mut<'a>(value: &'a mut Value, key: &str) -> Option<&'a mut Map<String,
     value.get_mut(key).and_then(Value::as_object_mut)
 }
 
+fn remove_removed_update_keys(settings: &mut Value) {
+    let Some(general) = object_mut(settings, "general") else {
+        return;
+    };
+    // The in-app updater was removed; its persisted keys must not survive
+    // through the flatten extras on every save. Both spellings are listed
+    // because the channel field predates the explicit renames.
+    for key in [
+        "updateChannel",
+        "update_channel",
+        "updateSource",
+        "autoCheckUpdates",
+        "skippedUpdateVersion",
+        "update_proxy",
+        "updateProxy",
+    ] {
+        general.remove(key);
+    }
+}
+
 fn normalize_sftp_speed_limit_key(settings: &mut Value, raw: &Value) {
     let Some(sftp) = object_mut(settings, "sftp") else {
         return;
@@ -726,6 +746,7 @@ pub fn sanitize_settings_value(raw: Value) -> Result<SanitizedSettings> {
     let mut settings = PersistedSettings::default().to_value();
 
     merge_json(&mut settings, &raw);
+    remove_removed_update_keys(&mut settings);
     // Legacy profiles from before the Modern shell lack `appearance.uiStyle`.
     // Keep completed legacy profiles on Classic so upgrades do not silently
     // alter their layout, and surface the one-time chooser unless already dismissed.
@@ -1311,6 +1332,41 @@ pub fn sanitize_settings_value(raw: Value) -> Result<SanitizedSettings> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removed_update_keys_do_not_survive_through_general_extras() {
+        let sanitized = sanitize_settings_value(json!({
+            "general": {
+                "updateChannel": "beta",
+                "update_channel": "beta",
+                "updateSource": "github",
+                "autoCheckUpdates": false,
+                "skippedUpdateVersion": "1.2.3",
+                "update_proxy": { "mode": "direct" },
+                "customUnknownKey": "keep-me",
+            },
+        }))
+        .unwrap();
+        let extra = &sanitized.settings.general.extra;
+        for removed in [
+            "updateChannel",
+            "update_channel",
+            "updateSource",
+            "autoCheckUpdates",
+            "skippedUpdateVersion",
+            "update_proxy",
+        ] {
+            assert!(
+                !extra.contains_key(removed),
+                "{removed} resurrected through general extras"
+            );
+        }
+        // Unknown keys unrelated to the removed updater keep round-tripping.
+        assert_eq!(
+            extra.get("customUnknownKey").and_then(Value::as_str),
+            Some("keep-me")
+        );
+    }
 
     #[test]
     fn diagnostics_log_level_migrates_legacy_debug_logging_and_validates_modes() {
