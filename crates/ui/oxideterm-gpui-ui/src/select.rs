@@ -161,7 +161,6 @@ pub enum SelectAnchorId {
     SettingsAppearanceWindowOpacitySlider,
     SettingsAppearanceFrostedGlassOpacitySlider,
     SettingsAppearanceFrostedGlassBlurStrengthSlider,
-    VersionMigrationBorderRadiusSlider,
     SettingsAppearanceAnimation,
     SettingsAppearanceRenderProfile,
     SettingsAppearanceGpuBackend,

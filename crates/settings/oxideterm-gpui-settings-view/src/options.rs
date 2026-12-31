@@ -657,9 +657,6 @@ pub fn settings_slider_anchor_id(slider: SettingsSlider) -> SelectAnchorId {
             SelectAnchorId::SettingsAppearanceBorderRadiusSlider
         }
         SettingsSlider::OnboardingBorderRadius => SelectAnchorId::OnboardingBorderRadiusSlider,
-        SettingsSlider::VersionMigrationBorderRadius => {
-            SelectAnchorId::VersionMigrationBorderRadiusSlider
-        }
         SettingsSlider::AppearanceWindowOpacity => {
             SelectAnchorId::SettingsAppearanceWindowOpacitySlider
         }
