@@ -587,7 +587,12 @@ impl SettingsTab {
         // Group settings by domain and task frequency: application basics,
         // workspace & terminal, remote access & network, AI & knowledge, support.
         &[
-            &[Self::General, Self::Appearance, Self::Themes, Self::Portable],
+            &[
+                Self::General,
+                Self::Appearance,
+                Self::Themes,
+                Self::Portable,
+            ],
             &[Self::Terminal, Self::Ide, Self::Keybindings],
             &[
                 Self::Connections,
