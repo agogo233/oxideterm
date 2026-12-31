@@ -34,7 +34,8 @@ pub use bookmarks::{
 };
 pub use charts::{
     ChartAggregation, ChartConfig, ChartPoint, ChartSeriesData, ChartType, compute_chart_data,
-    export_chart_png, export_chart_svg, infer_default_chart_config,
+    compute_chart_data_until, export_chart_png, export_chart_svg, infer_chart_config_until,
+    infer_default_chart_config,
 };
 pub use codegen::{CodegenTarget, generate_schema_code};
 pub use compare::{
@@ -50,13 +51,15 @@ pub use ddl::{
     build_drop_table_sql, build_drop_trigger_sql, build_drop_view_sql, build_rename_column_sql,
     build_rename_table_sql,
 };
-pub use edits::PendingEditBatch;
+pub use edits::{GridEdits, GridReader, PendingEditBatch};
 pub use engine::{
     SQLITE_HEADER_MAGIC, SqliteDatabase, SqliteOpenMode, SqlitePathValidationError,
     validate_sqlite_file_path,
 };
-pub use er::{ErColumnNode, ErEdge, ErGraph, ErTableNode, export_er_svg};
-pub use export::{ExportFormat, ExportSource, format_export};
+pub use er::{ErColumnNode, ErEdge, ErGraph, ErTableNode, auto_layout_er_graph, export_er_svg};
+pub use export::{
+    ExportFormat, ExportSource, format_export, write_delimited_field, write_quoted_field,
+};
 pub use import::{
     ImportColumnMapping, ImportFormat, ImportOptions, ImportPreview, ImportProgress, ImportSummary,
     detect_import_format, preview_import_file,
@@ -68,17 +71,19 @@ pub use model::{
     RowIdentity, SqliteColumnInfo, SqliteExplainRow, SqliteForeignKeyInfo, SqliteIndexInfo,
     SqliteObjectEntry, SqliteObjectKind, SqlitePragmaInfo, SqliteQueryOutcome, SqliteResultSet,
     SqliteSchemaOverview, SqliteSortDirection, SqliteTableBrowseRequest, SqliteTableStructure,
-    SqliteValue, format_value_hex, format_value_pretty_json, looks_like_json,
+    SqliteValue, encode_hex, format_value_hex, format_value_pretty_json, looks_like_json,
 };
 pub use query::{current_statement, quote_sqlite_ident};
-pub use search::{GlobalSearchHit, GlobalSearchMatchKind, search_schema_objects};
+pub use search::{
+    GlobalSearchHit, GlobalSearchMatchKind, identifier_contains, search_schema_objects,
+};
 pub use snippets::{SqlSnippet, SqlSnippetLibraryData, SqlSnippetStore};
 pub use sql_tools::{
-    FilterCombinator, FilterOp, SqlParamKind, SqlParamSpec, SqlRiskFinding, SqlRiskLevel,
-    WhereFilterRule, build_where_clause, classify_sql_risk, extract_sql_params, format_sql,
-    split_sql_statements, substitute_sql_params,
+    FilterCombinator, FilterOp, ParsedSql, SqlParamKind, SqlParamSpec, SqlRiskFinding,
+    SqlRiskLevel, WhereFilterRule, analyze_sql, build_where_clause, classify_sql_risk,
+    extract_sql_params, format_sql, split_sql_statements, substitute_sql_params,
 };
-pub use worker::{DatabaseWorker, OpenedDatabase, SnapshotDir};
+pub use worker::{DatabaseWorker, GridRead, OpenedDatabase, SnapshotDir};
 
 fn xml(text: &str) -> String {
     let clean = text.replace(

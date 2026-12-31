@@ -192,7 +192,8 @@
       "help": "도움말 및 정보",
       "keybindings": "키 바인딩",
       "graphics": "그래픽",
-      "network": "네트워크 및 외부 접근"
+      "network": "네트워크 및 외부 접근",
+      "themes": "테마"
     },
     "vault": {
       "title": "자격 증명 보관함",
@@ -985,10 +986,13 @@
       "command_bar_focus_handoff_advanced": "사용자 지정 명령",
       "command_bar_focus_handoff_advanced_hint": "위에 없는 실행 파일 이름을 공백이나 쉼표로 구분하여 추가합니다.",
       "command_marks": "명령 표시",
+      "command_marks_highlight": "명령 범위 강조",
+      "command_marks_detect": "명령 경계 자동 추론",
+      "command_marks_detect_hint": "셸 통합이 없을 때 터미널 입력과 에코로 명령을 추론합니다. 결과가 부정확할 수 있습니다.",
       "command_marks_hint": "마우스를 올리거나 선택하면 명령 범위를 강조합니다.",
-      "command_folding": "명령 접기",
-      "command_folding_hint": "완료된 명령의 출력을 접는 버튼을 왼쪽에 표시합니다. 한 글자 너비를 차지합니다.",
-      "command_marks_hover_actions": "호버 작업",
+      "command_folding": "명령 안내선 표시",
+      "command_folding_hint": "왼쪽에 명령 범위를 표시합니다. 클릭하여 출력을 접거나 펼칩니다.",
+      "command_marks_hover_actions": "명령 도구 모음 표시",
       "command_marks_hover_actions_hint": "선택한 명령 옆에 출력 복사 및 접기 버튼을 표시합니다.",
       "gpu_canvas_experiments": "WebGPU Canvas 실험",
       "gpu_canvas_experiments_hint": "실험적 GPU 기반 시각화 기능입니다. 기본 터미널 렌더러를 대체하지 않습니다.",
@@ -1050,7 +1054,12 @@
       "session_log_size_limit_policy": "최대 파일 크기 도달 시 동작",
       "session_log_size_limit_policy_hint": "활성 로그 파일이 크기 제한에 도달하면 기록을 중지하거나 번호가 붙은 새 .log 파일로 자동 분할합니다.",
       "session_log_size_limit_policy_stop": "기록 중지",
-      "session_log_size_limit_policy_rotate": "새 파일로 분할"
+      "session_log_size_limit_policy_rotate": "새 파일로 분할",
+      "font_custom": "사용자 지정 글꼴 스택...",
+      "font_group_builtin": "내장 글꼴",
+      "font_group_system": "시스템 글꼴",
+      "font_search_placeholder": "글꼴 검색...",
+      "font_no_matches": "일치하는 글꼴이 없습니다"
     },
     "appearance": {
       "mode": "화면 모드",
@@ -2791,6 +2800,13 @@
       "testing": "테스트 중...",
       "test_success": "{{elapsed}} ms 만에 연결됨",
       "test_error": "테스트 실패: {{error}}"
+    },
+    "themes": {
+      "title": "테마",
+      "description": "앱과 터미널 색상 테마를 탐색하고 미리 보고 사용자 지정합니다.",
+      "filter_all": "전체",
+      "match_app": "앱 테마와 일치",
+      "empty_custom": "사용자 지정 테마가 아직 없습니다."
     }
   },
   "terminal": {

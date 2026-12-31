@@ -7,9 +7,9 @@ use oxideterm_gpui_editor::{TextEditorView, line_edit::LineField};
 use oxideterm_sqlite as sql;
 use oxideterm_sqlite::{
     DatabaseWorker, FilterCombinator, FilterOp, ImportColumnMapping, ImportPreview, ImportProgress,
-    PendingEditBatch, RowIdentity, SqlCompletionResult, SqlParamSpec, SqlRiskFinding,
-    SqliteExplainRow, SqliteOpenMode, SqlitePragmaInfo, SqliteResultSet, SqliteSchemaOverview,
-    SqliteSortDirection, SqliteTableStructure, SqliteValue,
+    PendingEditBatch, RowIdentity, SqlCompletionResult, SqlRiskFinding, SqliteExplainRow,
+    SqliteOpenMode, SqlitePragmaInfo, SqliteResultSet, SqliteSchemaOverview, SqliteSortDirection,
+    SqliteTableStructure, SqliteValue,
 };
 use std::collections::{BTreeSet, VecDeque};
 use std::path::PathBuf;
@@ -52,7 +52,10 @@ pub enum StructureDetailTab {
 
 pub const MAX_QUERY_HISTORY: usize = 30;
 pub const DEFAULT_PAGE_SIZE: usize = 200;
-pub const PAGE_SIZE_OPTIONS: &[usize] = &[50, 100, 200, 500];
+pub const MIN_PAGE_SIZE: usize = 1;
+pub const MAX_PAGE_SIZE: usize = 5000;
+pub(crate) const COLUMN_SEARCH_THRESHOLD: usize = 12;
+pub const PAGE_SIZE_OPTIONS: &[usize] = &[50, 100, 200, 500, 1000];
 
 pub struct InsertRowField {
     pub mode: InsertMode,
@@ -89,8 +92,83 @@ pub enum InspectorFormat {
     Hex,
 }
 
+#[derive(Clone)]
+pub struct SelectedValue {
+    data: CellData,
+    kind: std::sync::OnceLock<&'static str>,
+}
+
+#[derive(Clone)]
+enum CellData {
+    Page(Arc<[SqliteValue]>, usize),
+    Shared(Arc<SqliteValue>),
+}
+
+// Debugging a selection must never print the other cells in the shared row.
+impl std::fmt::Debug for SelectedValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.type_name())
+    }
+}
+
+impl SelectedValue {
+    pub fn from_page(row: &Arc<[SqliteValue]>, col: usize) -> Option<Self> {
+        row.get(col)?;
+        Some(Self {
+            data: CellData::Page(row.clone(), col),
+            kind: Default::default(),
+        })
+    }
+
+    pub fn shared(value: Arc<SqliteValue>) -> Self {
+        Self {
+            data: CellData::Shared(value),
+            kind: Default::default(),
+        }
+    }
+
+    pub fn type_name(&self) -> &'static str {
+        self.kind.get_or_init(|| self.as_ref().type_name())
+    }
+
+    fn format(&self, mode: InspectorFormat) -> String {
+        match mode {
+            InspectorFormat::Raw => self.display_raw(),
+            InspectorFormat::Hex => sql::format_value_hex(self),
+            InspectorFormat::Pretty => {
+                if let SqliteValue::Text(text) = self.as_ref()
+                    && self.kind.get() == Some(&"TEXT")
+                    && text.trim_start().starts_with(['{', '['])
+                {
+                    return text.clone();
+                }
+                let (formatted, kind) = self.pretty_with_type();
+                let _ = self.kind.set(kind);
+                formatted
+            }
+        }
+    }
+}
+
+impl std::ops::Deref for SelectedValue {
+    type Target = SqliteValue;
+    fn deref(&self) -> &SqliteValue {
+        match &self.data {
+            CellData::Page(row, col) => &row[*col],
+            CellData::Shared(value) => value,
+        }
+    }
+}
+
+impl AsRef<SqliteValue> for SelectedValue {
+    fn as_ref(&self) -> &SqliteValue {
+        self
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct SelectedCellInfo {
+    pub(crate) read_request: Option<Arc<()>>,
     pub(crate) formatted: std::cell::RefCell<Option<(InspectorFormat, gpui::SharedString)>>,
     pub inner_tab_id: u64,
     pub row_index: usize,
@@ -98,8 +176,72 @@ pub struct SelectedCellInfo {
     pub identity: Option<Arc<RowIdentity>>,
     pub column_name: String,
     pub column_type: Option<String>,
-    pub value: SqliteValue,
+    pub value: SelectedValue,
     pub editable: bool,
+}
+
+impl SelectedCellInfo {
+    const PREVIEW_BYTES: usize = 256 * 1024;
+
+    pub(crate) fn reuse_grid_type(&self, grid: &DataGridView) {
+        let SqliteValue::Text(text) = self.value.as_ref() else {
+            return;
+        };
+        // A declared JSON column gets JSON styling even for invalid documents.
+        // Only inferred kinds carry a validation result.
+        if !text.trim_start().starts_with(['{', '['])
+            || self
+                .column_type
+                .as_deref()
+                .is_some_and(|ty| ty.to_ascii_uppercase().contains("JSON"))
+        {
+            return;
+        }
+        if let Some(kind) = grid.cached_text_kind(self.row_index, self.col_index, text) {
+            let name = if kind == oxideterm_gpui_datagrid::DataGridCellKind::Json {
+                "JSON"
+            } else {
+                "TEXT"
+            };
+            let _ = self.value.kind.set(name);
+        }
+    }
+
+    fn shortened(&self, mode: InspectorFormat) -> Option<&str> {
+        match self.value.as_ref() {
+            SqliteValue::Text(s)
+                if mode != InspectorFormat::Hex && s.len() > Self::PREVIEW_BYTES =>
+            {
+                Some(&s[..s.floor_char_boundary(Self::PREVIEW_BYTES)])
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn preview(&self, mode: InspectorFormat) -> SharedString {
+        let mut cached = self.formatted.borrow_mut();
+        if let Some((current, text)) = &*cached
+            && *current == mode
+        {
+            return text.clone();
+        }
+        let text: SharedString = match self.shortened(mode) {
+            Some(prefix) => format!("{prefix}…").into(),
+            None => self.value.format(mode).into(),
+        };
+        *cached = Some((mode, text.clone()));
+        text
+    }
+
+    pub(crate) fn clipboard_text(&self, mode: InspectorFormat) -> String {
+        if self.shortened(mode).is_none()
+            && let Some((current, text)) = &*self.formatted.borrow()
+            && *current == mode
+        {
+            return text.to_string();
+        }
+        self.value.format(mode)
+    }
 }
 
 pub struct FilterRuleDraft {
@@ -385,8 +527,8 @@ pub struct RestoreProgressState {
 
 pub struct PendingParamPrompt {
     pub inner_id: u64,
-    pub sql: String,
-    pub params: Vec<(SqlParamSpec, Entity<LineField>)>,
+    pub sql: sql::ParsedSql,
+    pub params: Vec<Entity<LineField>>,
     pub error: Option<String>,
 }
 
@@ -406,6 +548,9 @@ pub struct TableTabState {
     pub _where_sub: Subscription,
     pub applied_where: String,
     pub hidden_columns: BTreeSet<SharedString>,
+    pub column_names_folded: std::cell::OnceCell<Vec<String>>,
+    pub column_search: Entity<LineField>,
+    pub _column_search_sub: Subscription,
     pub column_picker_open: bool,
     pub filter_builder_open: bool,
     pub filter_combinator: FilterCombinator,
@@ -418,6 +563,7 @@ pub struct TableTabState {
     pub structure: Option<Arc<SqliteTableStructure>>,
     pub data_grid: Entity<DataGridView>,
     pub _data_grid_sub: Subscription,
+    pub _structure_grid_sub: Subscription,
     pub structure_grid: Entity<DataGridView>,
     pub ddl_editor: Entity<TextEditorView>,
     pub pending_edits: PendingEditBatch,
@@ -439,8 +585,11 @@ pub struct QueryTabState {
     pub completion: Option<SqlCompletionResult>,
     pub completion_index: usize,
     pub(crate) completion_location: Option<(u64, usize, u64)>,
+    pub(crate) dismissed_completion_version: Option<u64>,
     pub result_mode: QueryResultViewMode,
     pub chart_config: Option<sql::ChartConfig>,
+    pub(crate) chart_task: Option<(Arc<()>, gpui::Task<()>)>,
+    pub(crate) applied_chart_filter: Option<(String, String)>,
     pub chart_data: Option<sql::ChartSeriesData>,
     pub chart_filter: Option<(String, String)>,
     pub chart_error: Option<String>,
@@ -456,6 +605,8 @@ pub struct QueryTabState {
 
 pub(crate) struct ErScene {
     pub graph: Arc<sql::ErGraph>,
+    tiles: std::collections::HashMap<(i32, i32), BTreeSet<usize>>,
+    pub bounds: Option<(f32, f32, f32, f32)>,
     pub by_name: std::collections::HashMap<String, usize>,
     pub positions: Arc<Vec<(f32, f32)>>,
     pub endpoints: Arc<Vec<(usize, Option<usize>, usize, Option<usize>)>>,
@@ -487,31 +638,148 @@ impl ErScene {
                 })
                 .collect(),
         );
-        Self {
+        let mut scene = Self {
             graph: Arc::new(graph),
+            tiles: Default::default(),
+            bounds: None,
             by_name,
             positions,
             endpoints,
+        };
+        for i in 0..scene.positions.len() {
+            scene.index_card(i, true);
+        }
+        scene.measure_bounds();
+        scene
+    }
+
+    fn tile(world: f32) -> i32 {
+        (world / 512.).floor() as i32
+    }
+
+    fn index_card(&mut self, i: usize, insert: bool) {
+        let (x, y) = self.positions[i];
+        let node = &self.graph.nodes[i];
+        // The card text stops shrinking below the fit zoom. Cover its largest
+        // world-space height, then let the renderer clip the exact bounds.
+        let height = node.height * (ErTabState::MIN_FIT_ZOOM / ErTabState::MIN_ZOOM);
+        for tx in Self::tile(x)..=Self::tile(x + node.width) {
+            for ty in Self::tile(y)..=Self::tile(y + height) {
+                if insert {
+                    self.tiles.entry((tx, ty)).or_default().insert(i);
+                } else if let Some(bin) = self.tiles.get_mut(&(tx, ty)) {
+                    bin.remove(&i);
+                    if bin.is_empty() {
+                        self.tiles.remove(&(tx, ty));
+                    }
+                }
+            }
         }
     }
+
+    pub fn move_card(&mut self, i: usize, position: (f32, f32)) {
+        self.index_card(i, false);
+        Arc::make_mut(&mut self.positions)[i] = position;
+        self.index_card(i, true);
+    }
+
+    pub fn visible_cards(
+        &self,
+        pan: (f32, f32),
+        zoom: f32,
+        width: f32,
+        height: f32,
+    ) -> BTreeSet<usize> {
+        let mut visible = BTreeSet::new();
+        if width <= 0. || height <= 0. {
+            return visible;
+        }
+        let xs = Self::tile((-32. - pan.0) / zoom)..=Self::tile((width + 32. - pan.0) / zoom);
+        let ys = Self::tile((-32. - pan.1) / zoom)..=Self::tile((height + 32. - pan.1) / zoom);
+        for x in xs {
+            for y in ys.clone() {
+                if let Some(bin) = self.tiles.get(&(x, y)) {
+                    visible.extend(bin.iter().copied());
+                }
+            }
+        }
+        visible
+    }
+
+    // Freeze the anchor between layout and reset so dragging an outer card
+    // doesn't move every other table under the pointer.
+    pub fn measure_bounds(&mut self) {
+        self.bounds = self
+            .graph
+            .nodes
+            .iter()
+            .zip(self.positions.iter())
+            .map(|(node, &(x, y))| (x, y, x + node.width, y + node.height))
+            .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)));
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ErCamera {
+    pub pan: (f32, f32),
+    pub zoom: f32,
 }
 
 pub struct ErTabState {
     pub(crate) graph: Option<ErScene>,
     pub(crate) viewport: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
-    pub pan: (f32, f32),
-    pub zoom: f32,
+    pub(crate) viewport_origin: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
+    pub(crate) manual_camera: Option<ErCamera>,
     pub selected_table: Option<String>,
     pub loading: bool,
     pub error: Option<String>,
 }
 
+impl ErTabState {
+    pub(crate) const MIN_FIT_ZOOM: f32 = 0.45;
+    pub(crate) const MIN_ZOOM: f32 = 0.2;
+
+    pub(crate) fn camera(&self) -> ErCamera {
+        if let Some(camera) = self.manual_camera {
+            return camera;
+        }
+        let (width, height) = self.viewport.get();
+        let Some((left, top, right, bottom)) = self
+            .graph
+            .as_ref()
+            .and_then(|g| g.bounds)
+            .filter(|_| width > 1. && height > 1.)
+        else {
+            return ErCamera {
+                pan: (0., 0.),
+                zoom: 1.,
+            };
+        };
+        // Like the dashboard, fit the graph in the measured canvas. The ER
+        // toolbar is outside it, so the only inset is an even card margin.
+        let margin = 40_f32.min(width.min(height) * 0.1);
+        let zoom = ((width - margin * 2.) / (right - left))
+            .min((height - margin * 2. - 2.) / (bottom - top))
+            .clamp(Self::MIN_FIT_ZOOM, 1.);
+        ErCamera {
+            pan: (
+                (width - (left + right) * zoom) * 0.5,
+                // The card's auto height includes its two 1px borders.
+                (height - (top + bottom) * zoom) * 0.5 - 1.,
+            ),
+            zoom,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct OverviewTabState {
-    pub info: Option<sql::SqliteDiagnostics>,
+    pub info: Option<Arc<sql::SqliteDiagnostics>>,
+    pub total_rows: u64,
     pub loading: bool,
     pub error: Option<String>,
     pub feedback: Option<(String, bool)>,
+    pub viewport_width: std::rc::Rc<std::cell::Cell<f32>>,
 }
 
 pub enum InnerTabKind {
@@ -528,6 +796,20 @@ pub struct InnerTab {
 }
 
 impl InnerTab {
+    pub(crate) fn visible_grid(&self) -> Option<&Entity<DataGridView>> {
+        match &self.kind {
+            InnerTabKind::Table(t) => Some(if t.mode == TableViewMode::Data {
+                &t.data_grid
+            } else {
+                &t.structure_grid
+            }),
+            InnerTabKind::Query(q) if q.result_mode == QueryResultViewMode::Result => {
+                Some(&q.result_grid)
+            }
+            _ => None,
+        }
+    }
+
     pub fn dirty(&self) -> bool {
         match &self.kind {
             InnerTabKind::Table(t) => !t.pending_edits.is_empty() || t.insert_draft.is_some(),
@@ -580,6 +862,61 @@ pub enum SqliteContextMenuTarget {
 }
 
 #[derive(Clone, Debug)]
+pub struct DropdownOption {
+    pub value: String,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum DropdownTarget {
+    DdlFkColumn { fk_index: usize },
+    DdlFkRefTable { fk_index: usize },
+    DdlFkRefColumn { fk_index: usize },
+    DdlFkOnDelete { fk_index: usize },
+    DdlFkOnUpdate { fk_index: usize },
+    DdlColumnType { col_index: usize },
+    DdlTriggerTiming,
+    DdlTriggerEvent,
+    DdlTriggerTable,
+    MockTable,
+    MockPreset { rule_index: usize },
+    CompareTable,
+    ImportTable,
+    FilterColumn { inner_id: u64, rule_index: usize },
+    FilterOp { inner_id: u64, rule_index: usize },
+    InsertMode { inner_id: u64, col_index: usize },
+    ChartDimension { inner_id: u64 },
+    ChartMeasure { inner_id: u64 },
+    ChartAggregation { inner_id: u64 },
+    ExportActive,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaginationPopoverKind {
+    PageSize,
+    JumpPage,
+}
+
+pub struct PaginationPopoverState {
+    pub inner_id: u64,
+    pub kind: PaginationPopoverKind,
+    pub x: f32,
+    pub y: f32,
+    pub field: Entity<LineField>,
+    pub _sub: Subscription,
+}
+
+#[derive(Clone, Debug)]
+pub struct SqliteDropdown {
+    pub x: f32,
+    pub y: f32,
+    pub min_width: f32,
+    pub target: DropdownTarget,
+    pub options: Vec<DropdownOption>,
+}
+
+#[derive(Clone, Debug)]
 pub struct SqliteContextMenu {
     pub x: f32,
     pub y: f32,
@@ -620,6 +957,8 @@ pub struct SqliteTabSession {
     pub export_menu_open: bool,
     pub tools_menu_open: bool,
     pub context_menu: Option<SqliteContextMenu>,
+    pub active_dropdown: Option<SqliteDropdown>,
+    pub pagination_popover: Option<PaginationPopoverState>,
     pub global_search_modal: Option<GlobalSearchModalState>,
     pub compare_modal: Option<CompareModalState>,
     pub mock_modal: Option<MockModalState>,
@@ -638,6 +977,8 @@ impl SqliteTabSession {
     pub(crate) fn close_popovers(&mut self) {
         self.tools_menu_open = false;
         self.context_menu = None;
+        self.active_dropdown = None;
+        self.pagination_popover = None;
         self.export_menu_open = false;
         self.pragma_popover_open = false;
         self.snippets_open = false;

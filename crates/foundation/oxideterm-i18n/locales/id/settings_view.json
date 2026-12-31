@@ -192,7 +192,8 @@
       "help": "Bantuan & Tentang",
       "keybindings": "Pintasan Keyboard",
       "graphics": "Grafis",
-      "network": "Jaringan & Akses"
+      "network": "Jaringan & Akses",
+      "themes": "Tema"
     },
     "vault": {
       "title": "Brankas Kredensial",
@@ -985,10 +986,13 @@
       "command_bar_focus_handoff_advanced": "Perintah kustom",
       "command_bar_focus_handoff_advanced_hint": "Tambahkan nama file eksekusi yang belum tercantum di atas, dipisahkan spasi atau koma.",
       "command_marks": "Penanda Perintah",
+      "command_marks_highlight": "Sorot rentang perintah",
+      "command_marks_detect": "Deteksi batas perintah secara otomatis",
+      "command_marks_detect_hint": "Tanpa integrasi shell, perintah disimpulkan dari input dan gema terminal. Hasilnya mungkin tidak akurat.",
       "command_marks_hint": "Sorot rentang perintah saat kursor diarahkan atau dipilih.",
-      "command_folding": "Pelipatan perintah",
-      "command_folding_hint": "Tampilkan tombol di sebelah kiri untuk menciutkan output perintah yang sudah selesai. Menggunakan satu kolom karakter.",
-      "command_marks_hover_actions": "Tindakan saat Hover",
+      "command_folding": "Tampilkan garis panduan perintah",
+      "command_folding_hint": "Tampilkan rentang di sebelah kiri. Klik untuk menciutkan atau meluaskan output.",
+      "command_marks_hover_actions": "Tampilkan bilah tindakan perintah",
       "command_marks_hover_actions_hint": "Tampilkan tindakan salin dan ciutkan output di samping perintah yang dipilih.",
       "gpu_canvas_experiments": "Eksperimen kanvas WebGPU",
       "gpu_canvas_experiments_hint": "Visualisasi eksperimental berbasis GPU. Tidak menggantikan perender terminal.",
@@ -1050,7 +1054,12 @@
       "session_log_size_limit_policy": "Saat Ukuran File Maksimum Tercapai",
       "session_log_size_limit_policy_hint": "Hentikan pencatatan atau pisahkan otomatis ke file .log bernomor baru saat file aktif mencapai batas ukuran.",
       "session_log_size_limit_policy_stop": "Hentikan Pencatatan",
-      "session_log_size_limit_policy_rotate": "Pisahkan ke File Baru"
+      "session_log_size_limit_policy_rotate": "Pisahkan ke File Baru",
+      "font_custom": "Tumpukan font kustom...",
+      "font_group_builtin": "Bawaan",
+      "font_group_system": "Font sistem",
+      "font_search_placeholder": "Cari font...",
+      "font_no_matches": "Tidak ada font yang cocok"
     },
     "appearance": {
       "mode": "Mode tampilan",
@@ -2791,6 +2800,13 @@
       "testing": "Menguji...",
       "test_success": "Terhubung dalam {{elapsed}} ms",
       "test_error": "Pengujian gagal: {{error}}"
+    },
+    "themes": {
+      "title": "Tema",
+      "description": "Jelajahi, pratinjau, dan sesuaikan tema warna aplikasi dan terminal.",
+      "filter_all": "Semua",
+      "match_app": "Samakan dengan Aplikasi",
+      "empty_custom": "Belum ada tema kustom."
     }
   },
   "terminal": {

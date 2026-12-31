@@ -193,7 +193,8 @@
       "help": "Aide et À propos",
       "keybindings": "Raccourcis clavier",
       "graphics": "Graphiques",
-      "network": "Réseau & accès"
+      "network": "Réseau & accès",
+      "themes": "Thèmes"
     },
     "vault": {
       "title": "Coffre d’identifiants",
@@ -987,10 +988,13 @@
       "command_bar_focus_handoff_advanced": "Commandes personnalisées",
       "command_bar_focus_handoff_advanced_hint": "Ajoutez les exécutables absents de la liste ci-dessus, séparés par des espaces ou des virgules.",
       "command_marks": "Repères de commandes",
+      "command_marks_highlight": "Surligner les blocs de commande",
+      "command_marks_detect": "Déduire les limites des commandes",
+      "command_marks_detect_hint": "Sans intégration du shell, les commandes sont déduites de la saisie et de son écho. Des erreurs sont possibles.",
       "command_marks_hint": "Surligner les blocs de commande au survol ou à la sélection.",
-      "command_folding": "Repli des commandes",
-      "command_folding_hint": "Afficher à gauche des boutons pour replier la sortie des commandes terminées. Occupe une colonne de caractères.",
-      "command_marks_hover_actions": "Actions au survol",
+      "command_folding": "Afficher les repères de commande",
+      "command_folding_hint": "Afficher les repères à gauche. Cliquer pour réduire ou développer la sortie.",
+      "command_marks_hover_actions": "Afficher la barre d’actions des commandes",
       "command_marks_hover_actions_hint": "Afficher les actions de copie et de repli de la sortie à côté de la commande sélectionnée.",
       "gpu_canvas_experiments": "Expérimentations WebGPU Canvas",
       "gpu_canvas_experiments_hint": "Visualisations expérimentales accélérées par GPU. Ne remplace pas le moteur de rendu du terminal.",
@@ -1052,7 +1056,12 @@
       "session_log_size_limit_policy": "Lorsque la taille maximale est atteinte",
       "session_log_size_limit_policy_hint": "Arrêter la journalisation ou basculer automatiquement vers un nouveau fichier .log numéroté lorsque la limite est atteinte.",
       "session_log_size_limit_policy_stop": "Arrêter la journalisation",
-      "session_log_size_limit_policy_rotate": "Scinder dans un nouveau fichier"
+      "session_log_size_limit_policy_rotate": "Scinder dans un nouveau fichier",
+      "font_custom": "Pile de polices personnalisée...",
+      "font_group_builtin": "Intégrées",
+      "font_group_system": "Polices système",
+      "font_search_placeholder": "Rechercher des polices...",
+      "font_no_matches": "Aucune police correspondante"
     },
     "appearance": {
       "mode": "Mode d’apparence",
@@ -2815,6 +2824,13 @@
       "testing": "Test en cours...",
       "test_success": "Connecté en {{elapsed}} ms",
       "test_error": "Échec du test : {{error}}"
+    },
+    "themes": {
+      "title": "Thèmes",
+      "description": "Parcourez, prévisualisez et personnalisez les thèmes de l’application et du terminal.",
+      "filter_all": "Tous",
+      "match_app": "Suivre l’app",
+      "empty_custom": "Aucun thème personnalisé pour le moment."
     }
   },
   "terminal": {

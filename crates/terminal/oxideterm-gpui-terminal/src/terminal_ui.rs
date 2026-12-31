@@ -208,7 +208,7 @@ pub struct TerminalUiPreferences {
     pub command_marks_enabled: bool,
     pub command_folding_enabled: bool,
     pub command_marks_user_input_observed: bool,
-    pub command_marks_heuristic_detection: bool,
+    pub auto_detect_command_boundaries: bool,
     pub command_marks_show_hover_actions: bool,
     pub command_history: SharedTerminalCommandHistory,
     pub terminal_encoding: TerminalEncoding,
@@ -378,7 +378,7 @@ impl Default for TerminalUiPreferences {
             command_marks_enabled: TERMINAL_COMMAND_MARKS_ENABLED,
             command_folding_enabled: false,
             command_marks_user_input_observed: false,
-            command_marks_heuristic_detection: false,
+            auto_detect_command_boundaries: false,
             command_marks_show_hover_actions: TERMINAL_COMMAND_MARKS_SHOW_HOVER_ACTIONS,
             command_history: SharedTerminalCommandHistory::default(),
             terminal_encoding: TerminalEncoding::Utf8,
@@ -631,6 +631,9 @@ pub struct TerminalCommandSelectionLabels {
     pub copy_all: String,
     pub copy_all_shortcut: Option<String>,
     pub copy_title: String,
+    pub copied: String,
+    pub no_output: String,
+    pub copy_failed: String,
     pub copy_command: String,
     pub copy_command_and_output: String,
     pub copy_options: String,
@@ -673,6 +676,9 @@ impl Default for TerminalCommandSelectionLabels {
             copy_all: "Copy All".to_string(),
             copy_all_shortcut: None,
             copy_title: i18n.t("terminal.command_selection.copy_title"),
+            copied: i18n.t("terminal.command_selection.copied"),
+            no_output: i18n.t("terminal.command_selection.no_output"),
+            copy_failed: i18n.t("terminal.command_selection.copy_failed"),
             copy_command: i18n.t("terminal.command_selection.copy_command"),
             copy_command_and_output: i18n.t("terminal.command_selection.copy_command_and_output"),
             copy_options: i18n.t("terminal.command_selection.copy_options"),
@@ -1134,8 +1140,7 @@ impl TerminalUiSettings {
             bidi_enabled: preferences.bidi_enabled,
             current_directory_awareness_enabled: preferences.current_directory_awareness_enabled,
             command_marks_enabled: preferences.command_marks_enabled,
-            // Tauri wires manual input through an autosuggest recorder fallback;
-            // GPUI enables the same user-visible fallback whenever marks are on.
+            // Only transports outside local/SSH PTYs still use the legacy manual fallback.
             command_marks_user_input_observed: preferences.command_marks_user_input_observed
                 || preferences.command_marks_enabled,
             command_marks_show_hover_actions: preferences.command_marks_show_hover_actions,

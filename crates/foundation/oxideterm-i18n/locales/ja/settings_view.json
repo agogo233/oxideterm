@@ -192,7 +192,8 @@
       "help": "ヘルプと詳細",
       "keybindings": "キーバインド",
       "graphics": "グラフィックス",
-      "network": "ネットワーク・外部"
+      "network": "ネットワーク・外部",
+      "themes": "テーマ"
     },
     "vault": {
       "title": "認証情報保管庫",
@@ -985,10 +986,13 @@
       "command_bar_focus_handoff_advanced": "独自コマンド",
       "command_bar_focus_handoff_advanced_hint": "上にない実行ファイル名を空白またはカンマで区切って追加します。",
       "command_marks": "コマンドマーク",
+      "command_marks_highlight": "コマンド範囲を強調表示",
+      "command_marks_detect": "コマンドの境界を自動推定",
+      "command_marks_detect_hint": "シェル統合がない場合、端末の入力とエコーからコマンドを推定します。正確に識別できないことがあります。",
       "command_marks_hint": "マウスを重ねたときや選択したときにコマンド範囲を強調表示します。",
-      "command_folding": "コマンドの折りたたみ",
-      "command_folding_hint": "完了したコマンドの出力を折りたたむボタンを左側に表示します。1文字分の幅を使用します。",
-      "command_marks_hover_actions": "ホバー操作",
+      "command_folding": "コマンドのガイド線を表示",
+      "command_folding_hint": "左側にコマンドの範囲を表示します。クリックで出力を折りたたんだり展開したりできます。",
+      "command_marks_hover_actions": "コマンド操作バーを表示",
       "command_marks_hover_actions_hint": "選択したコマンドの横に、出力のコピーと折りたたみ操作を表示します。",
       "gpu_canvas_experiments": "WebGPU Canvas 実験機能",
       "gpu_canvas_experiments_hint": "実験的な GPU 可視化機能を有効にします。メインのターミナルレンダラーは置き換えません。",
@@ -1050,7 +1054,12 @@
       "session_log_size_limit_policy": "最大ファイルサイズ到達時の動作",
       "session_log_size_limit_policy_hint": "ログファイルが上限に達したとき、記録を停止するか連番付きの新しい .log ファイルに自動分割します。",
       "session_log_size_limit_policy_stop": "記録を停止",
-      "session_log_size_limit_policy_rotate": "新しいファイルに分割"
+      "session_log_size_limit_policy_rotate": "新しいファイルに分割",
+      "font_custom": "カスタムフォントスタック...",
+      "font_group_builtin": "内蔵フォント",
+      "font_group_system": "システムフォント",
+      "font_search_placeholder": "フォントを検索...",
+      "font_no_matches": "一致するフォントがありません"
     },
     "appearance": {
       "mode": "外観モード",
@@ -2791,6 +2800,13 @@
       "testing": "テスト中...",
       "test_success": "{{elapsed}} ms で接続しました",
       "test_error": "テスト失敗: {{error}}"
+    },
+    "themes": {
+      "title": "テーマ",
+      "description": "アプリとターミナルのカラーテーマを閲覧・プレビュー・カスタマイズします。",
+      "filter_all": "すべて",
+      "match_app": "アプリに合わせる",
+      "empty_custom": "カスタムテーマはまだありません。"
     }
   },
   "terminal": {

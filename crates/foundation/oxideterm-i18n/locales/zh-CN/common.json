@@ -1787,7 +1787,8 @@
       "empty": "暂无可显示的表",
       "tables_count": "{{count}} 张表",
       "relations_count": "{{count}} 个关联",
-      "double_click_hint": "双击表即可打开"
+      "double_click_hint": "双击表即可打开",
+      "auto_layout": "自动整理"
     },
     "search": {
       "title": "全库搜索",
@@ -2071,6 +2072,15 @@
     },
     "grid": {
       "counts": "网格",
+      "discard_confirm": "放弃 {{count}} 项暂存更改？",
+      "mark_delete": "标记删除",
+      "unmark_delete": "取消删除",
+      "copy_selection": "复制选区",
+      "select_column": "选择整列",
+      "reset_width": "恢复默认列宽",
+      "search_columns": "搜索列名",
+      "reset_columns": "重置",
+      "filter_pending": "{{action}}（用暂存值查库）",
       "selected": "已选 {{count}} 格"
     },
     "library": {
@@ -2126,7 +2136,20 @@
       "clean": "紧凑",
       "engine": "引擎与 PRAGMA",
       "no_tables": "当前数据库还没有数据表。",
-      "integrity_check": "完整性检查"
+      "integrity_check": "完整性检查",
+      "journal_mode": "日志模式",
+      "foreign_keys": "外键约束",
+      "page_size": "页大小",
+      "page_count": "总页数",
+      "encoding": "文本编码",
+      "busy_timeout": "锁等待超时",
+      "schema_version": "架构版本"
+    },
+    "pagination": {
+      "rows_per_page": "每页行数",
+      "jump_to_page": "跳转页码",
+      "first_page": "首页",
+      "last_page": "末页"
     }
   }
 }

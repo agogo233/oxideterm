@@ -32,6 +32,7 @@ pub enum SettingsTab {
     Portable,
     Terminal,
     Appearance,
+    Themes,
     Connections,
     Discovery,
     Privilege,
@@ -542,6 +543,7 @@ impl SettingsTab {
         &[
             Self::General,
             Self::Appearance,
+            Self::Themes,
             Self::Portable,
             Self::Terminal,
             Self::Ide,
@@ -563,6 +565,7 @@ impl SettingsTab {
             Self::Portable => "portable",
             Self::Terminal => "terminal",
             Self::Appearance => "appearance",
+            Self::Themes => "themes",
             Self::Connections => "connections",
             Self::Discovery => "discovery",
             Self::Privilege => "privilege",
@@ -584,7 +587,7 @@ impl SettingsTab {
         // Group settings by domain and task frequency: application basics,
         // workspace & terminal, remote access & network, AI & knowledge, support.
         &[
-            &[Self::General, Self::Appearance, Self::Portable],
+            &[Self::General, Self::Appearance, Self::Themes, Self::Portable],
             &[Self::Terminal, Self::Ide, Self::Keybindings],
             &[
                 Self::Connections,
@@ -604,6 +607,7 @@ impl SettingsTab {
             Self::Portable => "settings_view.general.portable_runtime",
             Self::Terminal => "settings.terminal.title",
             Self::Appearance => "settings_view.tabs.appearance",
+            Self::Themes => "settings_view.tabs.themes",
             Self::Connections => "settings_view.connections.keys_and_connections_title",
             Self::Discovery => "settings_view.discovery.title",
             Self::Privilege => "settings_view.tabs.privilege",
@@ -623,6 +627,7 @@ impl SettingsTab {
             Self::Portable => "settings_view.general.portable_runtime",
             Self::Terminal => "settings_view.terminal.title",
             Self::Appearance => "settings_view.appearance.title",
+            Self::Themes => "settings_view.themes.title",
             Self::Connections => "settings_view.connections.keys_and_connections_title",
             Self::Discovery => "settings_view.discovery.title",
             Self::Privilege => "settings_view.credentials.title",
@@ -642,6 +647,7 @@ impl SettingsTab {
             Self::Portable => "settings_view.general.portable_runtime_disabled_hint",
             Self::Terminal => "settings_view.terminal.description",
             Self::Appearance => "settings_view.appearance.description",
+            Self::Themes => "settings_view.themes.description",
             Self::Connections => "settings_view.connections.keys_and_connections_description",
             Self::Discovery => "settings_view.discovery.description",
             Self::Privilege => "settings_view.credentials.description",
@@ -658,6 +664,7 @@ impl SettingsTab {
     pub fn icon(self) -> SettingsTabIcon {
         match self {
             Self::General | Self::Appearance => SettingsTabIcon::Monitor,
+            Self::Themes => SettingsTabIcon::WandSparkles,
             Self::Portable | Self::Sftp => SettingsTabIcon::HardDrive,
             Self::Terminal => SettingsTabIcon::Terminal,
             Self::Connections => SettingsTabIcon::Shield,
@@ -1003,6 +1010,7 @@ pub enum SettingsTabIcon {
     Sparkles,
     Square,
     Terminal,
+    WandSparkles,
     WifiOff,
 }
 

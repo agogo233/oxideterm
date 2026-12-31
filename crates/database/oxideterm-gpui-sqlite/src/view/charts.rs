@@ -1,16 +1,15 @@
 // Copyright (C) 2026 AnalyseDeCircuit
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::SqliteWorkbenchView;
-use crate::session::QueryTabState;
+use super::{SqliteWorkbenchView, select_trigger, toolbar_action, toolbar_sep, toolbar_strip};
+use crate::session::{DropdownTarget, QueryTabState};
 use gpui::{prelude::*, *};
 use oxideterm_gpui_ui::{
-    ScrollableElement,
-    button::{ButtonTone, button},
-    icons::LucideIcon,
-    surface,
+    ScrollableElement, icons::LucideIcon, segmented_control, surface,
     typography::tabular_nums_features,
 };
+
+const SQLITE_CHART_TYPE_SELECTOR_ID: &str = "sqlite-chart-type-selector";
 use oxideterm_i18n::I18n;
 use oxideterm_sqlite::{ChartConfig, ChartSeriesData, ChartType};
 use oxideterm_theme::ThemeTokens;
@@ -80,6 +79,7 @@ fn render_chart_plot(
     tokens: &ThemeTokens,
     mono_font: &SharedString,
     compact: bool,
+    has_background: bool,
     on_select: Rc<dyn Fn(String, &mut App)>,
 ) -> AnyElement {
     let theme = tokens.ui;
@@ -139,8 +139,8 @@ fn render_chart_plot(
             let mut bars_row = div()
                 .relative()
                 .flex_1()
-                .min_w_0()
-                .h_full()
+                .min_h_0()
+                .w_full()
                 .flex()
                 .items_end()
                 .gap(px(if count > 24 { 2.0 } else { 5.0 }))
@@ -150,7 +150,6 @@ fn render_chart_plot(
                     div()
                         .absolute()
                         .inset_0()
-                        .pb(px(20.0))
                         .flex()
                         .flex_col()
                         .justify_between()
@@ -169,7 +168,6 @@ fn render_chart_plot(
                 let tip = format!("{} · {} ({})", pt.label, compact_num(pt.value), pt.count);
                 let click_val = pt.label.clone();
                 let cb = on_select.clone();
-                let show_label = idx % stride == 0;
 
                 bars_row = bars_row.child(
                     div()
@@ -178,9 +176,8 @@ fn render_chart_plot(
                         .min_w(px(4.0))
                         .h_full()
                         .flex()
-                        .flex_col()
-                        .justify_end()
-                        .items_center()
+                        .items_end()
+                        .justify_center()
                         .cursor_pointer()
                         .tooltip(move |_, cx| {
                             oxideterm_gpui_ui::tooltip::tooltip_view(
@@ -196,56 +193,76 @@ fn render_chart_plot(
                         })
                         .child(
                             div()
-                                .flex_1()
                                 .w_full()
-                                .flex()
-                                .items_end()
-                                .justify_center()
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .max_w(px(42.0))
-                                        .h(relative(frac))
-                                        .min_h(px(3.0))
-                                        .rounded_t(px(3.5))
-                                        .bg(bar_color)
-                                        .when(selected, |el| {
-                                            el.border_1().border_color(rgb(theme.text_heading))
-                                        }),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .h(px(20.0))
-                                .w_full()
-                                .pt(px(4.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .overflow_hidden()
-                                .text_size(px(9.5))
-                                .text_color(if selected {
-                                    rgb(theme.accent)
-                                } else {
-                                    rgb(theme.text_muted)
-                                })
-                                .child(if show_label {
-                                    short_label(&pt.label, if compact { 8 } else { 12 })
-                                } else {
-                                    String::new()
+                                .max_w(px(42.0))
+                                .h(relative(frac))
+                                .min_h(px(3.0))
+                                .rounded_t(px(3.5))
+                                .bg(bar_color)
+                                .when(selected, |el| {
+                                    el.border_1().border_color(rgb(theme.text_heading))
                                 }),
                         ),
                 );
             }
 
+            // Render X-axis ticks in a dedicated row below the bars so narrow
+            // bar columns never clip tick text from both ends.
+            let tick_indices: Vec<usize> = (0..count).filter(|i| i % stride == 0).collect();
+            let tick_total = tick_indices.len();
+            let x_labels = div()
+                .h(px(20.0))
+                .w_full()
+                .px(px(6.0))
+                .pt(px(4.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .font_family(mono_font.clone())
+                .font_features(tabular_nums_features())
+                .text_size(px(9.5))
+                .children(tick_indices.into_iter().enumerate().map(|(pos, idx)| {
+                    let pt = &data.points[idx];
+                    let selected = active_filter_value == Some(pt.label.as_str());
+                    let align = if tick_total <= 1 || pos == 0 {
+                        div().flex().justify_start()
+                    } else if pos + 1 == tick_total {
+                        div().flex().justify_end()
+                    } else {
+                        div().flex().justify_center()
+                    };
+                    align.flex_1().min_w_0().child(
+                        div()
+                            .max_w_full()
+                            .truncate()
+                            .text_color(if selected {
+                                rgb(theme.accent)
+                            } else {
+                                rgb(theme.text_muted)
+                            })
+                            .child(short_label(&pt.label, if compact { 8 } else { 12 })),
+                    )
+                }));
+
             div()
                 .flex_1()
                 .min_h_0()
+                .min_w_0()
                 .w_full()
                 .flex()
                 .items_stretch()
                 .child(y_ticks)
-                .child(bars_row)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .child(bars_row)
+                        .child(x_labels),
+                )
                 .into_any_element()
         }
         ChartType::HorizontalBar => {
@@ -259,12 +276,13 @@ fn render_chart_plot(
                 .id(SharedString::from(format!("{id_prefix}-hbar-scroll")))
                 .flex_1()
                 .min_h_0()
+                .min_w_0()
                 .w_full()
                 .overflow_y_scrollbar()
                 .flex()
                 .flex_col()
                 .gap(px(if compact { 5.0 } else { 7.0 }))
-                .pr(px(6.0));
+                .pr(px(14.0));
 
             for (idx, pt) in data.points.iter().enumerate() {
                 let frac = (pt.value.abs() / max_abs).clamp(0.02, 1.0) as f32;
@@ -340,10 +358,11 @@ fn render_chart_plot(
                         )
                         .child(
                             div()
-                                .w(px(52.0))
+                                .min_w(px(56.0))
                                 .flex_none()
                                 .flex()
                                 .justify_end()
+                                .whitespace_nowrap()
                                 .font_family(mono_font.clone())
                                 .font_features(tabular_nums_features())
                                 .text_size(px(tokens.metrics.ui_text_2xs))
@@ -375,7 +394,15 @@ fn render_chart_plot(
             let points_for_canvas = data.points.clone();
             let accent_hex = series_color(0, tokens);
             let active_val = active_filter_value.map(str::to_owned);
-            let bg_dot_ring = rgb(theme.bg);
+            let bg_dot_ring: Hsla = if has_background {
+                rgba(
+                    (theme.bg_panel << 8)
+                        | oxideterm_gpui_ui::theme_glass_card_background_alpha(tokens),
+                )
+                .into()
+            } else {
+                rgb(theme.bg_panel).into()
+            };
 
             let vector_layer = canvas(
                 |_, _, _| (),
@@ -523,6 +550,19 @@ fn render_chart_plot(
                 );
             }
 
+            let x_tick_labels: Vec<String> = if numeric_x && xmax > xmin {
+                (0..=4)
+                    .map(|t| compact_num(xmin + (xmax - xmin) * t as f64 / 4.0))
+                    .collect()
+            } else {
+                data.points
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| i % stride == 0)
+                    .map(|(_, p)| short_label(&p.label, if compact { 8 } else { 12 }))
+                    .collect()
+            };
+            let x_tick_total = x_tick_labels.len();
             let x_labels = div()
                 .h(px(20.0))
                 .w_full()
@@ -530,30 +570,31 @@ fn render_chart_plot(
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap(px(8.0))
                 .font_family(mono_font.clone())
                 .font_features(tabular_nums_features())
                 .text_size(px(9.5))
                 .text_color(rgb(theme.text_muted))
-                .children(if numeric_x && xmax > xmin {
-                    (0..=4)
-                        .map(|t| div().child(compact_num(xmin + (xmax - xmin) * t as f64 / 4.0)))
-                        .collect::<Vec<_>>()
-                } else {
-                    data.points
-                        .iter()
-                        .enumerate()
-                        .filter(|(i, _)| i % stride == 0)
-                        .map(|(_, p)| {
-                            div().child(short_label(&p.label, if compact { 8 } else { 12 }))
-                        })
-                        .collect::<Vec<_>>()
-                });
+                .children(x_tick_labels.into_iter().enumerate().map(|(pos, label)| {
+                    let align = if x_tick_total <= 1 || pos == 0 {
+                        div().flex().justify_start()
+                    } else if pos + 1 == x_tick_total {
+                        div().flex().justify_end()
+                    } else {
+                        div().flex().justify_center()
+                    };
+                    align
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().max_w_full().truncate().child(label))
+                }));
 
             let y_ticks = div()
                 .w(px(if compact { 44.0 } else { 54.0 }))
                 .h_full()
                 .flex_none()
-                .pb(px(20.0))
+                .pt(px(4.0))
+                .pb(px(24.0))
                 .flex()
                 .flex_col()
                 .justify_between()
@@ -631,21 +672,33 @@ fn render_chart_plot(
                     .collect()
             };
             let has_filter = active_filter_value.is_some();
-            let ring_bg = rgb(theme.bg);
+            let ring_bg = rgb(theme.bg_panel);
 
             let pie_canvas = canvas(
                 |_, _, _| (),
                 move |bounds, _, window, _| {
                     let w = f32::from(bounds.size.width);
                     let h = f32::from(bounds.size.height);
-                    let r = (w.min(h) * 0.44).max(16.0);
+                    let r = (w.min(h) * 0.43).max(16.0);
                     let inner = if is_donut { r * 0.56 } else { 0.0 };
                     let cx = f32::from(bounds.origin.x) + w * 0.5;
                     let cy = f32::from(bounds.origin.y) + h * 0.5;
 
-                    for &(start, end, hex, selected) in &slices {
-                        let outer_r = if selected { r * 1.05 } else { r };
-                        let steps = (((end - start) * outer_r * 0.25).ceil() as usize).clamp(8, 72);
+                    let paint_slice = |window: &mut Window,
+                                       start: f32,
+                                       end: f32,
+                                       outer_r: f32,
+                                       hex: u32,
+                                       selected: bool| {
+                        // Tiny angular bleed eliminates subpixel hairline seams between wedges.
+                        let bleed = if (end - start) < TAU - 0.01 {
+                            0.003
+                        } else {
+                            0.0
+                        };
+                        let eff_end = (end + bleed).min(start + TAU);
+                        let steps =
+                            (((eff_end - start) * outer_r * 0.6).ceil() as usize).clamp(16, 96);
                         let mut sector = PathBuilder::fill();
                         let p0 = point(
                             px(cx + outer_r * start.cos()),
@@ -653,7 +706,7 @@ fn render_chart_plot(
                         );
                         sector.move_to(p0);
                         for s in 1..=steps {
-                            let a = start + (end - start) * s as f32 / steps as f32;
+                            let a = start + (eff_end - start) * s as f32 / steps as f32;
                             sector.line_to(point(
                                 px(cx + outer_r * a.cos()),
                                 px(cy + outer_r * a.sin()),
@@ -661,7 +714,7 @@ fn render_chart_plot(
                         }
                         if inner > 0.0 {
                             for s in (0..=steps).rev() {
-                                let a = start + (end - start) * s as f32 / steps as f32;
+                                let a = start + (eff_end - start) * s as f32 / steps as f32;
                                 sector.line_to(point(
                                     px(cx + inner * a.cos()),
                                     px(cy + inner * a.sin()),
@@ -679,10 +732,44 @@ fn render_chart_plot(
                             };
                             window.paint_path(path, fill_color);
                         }
+                    };
+
+                    // Paint unselected wedges; on solid card surfaces clip the outer rim
+                    // with a GPU circular ring, while under translucent wallpapers use
+                    // exact-radius high-density arcs so no opaque ring appears over the image.
+                    let base_outer_r = if has_background { r } else { r + 0.75 };
+                    for &(start, end, hex, selected) in &slices {
+                        if !selected {
+                            paint_slice(window, start, end, base_outer_r, hex, false);
+                        }
                     }
 
-                    // Crisp inner cutout ring for Donut so anti-aliasing is razor clean
-                    if inner > 0.0 {
+                    if !has_background {
+                        let rim_thickness = 2.0_f32;
+                        let rim_r = r + rim_thickness;
+                        window.paint_quad(gpui::quad(
+                            Bounds::new(
+                                point(px(cx - rim_r), px(cy - rim_r)),
+                                size(px(rim_r * 2.0), px(rim_r * 2.0)),
+                            ),
+                            Corners::all(px(rim_r)),
+                            rgba(0x00000000),
+                            Edges::all(px(rim_thickness)),
+                            ring_bg,
+                            BorderStyle::Solid,
+                        ));
+                    }
+
+                    // Paint selected wedge above the rim so it pops out cleanly.
+                    for &(start, end, hex, selected) in &slices {
+                        if selected {
+                            paint_slice(window, start, end, r * 1.05, hex, true);
+                        }
+                    }
+
+                    // Crisp inner cutout ring for Donut on solid surfaces; under
+                    // wallpapers the sector path itself carves the inner hole cleanly.
+                    if inner > 0.0 && !has_background {
                         window.paint_quad(gpui::quad(
                             Bounds::new(
                                 point(px(cx - inner), px(cy - inner)),
@@ -701,20 +788,23 @@ fn render_chart_plot(
 
             let mut legend = div()
                 .id(SharedString::from(format!("{id_prefix}-pie-legend")))
-                .w(px(if compact { 154.0 } else { 220.0 }))
+                .w(px(if compact { 164.0 } else { 248.0 }))
+                .max_w(relative(0.44))
                 .flex_none()
                 .h_full()
                 .overflow_y_scrollbar()
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
-                .pl(px(8.0));
+                .pl(px(8.0))
+                .pr(px(14.0));
 
             for (idx, pt) in positive {
                 let pct = pt.value / sum * 100.0;
                 let selected = active_filter_value == Some(pt.label.as_str());
                 let hex = series_color(idx, tokens);
                 let click_val = pt.label.clone();
+                let tip = format!("{} · {} ({pct:.1}%)", pt.label, compact_num(pt.value));
                 let cb = on_select.clone();
 
                 legend = legend.child(
@@ -733,6 +823,14 @@ fn render_chart_plot(
                         .flex()
                         .items_center()
                         .gap(px(6.0))
+                        .tooltip(move |_, cx| {
+                            oxideterm_gpui_ui::tooltip::tooltip_view(
+                                tokens_copy,
+                                tip.clone(),
+                                None,
+                                cx,
+                            )
+                        })
                         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                             cb(click_val.clone(), cx);
                             cx.stop_propagation();
@@ -810,20 +908,16 @@ fn render_chart_plot(
                 .fold(0.0_f64, f64::max)
                 .max(1e-9);
             let stages = data.points.iter().take(12).collect::<Vec<_>>();
-            let mut stack = div()
-                .id(SharedString::from(format!("{id_prefix}-funnel")))
-                .flex_1()
-                .min_h_0()
+            let mut inner_stack = div()
                 .w_full()
-                .overflow_y_scrollbar()
+                .my_auto()
+                .py(px(6.0))
                 .flex()
                 .flex_col()
-                .justify_center()
-                .gap(px(if compact { 4.0 } else { 6.0 }))
-                .px(px(12.0));
+                .gap(px(if compact { 4.0 } else { 6.0 }));
 
             for (idx, pt) in stages.iter().enumerate() {
-                let frac = (pt.value.max(0.0) / max_val).clamp(0.14, 1.0) as f32;
+                let frac = (pt.value.max(0.0) / max_val).clamp(0.18, 1.0) as f32;
                 let pct = pt.value.max(0.0) / max_val * 100.0;
                 let selected = active_filter_value == Some(pt.label.as_str());
                 let hex = series_color(idx, tokens);
@@ -832,16 +926,25 @@ fn render_chart_plot(
                 } else {
                     rgb(hex).into()
                 };
+                let tip = format!("{} · {} ({pct:.1}%)", pt.label, compact_num(pt.value));
                 let click_val = pt.label.clone();
                 let cb = on_select.clone();
 
-                stack = stack.child(
+                inner_stack = inner_stack.child(
                     div()
                         .id(SharedString::from(format!("{id_prefix}-fnl-{idx}")))
                         .w_full()
                         .flex()
                         .justify_center()
                         .cursor_pointer()
+                        .tooltip(move |_, cx| {
+                            oxideterm_gpui_ui::tooltip::tooltip_view(
+                                tokens_copy,
+                                tip.clone(),
+                                None,
+                                cx,
+                            )
+                        })
                         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                             cb(click_val.clone(), cx);
                             cx.stop_propagation();
@@ -849,7 +952,8 @@ fn render_chart_plot(
                         .child(
                             div()
                                 .w(relative(frac))
-                                .min_w(px(120.0))
+                                .min_w(px(140.0))
+                                .max_w_full()
                                 .h(px(if compact { 24.0 } else { 30.0 }))
                                 .px(px(10.0))
                                 .rounded(px(tokens.radii.sm))
@@ -874,6 +978,7 @@ fn render_chart_plot(
                                 .child(
                                     div()
                                         .flex_none()
+                                        .whitespace_nowrap()
                                         .font_family(mono_font.clone())
                                         .font_features(tabular_nums_features())
                                         .text_size(px(tokens.metrics.ui_text_2xs))
@@ -884,7 +989,19 @@ fn render_chart_plot(
                 );
             }
 
-            stack.into_any_element()
+            div()
+                .id(SharedString::from(format!("{id_prefix}-funnel")))
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .w_full()
+                .overflow_y_scrollbar()
+                .flex()
+                .flex_col()
+                .pl(px(12.0))
+                .pr(px(16.0))
+                .child(inner_stack)
+                .into_any_element()
         }
     }
 }
@@ -902,9 +1019,8 @@ impl SqliteWorkbenchView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = tokens.ui;
-        let seam = oxideterm_gpui_ui::chrome_seam_color(tokens, false);
         let border = surface::control_border_color(tokens);
-        let hover_bg = surface::control_soft_hover_color(tokens);
+        let hairline = surface::hairline_divider_color(tokens, false);
         let tab_id = self.tab_id;
         let entity = self.entity.clone();
 
@@ -918,12 +1034,13 @@ impl SqliteWorkbenchView {
                 .p_6()
                 .text_size(px(tokens.metrics.ui_text_xs))
                 .text_color(rgb(theme.text_muted))
-                .child(
-                    query
-                        .chart_error
-                        .clone()
-                        .unwrap_or_else(|| i18n.t("sqlite.chart.empty")),
-                )
+                .child(query.chart_error.clone().unwrap_or_else(|| {
+                    if query.chart_task.is_some() {
+                        i18n.t("plugin.status.loading")
+                    } else {
+                        i18n.t("sqlite.chart.empty")
+                    }
+                }))
                 .into_any_element();
         };
 
@@ -934,229 +1051,296 @@ impl SqliteWorkbenchView {
         let png_entity = entity.clone();
         let clear_filter_entity = entity.clone();
 
-        let mut type_strip = div()
-            .h(px(24.0))
-            .rounded(px(tokens.radii.sm))
-            .border_1()
-            .border_color(border)
-            .bg(surface::control_soft_fill_color(tokens))
-            .flex()
-            .items_center()
-            .overflow_hidden();
+        let chart_count = ChartType::ALL.len();
+        let active_type_idx = ChartType::ALL
+            .iter()
+            .position(|ct| *ct == config.chart_type)
+            .unwrap_or(0);
+        let prev_type_idx = self
+            .user_motion
+            .previous_index_for(SQLITE_CHART_TYPE_SELECTOR_ID, active_type_idx)
+            .unwrap_or(active_type_idx)
+            .min(chart_count.saturating_sub(1));
+        let type_transitioning = self
+            .user_motion
+            .is_active_for(SQLITE_CHART_TYPE_SELECTOR_ID, active_type_idx);
+        let slot_w = 1.0 / (chart_count as f32);
+        let type_indicator = segmented_control::selection_indicator(
+            tokens,
+            SQLITE_CHART_TYPE_SELECTOR_ID,
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .w(relative(slot_w))
+                .rounded(px(tokens.radii.xs))
+                .bg(rgb(theme.bg_card)),
+            prev_type_idx as f32 * slot_w,
+            active_type_idx as f32 * slot_w,
+            type_transitioning,
+        );
 
-        for ct in ChartType::ALL {
+        let mut type_grid = div()
+            .relative()
+            .grid()
+            .grid_cols(chart_count as u16)
+            .child(type_indicator);
+
+        for (idx, ct) in ChartType::ALL.iter().enumerate() {
             let active = config.chart_type == *ct;
             let type_entity = entity.clone();
             let chart_type = *ct;
-            type_strip = type_strip.child(
+            let type_icon = match chart_type {
+                ChartType::Bar | ChartType::HorizontalBar => LucideIcon::ChartColumn,
+                ChartType::Line => LucideIcon::ChartLine,
+                ChartType::Area => LucideIcon::ChartArea,
+                ChartType::Pie | ChartType::Donut => LucideIcon::ChartPie,
+                ChartType::Scatter => LucideIcon::ChartScatter,
+                ChartType::Funnel => LucideIcon::Funnel,
+            };
+            type_grid = type_grid.child(
                 div()
                     .id(("sqlite-chart-type", (inner_id << 4) | (chart_type as u64)))
-                    .h_full()
+                    .relative()
+                    .h(px(20.0))
                     .px(px(7.0))
-                    .bg(if active {
-                        surface::color_with_alpha(
-                            theme.accent,
-                            if theme.is_light() { 0x20 } else { 0x34 },
-                        )
-                    } else {
-                        rgba(0x00000000).into()
-                    })
-                    .hover(move |s| if active { s } else { s.bg(hover_bg) })
+                    .rounded(px(tokens.radii.xs))
                     .cursor_pointer()
                     .flex()
                     .items_center()
+                    .justify_center()
+                    .gap(px(4.0))
+                    .whitespace_nowrap()
                     .text_size(px(tokens.metrics.ui_text_2xs))
                     .font_weight(if active {
-                        FontWeight::SEMIBOLD
+                        FontWeight::MEDIUM
                     } else {
                         FontWeight::NORMAL
                     })
                     .text_color(if active {
-                        rgb(theme.accent)
+                        rgb(theme.text_heading)
                     } else {
                         rgb(theme.text_muted)
                     })
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |_, _, _, cx| {
+                        cx.listener(move |this, _, _, cx| {
+                            this.user_motion.begin_with_previous_index(
+                                SQLITE_CHART_TYPE_SELECTOR_ID,
+                                Some(active_type_idx),
+                                idx,
+                                None,
+                            );
                             type_entity.update(cx, |s, cx| {
                                 s.set_query_chart_type(tab_id, inner_id, chart_type, cx);
                             });
                             cx.stop_propagation();
                         }),
                     )
+                    .child(
+                        svg()
+                            .path(type_icon.path())
+                            .size(px(11.0))
+                            .flex_none()
+                            .text_color(if active {
+                                rgb(theme.text_heading)
+                            } else {
+                                rgb(theme.text_muted)
+                            }),
+                    )
                     .child(chart_type_short_label(chart_type)),
             );
         }
 
-        let chip =
+        let type_strip = div()
+            .flex_none()
+            .p(px(2.0))
+            .rounded(px(tokens.radii.sm))
+            .border_1()
+            .border_color(border)
+            .bg(surface::control_soft_fill_color(tokens))
+            .overflow_hidden()
+            .clip_rounded()
+            .child(type_grid);
+
+        let labeled_select =
             |id: (&'static str, u64),
-             k: String,
-             v: String,
-             on_click: Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>| {
+             label: String,
+             value: String,
+             min_w: f32,
+             on_open: Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>| {
                 div()
-                    .id(id)
-                    .h(px(24.0))
-                    .px(px(8.0))
-                    .rounded(px(tokens.radii.sm))
-                    .border_1()
-                    .border_color(border)
-                    .bg(surface::control_soft_fill_color(tokens))
-                    .hover(move |s| s.bg(hover_bg))
-                    .cursor_pointer()
+                    .flex_none()
                     .flex()
                     .items_center()
-                    .gap(px(4.0))
-                    .on_mouse_down(MouseButton::Left, move |e, w, cx| on_click(e, w, cx))
+                    .gap(px(5.0))
                     .child(
                         div()
+                            .whitespace_nowrap()
                             .text_size(px(tokens.metrics.ui_text_2xs))
                             .text_color(rgb(theme.text_muted))
-                            .child(k),
+                            .child(label),
                     )
                     .child(
-                        div()
-                            .font_family(mono_font.clone())
-                            .text_size(px(tokens.metrics.ui_text_2xs))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(theme.text))
-                            .child(v),
+                        select_trigger(
+                            tokens,
+                            id,
+                            value,
+                            false,
+                            true,
+                            Some(mono_font),
+                            move |e, w, cx| on_open(e, w, cx),
+                        )
+                        .min_w(px(min_w)),
                     )
             };
 
-        let controls = div()
-            .min_h(px(36.0))
-            .w_full()
-            .flex_none()
-            .px(px(10.0))
-            .py(px(5.0))
-            .border_b_1()
-            .border_color(seam)
-            .bg(self.canvas_bg(tokens, has_background))
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(type_strip)
-                    .child(chip(
-                        ("sqlite-chart-dim", inner_id),
-                        i18n.t("sqlite.chart.dimension"),
-                        config.dimension_col.clone(),
-                        Box::new(cx.listener(move |_, _, _, cx| {
-                            dim_entity.update(cx, |s, cx| {
-                                s.cycle_query_chart_dimension(tab_id, inner_id, cx);
-                            });
-                            cx.stop_propagation();
-                        })),
-                    ))
-                    .child(chip(
-                        ("sqlite-chart-measure", inner_id),
-                        i18n.t("sqlite.chart.measure"),
-                        if config.measure_col.is_empty() {
-                            "*".to_owned()
-                        } else {
-                            config.measure_col.clone()
-                        },
-                        Box::new(cx.listener(move |_, _, _, cx| {
-                            measure_entity.update(cx, |s, cx| {
-                                s.cycle_query_chart_measure(tab_id, inner_id, cx);
-                            });
-                            cx.stop_propagation();
-                        })),
-                    ))
-                    .child(chip(
-                        ("sqlite-chart-agg", inner_id),
-                        i18n.t("sqlite.chart.aggregation"),
-                        config.aggregation.label().to_owned(),
-                        Box::new(cx.listener(move |_, _, _, cx| {
-                            agg_entity.update(cx, |s, cx| {
-                                s.cycle_query_chart_aggregation(tab_id, inner_id, cx);
-                            });
-                            cx.stop_propagation();
-                        })),
-                    )),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .when_some(query.chart_filter.clone(), |row, (col, val)| {
-                        row.child(
-                            div()
-                                .id(("sqlite-chart-clear-filter", inner_id))
-                                .h(px(24.0))
-                                .px(px(8.0))
-                                .rounded(px(tokens.radii.sm))
-                                .border_1()
-                                .border_color(surface::color_with_alpha(theme.accent, 0x66))
-                                .bg(surface::color_with_alpha(theme.accent, 0x1a))
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .gap(px(5.0))
-                                .text_size(px(tokens.metrics.ui_text_2xs))
-                                .text_color(rgb(theme.accent))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |_, _, _, cx| {
-                                        clear_filter_entity.update(cx, |s, cx| {
-                                            s.clear_query_chart_filter(tab_id, inner_id, cx);
-                                        });
-                                        cx.stop_propagation();
-                                    }),
-                                )
-                                .child(
-                                    i18n.t("sqlite.chart.filtered_by")
-                                        .replace("{{column}}", &col)
-                                        .replace("{{value}}", &short_label(&val, 16)),
-                                )
-                                .child(
-                                    svg()
-                                        .path(LucideIcon::X.path())
-                                        .size(px(11.0))
-                                        .text_color(rgb(theme.accent)),
-                                ),
-                        )
-                    })
-                    .when(query.chart_data.is_some(), |row| {
-                        row.child(
-                            button(tokens, "SVG".to_owned(), ButtonTone::Secondary)
-                                .h(px(24.0))
-                                .px(px(7.0))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |_, _, _, cx| {
-                                        svg_entity.update(cx, |s, cx| {
-                                            s.export_query_chart_svg(tab_id, inner_id, cx);
-                                        });
-                                        cx.stop_propagation();
-                                    }),
-                                ),
-                        )
-                        .child(
-                            button(tokens, "PNG".to_owned(), ButtonTone::Secondary)
-                                .h(px(24.0))
-                                .px(px(7.0))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |_, _, _, cx| {
-                                        png_entity.update(cx, |s, cx| {
-                                            s.export_query_chart_png(tab_id, inner_id, cx);
-                                        });
-                                        cx.stop_propagation();
-                                    }),
-                                ),
-                        )
-                    }),
-            );
+        let controls = toolbar_strip(
+            ("sqlite-chart-toolbar", inner_id),
+            tokens,
+            self.canvas_bg(tokens, has_background),
+            div()
+                .justify_between()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(type_strip)
+                        .child(toolbar_sep(tokens))
+                        .child(labeled_select(
+                            ("sqlite-chart-dim", inner_id),
+                            i18n.t("sqlite.chart.dimension"),
+                            config.dimension_col.clone(),
+                            92.0,
+                            Box::new(cx.listener(move |_, event: &MouseDownEvent, _, cx| {
+                                dim_entity.update(cx, |s, cx| {
+                                    s.open_dropdown(
+                                        tab_id,
+                                        event.position,
+                                        150.0,
+                                        DropdownTarget::ChartDimension { inner_id },
+                                        cx,
+                                    );
+                                });
+                                cx.stop_propagation();
+                            })),
+                        ))
+                        .child(labeled_select(
+                            ("sqlite-chart-measure", inner_id),
+                            i18n.t("sqlite.chart.measure"),
+                            if config.measure_col.is_empty() {
+                                "*".to_owned()
+                            } else {
+                                config.measure_col.clone()
+                            },
+                            84.0,
+                            Box::new(cx.listener(move |_, event: &MouseDownEvent, _, cx| {
+                                measure_entity.update(cx, |s, cx| {
+                                    s.open_dropdown(
+                                        tab_id,
+                                        event.position,
+                                        150.0,
+                                        DropdownTarget::ChartMeasure { inner_id },
+                                        cx,
+                                    );
+                                });
+                                cx.stop_propagation();
+                            })),
+                        ))
+                        .child(labeled_select(
+                            ("sqlite-chart-agg", inner_id),
+                            i18n.t("sqlite.chart.aggregation"),
+                            config.aggregation.label().to_owned(),
+                            76.0,
+                            Box::new(cx.listener(move |_, event: &MouseDownEvent, _, cx| {
+                                agg_entity.update(cx, |s, cx| {
+                                    s.open_dropdown(
+                                        tab_id,
+                                        event.position,
+                                        120.0,
+                                        DropdownTarget::ChartAggregation { inner_id },
+                                        cx,
+                                    );
+                                });
+                                cx.stop_propagation();
+                            })),
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .when_some(query.chart_filter.clone(), |row, (col, val)| {
+                            row.child(
+                                div()
+                                    .id(("sqlite-chart-clear-filter", inner_id))
+                                    .h(px(24.0))
+                                    .px(px(8.0))
+                                    .rounded(px(tokens.radii.sm))
+                                    .border_1()
+                                    .border_color(surface::color_with_alpha(theme.accent, 0x66))
+                                    .bg(surface::color_with_alpha(theme.accent, 0x1a))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .text_size(px(tokens.metrics.ui_text_2xs))
+                                    .text_color(rgb(theme.accent))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |_, _, _, cx| {
+                                            clear_filter_entity.update(cx, |s, cx| {
+                                                s.clear_query_chart_filter(tab_id, inner_id, cx);
+                                            });
+                                            cx.stop_propagation();
+                                        }),
+                                    )
+                                    .child(
+                                        i18n.t("sqlite.chart.filtered_by")
+                                            .replace("{{column}}", &col)
+                                            .replace("{{value}}", &short_label(&val, 16)),
+                                    )
+                                    .child(
+                                        svg()
+                                            .path(LucideIcon::X.path())
+                                            .size(px(11.0))
+                                            .text_color(rgb(theme.accent)),
+                                    ),
+                            )
+                        })
+                        .when(query.chart_data.is_some(), |row| {
+                            row.child(
+                                toolbar_action(tokens, "SVG".to_owned(), None, true, false)
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |_, _, _, cx| {
+                                            svg_entity.update(cx, |s, cx| {
+                                                s.export_query_chart_svg(tab_id, inner_id, cx);
+                                            });
+                                            cx.stop_propagation();
+                                        }),
+                                    ),
+                            )
+                            .child(toolbar_sep(tokens))
+                            .child(
+                                toolbar_action(tokens, "PNG".to_owned(), None, true, false)
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |_, _, _, cx| {
+                                            png_entity.update(cx, |s, cx| {
+                                                s.export_query_chart_png(tab_id, inner_id, cx);
+                                            });
+                                            cx.stop_propagation();
+                                        }),
+                                    ),
+                            )
+                        }),
+                ),
+        );
 
         let plot_area: AnyElement = if let Some(data) = &query.chart_data {
             let filter_entity = entity.clone();
@@ -1165,40 +1349,93 @@ impl SqliteWorkbenchView {
                     s.toggle_query_chart_filter(tab_id, inner_id, val, cx);
                 });
             });
+            let card_radius = if tokens.is_modern_shell() {
+                tokens.radii.modern_scaled(10.0, 14.0)
+            } else {
+                tokens.radii.md
+            };
             div()
                 .flex_1()
                 .min_h_0()
+                .min_w_0()
                 .w_full()
-                .p(px(14.0))
+                .p(px(12.0))
                 .flex()
                 .flex_col()
-                .gap(px(8.0))
-                .child(render_chart_plot(
-                    format!("qchart-{inner_id}"),
-                    data,
-                    config,
-                    query.chart_filter.as_ref().map(|(_, v)| v.as_str()),
-                    tokens,
-                    mono_font,
-                    false,
-                    on_select,
-                ))
                 .child(
                     div()
-                        .h(px(20.0))
-                        .flex_none()
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .w_full()
+                        .rounded(px(card_radius))
+                        .border_1()
+                        .border_color(border)
+                        .bg(self.card_bg(tokens, has_background))
+                        .overflow_hidden()
+                        .clip_rounded()
                         .flex()
-                        .items_center()
-                        .justify_end()
-                        .gap(px(12.0))
-                        .font_family(mono_font.clone())
-                        .font_features(tabular_nums_features())
-                        .text_size(px(tokens.metrics.ui_text_2xs))
-                        .text_color(rgb(theme.text_muted))
-                        .child(format!("n = {}", data.points.len()))
-                        .child(format!("min = {}", compact_num(data.min_value)))
-                        .child(format!("max = {}", compact_num(data.max_value)))
-                        .child(format!("sum = {}", compact_num(data.total))),
+                        .flex_col()
+                        .child(
+                            div()
+                                .min_h(px(34.0))
+                                .px(px(12.0))
+                                .py(px(6.0))
+                                .flex_none()
+                                .border_b_1()
+                                .border_color(hairline)
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .font_family(mono_font.clone())
+                                        .text_size(px(tokens.metrics.ui_text_xs))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(theme.text_heading))
+                                        .child(config.title.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap(px(10.0))
+                                        .font_family(mono_font.clone())
+                                        .font_features(tabular_nums_features())
+                                        .text_size(px(tokens.metrics.ui_text_2xs))
+                                        .text_color(rgb(theme.text_muted))
+                                        .child(format!("n = {}", data.points.len()))
+                                        .child(format!("min = {}", compact_num(data.min_value)))
+                                        .child(format!("max = {}", compact_num(data.max_value)))
+                                        .child(format!("sum = {}", compact_num(data.total))),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .w_full()
+                                .p(px(14.0))
+                                .flex()
+                                .flex_col()
+                                .child(render_chart_plot(
+                                    format!("qchart-{inner_id}"),
+                                    data,
+                                    config,
+                                    query.chart_filter.as_ref().map(|(_, v)| v.as_str()),
+                                    tokens,
+                                    mono_font,
+                                    false,
+                                    has_background,
+                                    on_select,
+                                )),
+                        ),
                 )
                 .into_any_element()
         } else {
@@ -1211,12 +1448,13 @@ impl SqliteWorkbenchView {
                 .p_6()
                 .text_size(px(tokens.metrics.ui_text_xs))
                 .text_color(rgb(theme.text_muted))
-                .child(
-                    query
-                        .chart_error
-                        .clone()
-                        .unwrap_or_else(|| i18n.t("sqlite.chart.empty")),
-                )
+                .child(query.chart_error.clone().unwrap_or_else(|| {
+                    if query.chart_task.is_some() {
+                        i18n.t("plugin.status.loading")
+                    } else {
+                        i18n.t("sqlite.chart.empty")
+                    }
+                }))
                 .into_any_element()
         };
 

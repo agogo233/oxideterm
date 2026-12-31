@@ -1,18 +1,17 @@
 // Copyright (C) 2026 AnalyseDeCircuit
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::SqliteWorkbenchView;
+use super::{SqliteWorkbenchView, WorkbenchDrag, toolbar_action, toolbar_sep, toolbar_strip};
 use crate::session::{ErScene, ErTabState, SqliteContextMenuTarget};
 use gpui::{prelude::*, *};
 use oxideterm_gpui_ui::{
-    StatusPillOptions, StatusTone,
-    button::{ButtonTone, button},
-    icons::LucideIcon,
-    status_pill, surface,
+    StatusPillOptions, StatusTone, icons::LucideIcon, status_pill, surface,
     typography::tabular_nums_features,
 };
 use oxideterm_i18n::I18n;
 use oxideterm_theme::ThemeTokens;
+use std::cell::Cell;
+use std::rc::Rc;
 
 const ER_CARD_HEADER_H: f32 = 36.0;
 const ER_CARD_ROW_H: f32 = 22.0;
@@ -26,7 +25,8 @@ fn column_anchor_y(y: f32, column: Option<usize>) -> f32 {
 fn render_er_canvas_backdrop_and_edges(
     view: EntityId,
     scene: &ErScene,
-    viewport: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
+    viewport: Rc<Cell<(f32, f32)>>,
+    viewport_origin: Rc<Cell<(f32, f32)>>,
     pan: (f32, f32),
     zoom: f32,
     selected_table: Option<String>,
@@ -46,10 +46,17 @@ fn render_er_canvas_backdrop_and_edges(
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
+            viewport_origin.set((f32::from(bounds.origin.x), f32::from(bounds.origin.y)));
             let width = f32::from(bounds.size.width);
             let height = f32::from(bounds.size.height);
-            if viewport.replace((width, height)) != (width, height) {
+            let previous = viewport.replace((width, height));
+            if previous != (width, height) {
                 window.on_next_frame(move |_, cx| cx.notify(view));
+                // Cards are culled until the first measurement. Don't flash
+                // their edges at the unmeasured origin for one frame.
+                if previous.0 <= 0. || previous.1 <= 0. {
+                    return;
+                }
             }
             if width <= 1.0 || height <= 1.0 {
                 return;
@@ -88,7 +95,10 @@ fn render_er_canvas_backdrop_and_edges(
 
             // Paint unselected edges first so highlighted edges stay crisp on top.
             for pass in [false, true] {
-                for &(from, from_col, to, to_col) in endpoints.iter() {
+                if pass && selected_table.is_none() {
+                    break;
+                }
+                for (edge_idx, &(from, from_col, to, to_col)) in endpoints.iter().enumerate() {
                     let (a, b) = (&graph.nodes[from], &graph.nodes[to]);
                     let ((ax, ay), (bx, by)) = (positions[from], positions[to]);
                     let is_active = selected_table
@@ -99,21 +109,32 @@ fn render_er_canvas_backdrop_and_edges(
                     }
                     let y0 = column_anchor_y(ay, from_col);
                     let y1 = column_anchor_y(by, to_col);
-                    let (x0, x1, dx0, dx1) = if ax + a.width <= bx {
-                        (ax + a.width, bx, 48.0, -48.0)
+                    // Stagger control handles across parallel edges so curves in the
+                    // same inter-layer channel stay visually distinct.
+                    let stagger = ((edge_idx % 5) as f32 - 2.0) * 8.0;
+                    let (x0, x1, dx0, dx1) = if from == to {
+                        let loop_dx = 52.0 + (edge_idx % 3) as f32 * 10.0;
+                        (ax + a.width, bx + b.width, loop_dx, loop_dx)
+                    } else if ax + a.width <= bx {
+                        let span = ((bx - (ax + a.width)) * 0.44).clamp(36.0, 96.0);
+                        (ax + a.width, bx, span + stagger, -(span - stagger))
                     } else if bx + b.width <= ax {
-                        (ax, bx + b.width, -48.0, 48.0)
+                        let span = ((ax - (bx + b.width)) * 0.44).clamp(36.0, 96.0);
+                        (ax, bx + b.width, -(span + stagger), span - stagger)
                     } else {
-                        (ax + a.width, bx + b.width, 64.0, 64.0)
+                        let bow = 56.0 + (edge_idx % 4) as f32 * 10.0;
+                        (ax + a.width, bx + b.width, bow, bow)
                     };
-                    let bend = if (y0 - y1).abs() < 1.0 && (x0 - x1).abs() < 1.0 {
+                    let bend = if from == to && (y0 - y1).abs() < 4.0 {
+                        28.0
+                    } else if (y0 - y1).abs() < 1.0 && (x0 - x1).abs() < 1.0 {
                         38.0
                     } else {
                         0.0
                     };
 
                     // The curve is inside the hull of its four control points.
-                    let margin = 68.0 * zoom + 16.;
+                    let margin = (dx0.abs().max(dx1.abs()) + 24.0) * zoom + 16.;
                     if x0.max(x1) * zoom + pan.0 < -margin
                         || x0.min(x1) * zoom + pan.0 > width + margin
                         || y0.max(y1) * zoom + pan.1 < -margin
@@ -207,159 +228,179 @@ impl SqliteWorkbenchView {
 
         let table_count = er.graph.as_ref().map_or(0, |g| g.graph.nodes.len());
         let edge_count = er.graph.as_ref().map_or(0, |g| g.graph.edges.len());
-        let zoom_pct = (er.zoom * 100.0).round() as i32;
+        let camera = er.camera();
+        let zoom = camera.zoom;
+        let zoom_pct = (zoom * 100.0).round() as i32;
 
-        let toolbar = div()
-            .h(px(36.0))
-            .w_full()
-            .flex_none()
-            .px(px(10.0))
-            .border_b_1()
-            .border_color(seam)
-            .bg(self.canvas_bg(tokens, has_background))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(status_pill(
-                        tokens,
-                        i18n.t("sqlite.er.tables_count")
-                            .replace("{{count}}", &table_count.to_string()),
-                        StatusPillOptions::new(StatusTone::Neutral).compact(),
-                    ))
-                    .child(status_pill(
-                        tokens,
-                        i18n.t("sqlite.er.relations_count")
-                            .replace("{{count}}", &edge_count.to_string()),
-                        StatusPillOptions::new(StatusTone::Info).compact(),
-                    ))
-                    .when(table_count > 0, |row| {
-                        row.child(
-                            div()
-                                .ml(px(4.0))
-                                .text_size(px(tokens.metrics.ui_text_2xs))
-                                .text_color(rgb(theme.text_muted))
-                                .child(i18n.t("sqlite.er.double_click_hint")),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .h(px(24.0))
-                            .rounded(px(tokens.radii.sm))
-                            .border_1()
-                            .border_color(border)
-                            .bg(surface::control_soft_fill_color(tokens))
-                            .flex()
-                            .items_center()
-                            .overflow_hidden()
-                            .child(
+        let toolbar = toolbar_strip(
+            ("sqlite-er-toolbar", inner_id),
+            tokens,
+            self.canvas_bg(tokens, has_background),
+            div()
+                .justify_between()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(status_pill(
+                            tokens,
+                            i18n.t("sqlite.er.tables_count")
+                                .replace("{{count}}", &table_count.to_string()),
+                            StatusPillOptions::new(StatusTone::Neutral).compact(),
+                        ))
+                        .child(status_pill(
+                            tokens,
+                            i18n.t("sqlite.er.relations_count")
+                                .replace("{{count}}", &edge_count.to_string()),
+                            StatusPillOptions::new(StatusTone::Info).compact(),
+                        ))
+                        .when(table_count > 0, |row| {
+                            row.child(
                                 div()
-                                    .id(("sqlite-er-zoom-out", inner_id))
-                                    .h_full()
-                                    .w(px(24.0))
-                                    .cursor_pointer()
-                                    .hover(move |s| s.bg(hover_bg))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |_, _, _, cx| {
-                                            zoom_out_entity.update(cx, |s, cx| {
-                                                s.zoom_er_canvas(tab_id, 1.0 / 1.15, cx);
-                                            });
-                                            cx.stop_propagation();
-                                        }),
-                                    )
-                                    .child(
-                                        svg()
-                                            .path(LucideIcon::Minus.path())
-                                            .size(px(11.0))
-                                            .text_color(rgb(theme.text_muted)),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id(("sqlite-er-zoom-reset", inner_id))
-                                    .h_full()
-                                    .px(px(7.0))
-                                    .border_l_1()
-                                    .border_r_1()
-                                    .border_color(border)
-                                    .cursor_pointer()
-                                    .hover(move |s| s.bg(hover_bg))
-                                    .flex()
-                                    .items_center()
-                                    .font_family(mono_font.clone())
-                                    .font_features(tabular_nums_features())
+                                    .ml(px(4.0))
                                     .text_size(px(tokens.metrics.ui_text_2xs))
-                                    .text_color(rgb(theme.text))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |_, _, _, cx| {
-                                            zoom_reset_entity.update(cx, |s, cx| {
-                                                s.reset_er_view(tab_id, cx);
-                                            });
-                                            cx.stop_propagation();
-                                        }),
-                                    )
-                                    .child(format!("{zoom_pct}%")),
+                                    .text_color(rgb(theme.text_muted))
+                                    .child(i18n.t("sqlite.er.double_click_hint")),
                             )
-                            .child(
-                                div()
-                                    .id(("sqlite-er-zoom-in", inner_id))
-                                    .h_full()
-                                    .w(px(24.0))
-                                    .cursor_pointer()
-                                    .hover(move |s| s.bg(hover_bg))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |_, _, _, cx| {
-                                            zoom_in_entity.update(cx, |s, cx| {
-                                                s.zoom_er_canvas(tab_id, 1.15, cx);
-                                            });
-                                            cx.stop_propagation();
-                                        }),
-                                    )
-                                    .child(
-                                        svg()
-                                            .path(LucideIcon::Plus.path())
-                                            .size(px(11.0))
-                                            .text_color(rgb(theme.text_muted)),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        button(tokens, i18n.t("sqlite.er.refresh"), ButtonTone::Secondary)
-                            .h(px(24.0))
-                            .px(px(8.0))
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .h(px(24.0))
+                                .rounded(px(tokens.radii.sm))
+                                .border_1()
+                                .border_color(border)
+                                .bg(surface::control_soft_fill_color(tokens))
+                                .flex()
+                                .items_center()
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .id(("sqlite-er-zoom-out", inner_id))
+                                        .h_full()
+                                        .w(px(24.0))
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(hover_bg))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |_, _, _, cx| {
+                                                zoom_out_entity.update(cx, |s, cx| {
+                                                    s.zoom_er_canvas(tab_id, 1.0 / 1.15, cx);
+                                                });
+                                                cx.stop_propagation();
+                                            }),
+                                        )
+                                        .child(
+                                            svg()
+                                                .path(LucideIcon::ZoomOut.path())
+                                                .size(px(12.0))
+                                                .text_color(rgb(theme.text_muted)),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .id(("sqlite-er-zoom-reset", inner_id))
+                                        .h_full()
+                                        .px(px(7.0))
+                                        .border_l_1()
+                                        .border_r_1()
+                                        .border_color(border)
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(hover_bg))
+                                        .flex()
+                                        .items_center()
+                                        .font_family(mono_font.clone())
+                                        .font_features(tabular_nums_features())
+                                        .text_size(px(tokens.metrics.ui_text_2xs))
+                                        .text_color(rgb(theme.text))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |_, _, _, cx| {
+                                                zoom_reset_entity.update(cx, |s, cx| {
+                                                    s.reset_er_view(tab_id, cx);
+                                                });
+                                                cx.stop_propagation();
+                                            }),
+                                        )
+                                        .child(format!("{zoom_pct}%")),
+                                )
+                                .child(
+                                    div()
+                                        .id(("sqlite-er-zoom-in", inner_id))
+                                        .h_full()
+                                        .w(px(24.0))
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(hover_bg))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |_, _, _, cx| {
+                                                zoom_in_entity.update(cx, |s, cx| {
+                                                    s.zoom_er_canvas(tab_id, 1.15, cx);
+                                                });
+                                                cx.stop_propagation();
+                                            }),
+                                        )
+                                        .child(
+                                            svg()
+                                                .path(LucideIcon::ZoomIn.path())
+                                                .size(px(12.0))
+                                                .text_color(rgb(theme.text_muted)),
+                                        ),
+                                ),
+                        )
+                        .child(toolbar_sep(tokens))
+                        .child({
+                            let layout_entity = entity.clone();
+                            toolbar_action(
+                                tokens,
+                                i18n.t("sqlite.er.auto_layout"),
+                                Some(LucideIcon::Sparkles),
+                                true,
+                                false,
+                            )
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |_, _, _, cx| {
-                                    refresh_entity.update(cx, |s, cx| s.refresh_er_tab(tab_id, cx));
+                                    layout_entity.update(cx, |s, cx| s.auto_layout_er(tab_id, cx));
                                     cx.stop_propagation();
                                 }),
-                            ),
-                    )
-                    .when(table_count > 0, |row| {
-                        row.child(
-                            button(tokens, i18n.t("sqlite.er.export_svg"), ButtonTone::Primary)
-                                .h(px(24.0))
-                                .px(px(8.0))
+                            )
+                        })
+                        .child(toolbar_sep(tokens))
+                        .child(
+                            toolbar_action(tokens, i18n.t("sqlite.er.refresh"), None, true, false)
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |_, _, _, cx| {
+                                        refresh_entity
+                                            .update(cx, |s, cx| s.refresh_er_tab(tab_id, cx));
+                                        cx.stop_propagation();
+                                    }),
+                                ),
+                        )
+                        .when(table_count > 0, |row| {
+                            row.child(toolbar_sep(tokens)).child(
+                                toolbar_action(
+                                    tokens,
+                                    i18n.t("sqlite.er.export_svg"),
+                                    Some(LucideIcon::Download),
+                                    true,
+                                    false,
+                                )
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(move |_, _, _, cx| {
@@ -368,9 +409,10 @@ impl SqliteWorkbenchView {
                                         cx.stop_propagation();
                                     }),
                                 ),
-                        )
-                    }),
-            );
+                            )
+                        }),
+                ),
+        );
 
         let body: AnyElement = if let Some(err) = &er.error {
             div()
@@ -396,12 +438,18 @@ impl SqliteWorkbenchView {
         } else if let Some(graph) = &er.graph
             && !graph.graph.nodes.is_empty()
         {
-            let pan = er.pan;
-            let zoom = er.zoom;
-            let wheel_entity = entity.clone();
+            let (width, height) = er.viewport.get();
+            let pan = camera.pan;
+            let scroll_entity = entity.clone();
+            let pinch_entity = entity.clone();
             let clear_select_entity = entity.clone();
             let canvas_ctx_entity = entity.clone();
-            let card_bg = rgb(theme.bg_panel);
+            let minimap_entity = entity.clone();
+            let is_dragging_er = matches!(
+                self.active_drag,
+                Some(WorkbenchDrag::ErPan { .. } | WorkbenchDrag::ErNode { .. })
+            );
+            let card_bg = self.card_bg(tokens, has_background);
             let card_radius = if tokens.is_modern_shell() {
                 tokens.radii.modern_scaled(8.0, 12.0)
             } else {
@@ -415,18 +463,28 @@ impl SqliteWorkbenchView {
                 .min_h_0()
                 .w_full()
                 .overflow_hidden()
-                .cursor(CursorStyle::OpenHand)
+                .cursor(if is_dragging_er {
+                    CursorStyle::ClosedHand
+                } else {
+                    CursorStyle::OpenHand
+                })
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                        clear_select_entity.update(cx, |s, cx| {
-                            s.select_er_node(tab_id, None, cx);
-                        });
-                        this.begin_er_pan(
-                            (f32::from(event.position.x), f32::from(event.position.y)),
-                            pan,
-                            cx,
-                        );
+                        if event.click_count >= 2 {
+                            clear_select_entity.update(cx, |s, cx| {
+                                s.reset_er_view(tab_id, cx);
+                            });
+                        } else {
+                            clear_select_entity.update(cx, |s, cx| {
+                                s.select_er_node(tab_id, None, cx);
+                            });
+                            this.begin_er_pan(
+                                (f32::from(event.position.x), f32::from(event.position.y)),
+                                pan,
+                                cx,
+                            );
+                        }
                         window.prevent_default();
                         cx.stop_propagation();
                     }),
@@ -446,13 +504,12 @@ impl SqliteWorkbenchView {
                     }),
                 )
                 .on_scroll(cx.listener(move |_, event: &ScrollEvent, _, cx| {
-                    let delta = event.delta.pixel_delta(px(16.0));
-                    let dy = f32::from(delta.y);
-                    if dy.abs() > 0.1 {
-                        let factor = if dy > 0.0 { 1.08 } else { 1.0 / 1.08 };
-                        wheel_entity.update(cx, |s, cx| {
-                            s.zoom_er_canvas(tab_id, factor, cx);
-                        });
+                    if scroll_entity.update(cx, |s, cx| s.handle_er_scroll(tab_id, event, cx)) {
+                        cx.stop_propagation();
+                    }
+                }))
+                .on_pinch(cx.listener(move |_, event: &PinchEvent, _, cx| {
+                    if pinch_entity.update(cx, |s, cx| s.handle_er_pinch(tab_id, event, cx)) {
                         cx.stop_propagation();
                     }
                 }))
@@ -460,19 +517,20 @@ impl SqliteWorkbenchView {
                     cx.entity_id(),
                     graph,
                     er.viewport.clone(),
+                    er.viewport_origin.clone(),
                     pan,
                     zoom,
                     er.selected_table.clone(),
                     *tokens,
                 ));
 
-            let (width, height) = er.viewport.get();
-            for (index, node) in graph.graph.nodes.iter().enumerate() {
+            let scaled_header = ER_CARD_HEADER_H * zoom.max(ErTabState::MIN_FIT_ZOOM);
+            let scaled_row = ER_CARD_ROW_H * zoom.max(ErTabState::MIN_FIT_ZOOM);
+            for index in graph.visible_cards(pan, zoom, width, height) {
+                let node = &graph.graph.nodes[index];
                 let start_pos = graph.positions[index];
                 let x = start_pos.0 * zoom + pan.0;
                 let y = start_pos.1 * zoom + pan.1;
-                let scaled_header = (ER_CARD_HEADER_H * zoom).max(20.0);
-                let scaled_row = (ER_CARD_ROW_H * zoom).max(14.0);
                 if width <= 0.
                     || height <= 0.
                     || x > width + 32.
@@ -608,6 +666,7 @@ impl SqliteWorkbenchView {
                     card = card.child(
                         div()
                             .h(px(scaled_row))
+                            .when(scaled_row < 14., |row| row.line_height(px(scaled_row - 1.)))
                             .w_full()
                             .px(px((8.0 * zoom).max(4.0)))
                             .border_b_1()
@@ -678,6 +737,26 @@ impl SqliteWorkbenchView {
                 viewport = viewport.child(card);
             }
 
+            if width > 1.0 && height > 1.0 {
+                viewport = viewport.child(div().absolute().bottom(px(16.0)).right(px(16.0)).child(
+                    render_er_minimap(
+                        inner_id,
+                        tokens,
+                        has_background,
+                        graph,
+                        pan,
+                        zoom,
+                        (width, height),
+                        er.selected_table.as_deref(),
+                        move |wx, wy, _window, cx| {
+                            minimap_entity.update(cx, |s, cx| {
+                                s.center_er_on_world(tab_id, wx, wy, cx);
+                            });
+                        },
+                    ),
+                ));
+            }
+
             viewport.into_any_element()
         } else {
             div()
@@ -713,4 +792,155 @@ impl SqliteWorkbenchView {
             .child(body)
             .into_any_element()
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_er_minimap(
+    inner_id: u64,
+    tokens: &ThemeTokens,
+    has_background: bool,
+    scene: &ErScene,
+    pan: (f32, f32),
+    zoom: f32,
+    viewport_size: (f32, f32),
+    selected_table: Option<&str>,
+    on_jump: impl Fn(f32, f32, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    const MAP_W: f32 = 156.0;
+    const MAP_H: f32 = 92.0;
+    const MAP_PAD: f32 = 8.0;
+
+    let theme = tokens.ui;
+    let (min_x, min_y, max_x, max_y) = scene.bounds.unwrap_or_else(|| {
+        let mut x0 = f32::INFINITY;
+        let mut y0 = f32::INFINITY;
+        let mut x1 = f32::NEG_INFINITY;
+        let mut y1 = f32::NEG_INFINITY;
+        for (node, &(px_x, px_y)) in scene.graph.nodes.iter().zip(scene.positions.iter()) {
+            let h = ER_CARD_HEADER_H + node.columns.len() as f32 * ER_CARD_ROW_H;
+            x0 = x0.min(px_x);
+            y0 = y0.min(px_y);
+            x1 = x1.max(px_x + node.width);
+            y1 = y1.max(px_y + h);
+        }
+        if x0.is_finite() {
+            (x0, y0, x1, y1)
+        } else {
+            (0.0, 0.0, 240.0, 140.0)
+        }
+    });
+
+    let bw = (max_x - min_x).max(120.0);
+    let bh = (max_y - min_y).max(80.0);
+    let scale = ((MAP_W - MAP_PAD * 2.0) / bw).min((MAP_H - MAP_PAD * 2.0) / bh);
+    let map_ox = (MAP_W - bw * scale) * 0.5 - min_x * scale;
+    let map_oy = (MAP_H - bh * scale) * 0.5 - min_y * scale;
+
+    let origin_cell = Rc::new(Cell::new((0.0_f32, 0.0_f32)));
+    let on_jump = Rc::new(on_jump);
+
+    let markers: Vec<(f32, f32, f32, f32, bool)> = scene
+        .graph
+        .nodes
+        .iter()
+        .zip(scene.positions.iter())
+        .map(|(node, &(nx, ny))| {
+            let h = ER_CARD_HEADER_H + node.columns.len() as f32 * ER_CARD_ROW_H;
+            let selected = selected_table.is_some_and(|sel| sel == node.name);
+            (nx, ny, node.width, h, selected)
+        })
+        .collect();
+
+    let origin_paint = origin_cell.clone();
+    let paint_canvas = canvas(
+        move |bounds, _window, _cx| {
+            origin_paint.set((f32::from(bounds.origin.x), f32::from(bounds.origin.y)));
+            bounds
+        },
+        move |bounds, _, window, _cx| {
+            let ox = f32::from(bounds.origin.x);
+            let oy = f32::from(bounds.origin.y);
+
+            for &(nx, ny, nw, nh, selected) in &markers {
+                let fill_color = if selected {
+                    rgba((theme.accent << 8) | 0xcc)
+                } else {
+                    rgba((theme.text_muted << 8) | 0x88)
+                };
+                window.paint_quad(gpui::quad(
+                    gpui::Bounds {
+                        origin: point(px(ox + map_ox + nx * scale), px(oy + map_oy + ny * scale)),
+                        size: gpui::size(px((nw * scale).max(5.0)), px((nh * scale).max(4.0))),
+                    },
+                    px(2.0),
+                    fill_color,
+                    gpui::Edges::default(),
+                    gpui::transparent_black(),
+                    gpui::BorderStyle::default(),
+                ));
+            }
+
+            let (vp_w, vp_h) = viewport_size;
+            if zoom > 0.0 && vp_w > 1.0 && vp_h > 1.0 {
+                let vw_left = -pan.0 / zoom;
+                let vw_top = -pan.1 / zoom;
+                let vw_right = (vp_w - pan.0) / zoom;
+                let vw_bottom = (vp_h - pan.1) / zoom;
+
+                let rx1 = (map_ox + vw_left * scale).clamp(2.0, MAP_W - 6.0);
+                let ry1 = (map_oy + vw_top * scale).clamp(2.0, MAP_H - 6.0);
+                let rx2 = (map_ox + vw_right * scale).clamp(rx1 + 4.0, MAP_W - 2.0);
+                let ry2 = (map_oy + vw_bottom * scale).clamp(ry1 + 4.0, MAP_H - 2.0);
+
+                window.paint_quad(gpui::quad(
+                    gpui::Bounds {
+                        origin: point(px(ox + rx1), px(oy + ry1)),
+                        size: gpui::size(px(rx2 - rx1), px(ry2 - ry1)),
+                    },
+                    px(2.0),
+                    rgba((theme.accent << 8) | 0x1a),
+                    gpui::Edges::all(px(1.0)),
+                    rgba((theme.accent << 8) | 0xcc),
+                    gpui::BorderStyle::default(),
+                ));
+            }
+        },
+    )
+    .size_full();
+
+    let jump_to = move |pos: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut App| {
+        let (ox, oy) = origin_cell.get();
+        let lx = f32::from(pos.x) - ox;
+        let ly = f32::from(pos.y) - oy;
+        let world_x = (lx - map_ox) / scale;
+        let world_y = (ly - map_oy) / scale;
+        on_jump(world_x, world_y, window, cx);
+    };
+    let jump_drag = jump_to.clone();
+
+    div()
+        .id(("sqlite-er-minimap", inner_id))
+        .w(px(MAP_W))
+        .h(px(MAP_H))
+        .rounded(px(tokens.radii.md))
+        .border_1()
+        .border_color(rgba((theme.border << 8) | 0xb0))
+        .bg(rgba(
+            (theme.bg_panel << 8) | if has_background { 0xd0 } else { 0xea },
+        ))
+        .shadow_sm()
+        .overflow_hidden()
+        .cursor(CursorStyle::PointingHand)
+        .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+            jump_to(event.position, window, cx);
+            cx.stop_propagation();
+        })
+        .on_mouse_move(move |event, window, cx| {
+            if event.pressed_button == Some(MouseButton::Left) {
+                jump_drag(event.position, window, cx);
+                cx.stop_propagation();
+            }
+        })
+        .child(paint_canvas)
+        .into_any_element()
 }

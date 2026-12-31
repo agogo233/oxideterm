@@ -192,7 +192,8 @@
       "help": "帮助与关于",
       "keybindings": "快捷键",
       "graphics": "图形",
-      "network": "网络与外部访问"
+      "network": "网络与外部访问",
+      "themes": "主题"
     },
     "vault": {
       "title": "凭据保险库",
@@ -985,10 +986,13 @@
       "command_bar_focus_handoff_advanced": "自定义命令",
       "command_bar_focus_handoff_advanced_hint": "添加上方未列出的可执行文件名，并用空格或逗号分隔。",
       "command_marks": "命令标记",
+      "command_marks_highlight": "高亮命令范围",
+      "command_marks_detect": "自动推断命令边界",
+      "command_marks_detect_hint": "缺少 Shell 集成时，根据终端输入和回显识别命令，结果可能不准确。",
       "command_marks_hint": "在悬停或选中时高亮命令范围。",
-      "command_folding": "命令折叠",
-      "command_folding_hint": "在左侧显示折叠按钮，可收起已结束命令的输出。占用一列字符宽度。",
-      "command_marks_hover_actions": "悬停操作",
+      "command_folding": "显示命令指示线",
+      "command_folding_hint": "在左侧显示命令范围，点击可折叠或展开输出。",
+      "command_marks_hover_actions": "显示命令操作栏",
       "command_marks_hover_actions_hint": "在选中命令旁显示复制和折叠输出操作。",
       "gpu_canvas_experiments": "WebGPU Canvas 实验",
       "gpu_canvas_experiments_hint": "启用实验性 GPU 可视化。不替换主终端渲染器。",
@@ -1050,7 +1054,12 @@
       "session_log_size_limit_policy": "达到最大文件大小时",
       "session_log_size_limit_policy_hint": "当前日志文件达到单文件上限时，停止记录或自动切分为带序号的新 .log 文件继续记录。",
       "session_log_size_limit_policy_stop": "停止记录",
-      "session_log_size_limit_policy_rotate": "自动切分新文件"
+      "session_log_size_limit_policy_rotate": "自动切分新文件",
+      "font_custom": "自定义字体栈...",
+      "font_group_builtin": "内置字体",
+      "font_group_system": "系统字体",
+      "font_search_placeholder": "搜索字体...",
+      "font_no_matches": "未找到匹配字体"
     },
     "appearance": {
       "mode": "外观模式",
@@ -2791,6 +2800,13 @@
       "testing": "测试中...",
       "test_success": "已连接，用时 {{elapsed}} ms",
       "test_error": "测试失败：{{error}}"
+    },
+    "themes": {
+      "title": "主题",
+      "description": "浏览、实时预览并自定义应用与终端配色主题。",
+      "filter_all": "全部",
+      "match_app": "跟随应用主题",
+      "empty_custom": "暂无自定义主题。"
     }
   },
   "terminal": {

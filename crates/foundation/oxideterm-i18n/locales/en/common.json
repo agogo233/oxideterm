@@ -1806,7 +1806,8 @@
       "empty": "No tables to display",
       "tables_count": "Tables: {{count}}",
       "relations_count": "Relationships: {{count}}",
-      "double_click_hint": "Double-click a table to open it"
+      "double_click_hint": "Double-click a table to open it",
+      "auto_layout": "Auto layout"
     },
     "search": {
       "title": "Global search",
@@ -2090,6 +2091,15 @@
     },
     "grid": {
       "counts": "Grid",
+      "discard_confirm": "Discard staged changes ({{count}})?",
+      "mark_delete": "Mark for deletion",
+      "unmark_delete": "Unmark deletion",
+      "copy_selection": "Copy selection",
+      "select_column": "Select column",
+      "reset_width": "Reset column width",
+      "search_columns": "Search columns",
+      "reset_columns": "Reset",
+      "filter_pending": "{{action}} (query database with staged value)",
       "selected": "{{count}} selected"
     },
     "library": {
@@ -2145,7 +2155,20 @@
       "clean": "Clean",
       "engine": "Engine & PRAGMA",
       "no_tables": "This database has no tables yet.",
-      "integrity_check": "Integrity Check"
+      "integrity_check": "Integrity Check",
+      "journal_mode": "Journal mode",
+      "foreign_keys": "Foreign keys",
+      "page_size": "Page size",
+      "page_count": "Pages",
+      "encoding": "Encoding",
+      "busy_timeout": "Busy timeout",
+      "schema_version": "Schema version"
+    },
+    "pagination": {
+      "rows_per_page": "Rows per page",
+      "jump_to_page": "Go to page",
+      "first_page": "First",
+      "last_page": "Last"
     }
   }
 }

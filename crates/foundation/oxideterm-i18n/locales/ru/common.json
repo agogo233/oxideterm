@@ -1825,7 +1825,8 @@
       "empty": "Нет таблиц для отображения",
       "tables_count": "Таблиц: {{count}}",
       "relations_count": "Связей: {{count}}",
-      "double_click_hint": "Дважды щёлкните таблицу, чтобы открыть её"
+      "double_click_hint": "Дважды щёлкните таблицу, чтобы открыть её",
+      "auto_layout": "Автораскладка"
     },
     "search": {
       "title": "Поиск по всей базе",
@@ -2109,6 +2110,15 @@
     },
     "grid": {
       "counts": "Grid",
+      "discard_confirm": "Отменить отложенные изменения ({{count}})?",
+      "mark_delete": "Пометить на удаление",
+      "unmark_delete": "Снять отметку удаления",
+      "copy_selection": "Копировать выделение",
+      "select_column": "Выделить столбец",
+      "reset_width": "Сбросить ширину столбца",
+      "search_columns": "Найти столбец",
+      "reset_columns": "Сбросить",
+      "filter_pending": "{{action}} (поиск в БД по несохранённому значению)",
       "selected": "{{count}} selected"
     },
     "library": {
@@ -2164,7 +2174,20 @@
       "clean": "Компактно",
       "engine": "Движок и PRAGMA",
       "no_tables": "В этой базе данных пока нет таблиц.",
-      "integrity_check": "Проверка целостности"
+      "integrity_check": "Проверка целостности",
+      "journal_mode": "Режим журнала",
+      "foreign_keys": "Внешние ключи",
+      "page_size": "Размер страницы",
+      "page_count": "Число страниц",
+      "encoding": "Кодировка",
+      "busy_timeout": "Тайм-аут блокировки",
+      "schema_version": "Версия схемы"
+    },
+    "pagination": {
+      "rows_per_page": "Строк на странице",
+      "jump_to_page": "Перейти к странице",
+      "first_page": "Первая",
+      "last_page": "Последняя"
     }
   }
 }

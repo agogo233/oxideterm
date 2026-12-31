@@ -52,8 +52,8 @@ impl SqliteWorkbenchEntity {
         let er = ErTabState {
             graph: None,
             viewport: Default::default(),
-            pan: (0., 0.),
-            zoom: 1.,
+            viewport_origin: Default::default(),
+            manual_camera: None,
             selected_table: None,
             loading: false,
             error: None,
@@ -116,10 +116,13 @@ impl SqliteWorkbenchEntity {
     }
 
     pub fn move_er_node(&mut self, id: TabId, table: &str, x: f32, y: f32, cx: &mut Context<Self>) {
-        if let Some(graph) = self.er_mut(id).and_then(|er| er.graph.as_mut())
+        let Some(er) = self.er_mut(id) else { return };
+        let camera = er.camera();
+        if let Some(graph) = er.graph.as_mut()
             && let Some(&i) = graph.by_name.get(table)
         {
-            Arc::make_mut(&mut graph.positions)[i] = (x, y);
+            er.manual_camera = Some(camera);
+            graph.move_card(i, (x, y));
             cx.notify();
         }
     }
@@ -133,23 +136,163 @@ impl SqliteWorkbenchEntity {
 
     pub fn pan_er_canvas(&mut self, id: TabId, dx: f32, dy: f32, cx: &mut Context<Self>) {
         if let Some(er) = self.er_mut(id) {
-            er.pan.0 += dx;
-            er.pan.1 += dy;
+            let mut camera = er.camera();
+            camera.pan.0 += dx;
+            camera.pan.1 += dy;
+            er.manual_camera = Some(camera);
             cx.notify();
         }
     }
 
     pub fn zoom_er_canvas(&mut self, id: TabId, factor: f32, cx: &mut Context<Self>) {
         if let Some(er) = self.er_mut(id) {
-            er.zoom = (er.zoom * factor).clamp(0.2, 4.);
+            let mut camera = er.camera();
+            let zoom = (camera.zoom * factor).clamp(ErTabState::MIN_ZOOM, 4.);
+            let ratio = zoom / camera.zoom;
+            let (w, h) = er.viewport.get();
+            camera.pan.0 = w * 0.5 - (w * 0.5 - camera.pan.0) * ratio;
+            camera.pan.1 = h * 0.5 - (h * 0.5 - camera.pan.1) * ratio;
+            camera.zoom = zoom;
+            er.manual_camera = Some(camera);
+            cx.notify();
+        }
+    }
+
+    pub fn zoom_er_canvas_at(
+        &mut self,
+        id: TabId,
+        window_position: gpui::Point<gpui::Pixels>,
+        factor: f32,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(er) = self.er_mut(id) else {
+            return false;
+        };
+        let old = er.camera();
+        let next_zoom = (old.zoom * factor).clamp(ErTabState::MIN_ZOOM, 4.0);
+        if (next_zoom - old.zoom).abs() < f32::EPSILON {
+            return false;
+        }
+        let (origin_x, origin_y) = er.viewport_origin.get();
+        let cursor_x = f32::from(window_position.x) - origin_x;
+        let cursor_y = f32::from(window_position.y) - origin_y;
+        let graph_x = (cursor_x - old.pan.0) / old.zoom;
+        let graph_y = (cursor_y - old.pan.1) / old.zoom;
+        let mut next = ErCamera {
+            pan: (
+                cursor_x - graph_x * next_zoom,
+                cursor_y - graph_y * next_zoom,
+            ),
+            zoom: next_zoom,
+        };
+
+        // Match topology canvas: when zooming out and the entire diagram fits inside
+        // the viewport, gently pull toward center so nodes never drift into a corner.
+        let (vp_w, vp_h) = er.viewport.get();
+        if factor < 1.0
+            && vp_w > 1.0
+            && vp_h > 1.0
+            && let Some((min_x, min_y, max_x, max_y)) = er.graph.as_ref().and_then(|g| g.bounds)
+            && (max_x - min_x) * next_zoom <= vp_w * 0.92
+            && (max_y - min_y) * next_zoom <= vp_h * 0.92
+        {
+            let target_x = vp_w * 0.5 - ((min_x + max_x) * 0.5) * next_zoom;
+            let target_y = vp_h * 0.5 - ((min_y + max_y) * 0.5) * next_zoom;
+            next.pan.0 += (target_x - next.pan.0) * 0.28;
+            next.pan.1 += (target_y - next.pan.1) * 0.28;
+        }
+
+        er.manual_camera = Some(next);
+        cx.notify();
+        true
+    }
+
+    pub fn handle_er_scroll(
+        &mut self,
+        id: TabId,
+        event: &gpui::ScrollEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let should_zoom = event.modifiers.platform
+            || event.modifiers.control
+            || event.modifiers.alt
+            || matches!(
+                event.delta,
+                gpui::ScrollDelta::Lines(_) | gpui::ScrollDelta::Pages(_)
+            );
+
+        if should_zoom {
+            let delta = event.delta.pixel_delta(gpui::px(24.0));
+            let vertical = f32::from(delta.y);
+            if vertical == 0.0 {
+                return false;
+            }
+            let factor = (1.0 + vertical * 0.004).clamp(0.82, 1.22);
+            return self.zoom_er_canvas_at(id, event.position, factor, cx);
+        }
+
+        // Trackpad two-finger scroll pans smoothly in 2D like the topology canvas.
+        let delta = event.delta.pixel_delta(gpui::px(16.0));
+        let dx = f32::from(delta.x);
+        let dy = f32::from(delta.y);
+        if dx == 0.0 && dy == 0.0 {
+            return false;
+        }
+        self.pan_er_canvas(id, dx, dy, cx);
+        true
+    }
+
+    pub fn handle_er_pinch(
+        &mut self,
+        id: TabId,
+        event: &gpui::PinchEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if event.delta == 0.0 {
+            return false;
+        }
+        let factor = (1.0 + event.delta).clamp(0.75, 1.35);
+        self.zoom_er_canvas_at(id, event.position, factor, cx)
+    }
+
+    pub fn center_er_on_world(
+        &mut self,
+        id: TabId,
+        world_x: f32,
+        world_y: f32,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(er) = self.er_mut(id) {
+            let (vp_w, vp_h) = er.viewport.get();
+            if vp_w <= 1.0 || vp_h <= 1.0 {
+                return;
+            }
+            let mut camera = er.camera();
+            camera.pan.0 = vp_w * 0.5 - world_x * camera.zoom;
+            camera.pan.1 = vp_h * 0.5 - world_y * camera.zoom;
+            er.manual_camera = Some(camera);
             cx.notify();
         }
     }
 
     pub fn reset_er_view(&mut self, id: TabId, cx: &mut Context<Self>) {
         if let Some(er) = self.er_mut(id) {
-            er.pan = (0., 0.);
-            er.zoom = 1.;
+            if let Some(scene) = &mut er.graph {
+                scene.measure_bounds();
+            }
+            er.manual_camera = None;
+            cx.notify();
+        }
+    }
+
+    pub fn auto_layout_er(&mut self, id: TabId, cx: &mut Context<Self>) {
+        if let Some(er) = self.er_mut(id)
+            && let Some(scene) = &er.graph
+        {
+            let mut graph = (*scene.graph).clone();
+            sql::auto_layout_er_graph(&mut graph);
+            er.graph = Some(ErScene::new(graph));
+            er.manual_camera = None;
             cx.notify();
         }
     }
@@ -172,54 +315,132 @@ impl SqliteWorkbenchEntity {
 
 // Keep the complete statement result in results. The inspector and snapshot export
 // must see exactly the same rows as the grid, even after an environment change.
-pub(super) fn recompute_query_chart(q: &mut QueryTabState, i18n: &I18n) {
+pub(super) fn recompute_query_chart(
+    q: &mut QueryTabState,
+    id: TabId,
+    inner: u64,
+    cx: &mut Context<SqliteWorkbenchEntity>,
+) {
+    q.chart_task = None;
     q.chart_data = None;
     q.chart_error = None;
-    let Some(full) = q.results.get(q.result_index) else {
+    let Some(full) = q.results.get(q.result_index).cloned() else {
         return;
     };
-    q.result = Some(full.clone());
-    if !q.chart_config.as_ref().is_some_and(|cfg| {
-        full.columns.contains(&cfg.dimension_col)
-            && (cfg.aggregation == ChartAggregation::Count
-                || full.columns.contains(&cfg.measure_col))
+    if q.chart_config.as_ref().is_some_and(|cfg| {
+        !full.columns.contains(&cfg.dimension_col)
+            || (cfg.aggregation != ChartAggregation::Count
+                && !full.columns.contains(&cfg.measure_col))
     }) {
-        q.chart_config = sql::infer_default_chart_config(full);
+        q.chart_config = None;
     }
-    let Some(config) = &q.chart_config else {
-        q.chart_error = Some(i18n.t("sqlite.chart.no_numeric"));
-        return;
+    let config = q.chart_config.clone();
+    let filter = q.chart_filter.clone();
+    let reuse = if filter == q.applied_chart_filter {
+        q.result.clone()
+    } else {
+        None
     };
-    if let Some((column, value)) = &q.chart_filter
-        && let Some(index) = full.columns.iter().position(|c| c == column)
-    {
-        let mut page = SqliteResultSet {
-            rerun_sql: full.rerun_sql.clone(),
-            columns: full.columns.clone(),
-            column_types: full.column_types.clone(),
-            rows: Vec::new(),
-            identities: Vec::new(),
-            total_rows: full.total_rows,
-            duration_ms: full.duration_ms,
-            truncated: full.truncated,
-        };
-        for (i, row) in full.rows.iter().enumerate() {
-            if row.get(index).is_some_and(|v| v.display_raw() == *value) {
-                page.rows.push(row.clone());
-                page.identities
-                    .push(full.identities.get(i).cloned().flatten());
+    let ticket = Arc::new(());
+    let current = Arc::downgrade(&ticket);
+    let worker = current.clone();
+    let task = cx.spawn(async move |owner, cx| {
+        let job = cx
+            .background_executor()
+            .spawn(async move {
+                let cancelled = || worker.strong_count() == 0;
+                if cancelled() {
+                    return None;
+                }
+                let config = config.or_else(|| sql::infer_chart_config_until(&full, cancelled))?;
+                let page = if let Some(page) = reuse {
+                    page
+                } else if let Some((column, value)) = &filter
+                    && let Some(index) = full.columns.iter().position(|name| name == column)
+                {
+                    let mut page = SqliteResultSet {
+                        rerun_sql: full.rerun_sql.clone(),
+                        columns: full.columns.clone(),
+                        column_types: full.column_types.clone(),
+                        rows: Vec::new(),
+                        identities: Vec::new(),
+                        total_rows: full.total_rows,
+                        duration_ms: full.duration_ms,
+                        truncated: full.truncated,
+                    };
+                    for (i, row) in full.rows.iter().enumerate() {
+                        if cancelled() {
+                            return None;
+                        }
+                        let matches = row.get(index).is_some_and(|cell| match cell {
+                            SqliteValue::Text(text) => text == value,
+                            other => other.display_raw() == *value,
+                        });
+                        if matches {
+                            page.rows.push(row.clone());
+                            page.identities
+                                .push(full.identities.get(i).cloned().flatten());
+                        }
+                    }
+                    Arc::new(page)
+                } else {
+                    full
+                };
+                let result = sql::compute_chart_data_until(&page, &config, None, cancelled);
+                Some((config, page, result))
+            })
+            .await;
+        let _ = owner.update(cx, |this, cx| {
+            let Some(s) = this.sessions.get_mut(&id) else {
+                return;
+            };
+            let Some(InnerTab {
+                kind: InnerTabKind::Query(q),
+                ..
+            }) = s.tabs.iter_mut().find(|t| t.id == inner)
+            else {
+                return;
+            };
+            if !q
+                .chart_task
+                .as_ref()
+                .is_some_and(|(ticket, _)| current.ptr_eq(&Arc::downgrade(ticket)))
+            {
+                return;
             }
-        }
-        q.result = Some(Arc::new(page));
-    }
-    let Some(result) = &q.result else { return };
-    match sql::compute_chart_data(result, config, None) {
-        Ok(data) if data.points.is_empty() && !result.rows.is_empty() => {
-            q.chart_error = Some(i18n.t("sqlite.chart.no_numeric"))
-        }
-        Ok(data) => q.chart_data = Some(data),
-        Err(e) => q.chart_error = Some(failure(e, i18n)),
-    }
+            q.chart_task = None;
+            let Some((config, page, result)) = job else {
+                q.chart_error = Some(this.env.i18n.t("sqlite.chart.no_numeric"));
+                cx.notify();
+                return;
+            };
+            // Publish the page and its filter together. During computation a
+            // rerun, clipboard request or export must still use the displayed rows.
+            let changed = q.result.as_ref().is_none_or(|old| !Arc::ptr_eq(old, &page));
+            q.chart_config = Some(config);
+            q.applied_chart_filter = q.chart_filter.clone();
+            match result {
+                Ok(data) if data.points.is_empty() && !page.rows.is_empty() => {
+                    q.chart_error = Some(this.env.i18n.t("sqlite.chart.no_numeric"))
+                }
+                Ok(data) => q.chart_data = Some(data),
+                Err(error) => q.chart_error = Some(failure(error, &this.env.i18n)),
+            }
+            if changed {
+                q.result = Some(page);
+                if s.selected_cell
+                    .as_ref()
+                    .is_some_and(|cell| cell.inner_tab_id == inner)
+                {
+                    s.selected_cell = None;
+                }
+                this.update_query_grid(id, inner, cx);
+            } else {
+                cx.notify();
+            }
+        });
+    });
+    q.chart_task = Some((ticket, task));
 }
 
 fn next_option<T: Copy + PartialEq>(current: T, options: &[T]) -> T {
@@ -313,19 +534,15 @@ impl SqliteWorkbenchEntity {
         }
         let update_grid = old_filter != q.chart_filter;
         if update_grid
+            || q.chart_task.is_some()
             || cfg.dimension_col != old_dim
             || cfg.measure_col != old_measure
             || cfg.aggregation != old_agg
             || (cfg.chart_type == sql::ChartType::Funnel) != (old_type == sql::ChartType::Funnel)
         {
-            recompute_query_chart(q, &self.env.i18n);
+            recompute_query_chart(q, id, inner_id, cx);
         }
-        if update_grid {
-            s.selected_cell = None;
-            self.update_query_grid(id, inner_id, cx);
-        } else {
-            cx.notify();
-        }
+        cx.notify();
     }
 
     pub fn set_query_chart_type(
@@ -496,7 +713,14 @@ impl SqliteWorkbenchEntity {
             id,
             move |db| {
                 let status = checkpoint.then(|| db.wal_checkpoint()).transpose()?;
-                Ok((db.load_diagnostics()?, status))
+                let mut info = db.load_diagnostics()?;
+                info.table_stats.sort_unstable_by(|a, b| {
+                    b.row_count
+                        .cmp(&a.row_count)
+                        .then_with(|| a.name.cmp(&b.name))
+                });
+                let rows = info.table_stats.iter().map(|t| t.row_count).sum::<u64>();
+                Ok((Arc::new(info), rows, status))
             },
             move |this, id, result, _| {
                 let Some(s) = this.sessions.get_mut(&id) else {
@@ -515,9 +739,10 @@ impl SqliteWorkbenchEntity {
                 };
                 ov.loading = false;
                 match result {
-                    Ok((info, status)) => {
+                    Ok((info, rows, status)) => {
                         s.pragma = Some(info.pragma.clone());
                         ov.info = Some(info);
+                        ov.total_rows = rows;
                         if let Some((busy, log, checkpointed)) = status {
                             let msg = this
                                 .env
@@ -608,9 +833,10 @@ impl SqliteWorkbenchEntity {
         self.submit_result(
             id,
             move |db| match mode {
-                GlobalSearchMode::Objects => {
-                    Ok(sql::search_schema_objects(&db.load_schema()?, &needle))
-                }
+                GlobalSearchMode::Objects => Ok(sql::search_schema_objects(
+                    db.schema_snapshot()?.as_ref(),
+                    &needle,
+                )),
                 GlobalSearchMode::Data => db.search_database_data(&needle, 200),
             },
             move |this, id, result, cx| {
@@ -840,6 +1066,7 @@ impl SqliteWorkbenchEntity {
             .and_then(|s| s.compare_modal.as_ref())
             .and_then(CompareModalState::sql)
         {
+            oxideterm_gpui_datagrid::GridCopyTicket::begin(cx);
             cx.write_to_clipboard(ClipboardItem::new_string(sql));
             cx.emit(SqliteHostRequest::Notify {
                 message: self.env.i18n.t("sqlite.notify.copied"),
@@ -1246,6 +1473,7 @@ impl SqliteWorkbenchEntity {
             .and_then(|s| s.codegen_modal.as_ref())
             .filter(|m| !m.output.is_empty())
         {
+            oxideterm_gpui_datagrid::GridCopyTicket::begin(cx);
             cx.write_to_clipboard(ClipboardItem::new_string(m.output.clone()));
             cx.emit(SqliteHostRequest::Notify {
                 message: self.env.i18n.t("sqlite.codegen.copied"),
@@ -1468,16 +1696,31 @@ impl SqliteWorkbenchEntity {
         self.select_inner_tab(id, next_id, cx);
     }
 
-    pub fn dismiss_active_overlay(&mut self, id: TabId, cx: &mut Context<Self>) -> bool {
+    pub fn dismiss_active_overlay(
+        &mut self,
+        id: TabId,
+        grid_first: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(s) = self.sessions.get_mut(&id) else {
             return false;
         };
         if let Some(InnerTab {
+            id: inner,
             kind: InnerTabKind::Query(q),
             ..
-        }) = s.active_tab_mut()
-            && q.completion.take().is_some()
+        }) = s.active_tab()
+            && q.completion.is_some()
         {
+            let inner = *inner;
+            self.dismiss_query_completion(id, inner, cx);
+            return true;
+        }
+        if s.active_dropdown.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        if s.pagination_popover.take().is_some() {
             cx.notify();
             return true;
         }
@@ -1494,10 +1737,13 @@ impl SqliteWorkbenchEntity {
             kind: InnerTabKind::Table(t),
             ..
         }) = s.active_tab_mut()
-            && (t.column_picker_open || t.filter_builder_open)
+            && (t.column_picker_open || (t.filter_builder_open && !grid_first))
         {
-            t.column_picker_open = false;
-            t.filter_builder_open = false;
+            if t.column_picker_open {
+                t.column_picker_open = false;
+            } else {
+                t.filter_builder_open = false;
+            }
             cx.notify();
             return true;
         }
@@ -1526,7 +1772,7 @@ impl SqliteWorkbenchEntity {
             self.close_global_search(id, cx);
             return true;
         }
-        if s.busy.is_some() {
+        if !grid_first && s.busy.is_some() {
             self.stop(id, cx);
             return true;
         }
@@ -1590,6 +1836,7 @@ impl SqliteWorkbenchEntity {
     }
 
     pub fn copy_plain_text(&mut self, text: String, notice_key: &str, cx: &mut Context<Self>) {
+        oxideterm_gpui_datagrid::GridCopyTicket::begin(cx);
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         cx.emit(SqliteHostRequest::Notify {
             message: self.env.i18n.t(notice_key),
@@ -1639,7 +1886,14 @@ impl SqliteWorkbenchEntity {
                 return;
             };
             let qcol = sql::quote_sqlite_ident(col_name);
-            match raw_val {
+            let value = result
+                .identities
+                .get(row)
+                .and_then(Option::as_deref)
+                .and_then(|key| table.pending_edits.update_for(key, col_name))
+                .unwrap_or(raw_val);
+            match value {
+                SqliteValue::Deferred { .. } => return,
                 SqliteValue::Null => {
                     if exclude {
                         format!("{qcol} IS NOT NULL")
@@ -1649,7 +1903,8 @@ impl SqliteWorkbenchEntity {
                 }
                 val => {
                     let op = if exclude { "!=" } else { "=" };
-                    format!("{qcol} {op} {}", val.sql_literal())
+                    let literal = val.predicate_literal();
+                    format!("{qcol} {op} {literal}")
                 }
             }
         };
@@ -1678,7 +1933,16 @@ impl SqliteWorkbenchEntity {
         col: usize,
         cx: &mut Context<Self>,
     ) {
-        self.stage_inline_cell_edit(id, inner_id, row, col, None, cx);
+        let focus = self
+            .table_mut(id, inner_id)
+            .and_then(|table| table.data_grid.read(cx).selection_info())
+            .map(|(focus, _, _)| focus);
+        if self.stage_inline_cell_edit(id, inner_id, row, col, None, cx)
+            && let Some(focus) = focus
+            && (focus.row, focus.col) != (row, col)
+        {
+            self.select_cell_from_table(id, inner_id, focus.row, focus.col, false, cx);
+        }
     }
 
     pub fn start_grid_cell_edit(
@@ -1702,37 +1966,6 @@ impl SqliteWorkbenchEntity {
         if let Some(grid) = grid {
             grid.update(cx, |g, cx| g.start_editing_cell(row, col, window, cx));
         }
-    }
-
-    pub fn set_table_sort_explicit(
-        &mut self,
-        id: TabId,
-        inner_id: u64,
-        sort: Option<(String, SqliteSortDirection)>,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(InnerTab {
-            kind: InnerTabKind::Table(table),
-            ..
-        }) = self
-            .sessions
-            .get_mut(&id)
-            .and_then(|s| s.tabs.iter_mut().find(|t| t.id == inner_id))
-        else {
-            return;
-        };
-        match sort {
-            Some((col, dir)) => {
-                table.sort_column = Some(col);
-                table.sort_direction = dir;
-            }
-            None => {
-                table.sort_column = None;
-                table.sort_direction = SqliteSortDirection::Asc;
-            }
-        }
-        table.page_index = 0;
-        self.reload_table_tab(id, inner_id, cx);
     }
 
     pub fn close_other_inner_tabs(&mut self, id: TabId, keep_id: u64, cx: &mut Context<Self>) {
@@ -1769,5 +2002,730 @@ impl SqliteWorkbenchEntity {
         for tid in to_close {
             self.close_inner_tab(id, tid, cx);
         }
+    }
+
+    pub fn close_dropdown(&mut self, id: TabId, cx: &mut Context<Self>) {
+        if let Some(s) = self.sessions.get_mut(&id)
+            && s.active_dropdown.take().is_some()
+        {
+            cx.notify();
+        }
+    }
+
+    pub fn open_dropdown(
+        &mut self,
+        id: TabId,
+        position: gpui::Point<gpui::Pixels>,
+        min_width: f32,
+        target: DropdownTarget,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(s) = self.sessions.get(&id) else {
+            return;
+        };
+        let app: &gpui::App = cx;
+        let options: Vec<DropdownOption> = match &target {
+            DropdownTarget::DdlFkColumn { fk_index } => {
+                let Some(d) = s.ddl_dialog.as_ref() else {
+                    return;
+                };
+                let cur = d
+                    .foreign_keys
+                    .get(*fk_index)
+                    .map(|f| f.column.as_str())
+                    .unwrap_or("");
+                d.columns
+                    .iter()
+                    .map(|c| c.name_field.read(app).text().to_owned())
+                    .filter(|n| !n.trim().is_empty())
+                    .map(|name| DropdownOption {
+                        selected: name.eq_ignore_ascii_case(cur),
+                        label: name.clone(),
+                        value: name,
+                    })
+                    .collect()
+            }
+            DropdownTarget::DdlFkRefTable { fk_index } => {
+                let Some(d) = s.ddl_dialog.as_ref() else {
+                    return;
+                };
+                let cur = d
+                    .foreign_keys
+                    .get(*fk_index)
+                    .map(|f| f.ref_table.as_str())
+                    .unwrap_or("");
+                s.schema
+                    .tables
+                    .iter()
+                    .map(|t| DropdownOption {
+                        selected: t.name.eq_ignore_ascii_case(cur),
+                        label: t.name.clone(),
+                        value: t.name.clone(),
+                    })
+                    .collect()
+            }
+            DropdownTarget::DdlFkRefColumn { fk_index } => {
+                let Some(d) = s.ddl_dialog.as_ref() else {
+                    return;
+                };
+                let Some(fk) = d.foreign_keys.get(*fk_index) else {
+                    return;
+                };
+                let Some(t) = s
+                    .schema
+                    .tables
+                    .iter()
+                    .find(|t| t.name.eq_ignore_ascii_case(&fk.ref_table))
+                else {
+                    return;
+                };
+                if t.columns.is_empty() && s.busy.is_none() {
+                    let table = t.name.clone();
+                    let fk_index = *fk_index;
+                    self.submit(
+                        id,
+                        move |db| db.table_structure(&table),
+                        move |this, id, info, cx| {
+                            if !info.columns.is_empty()
+                                && let Some(s) = this.sessions.get_mut(&id)
+                                && let Some(t) =
+                                    s.schema.tables.iter_mut().find(|t| t.name == info.name)
+                            {
+                                t.columns = info.columns.clone();
+                                s.schema_epoch += 1;
+                                this.open_dropdown(
+                                    id,
+                                    position,
+                                    min_width,
+                                    DropdownTarget::DdlFkRefColumn { fk_index },
+                                    cx,
+                                );
+                            }
+                        },
+                        cx,
+                    );
+                    return;
+                }
+                let cur = fk.ref_column.as_str();
+                let mut opts = vec![DropdownOption {
+                    value: String::new(),
+                    label: "(PK)".to_owned(),
+                    selected: cur.is_empty(),
+                }];
+                opts.extend(t.columns.iter().map(|c| DropdownOption {
+                    selected: c.name.eq_ignore_ascii_case(cur),
+                    label: c.name.clone(),
+                    value: c.name.clone(),
+                }));
+                opts
+            }
+            DropdownTarget::DdlFkOnDelete { fk_index }
+            | DropdownTarget::DdlFkOnUpdate { fk_index } => {
+                let is_delete = matches!(target, DropdownTarget::DdlFkOnDelete { .. });
+                let cur = s
+                    .ddl_dialog
+                    .as_ref()
+                    .and_then(|d| d.foreign_keys.get(*fk_index))
+                    .and_then(|f| {
+                        if is_delete {
+                            f.on_delete.as_deref()
+                        } else {
+                            f.on_update.as_deref()
+                        }
+                    })
+                    .unwrap_or("");
+                ["", "CASCADE", "SET NULL", "RESTRICT", "NO ACTION"]
+                    .into_iter()
+                    .map(|v| DropdownOption {
+                        value: v.to_owned(),
+                        label: if v.is_empty() {
+                            "—".to_owned()
+                        } else {
+                            v.to_owned()
+                        },
+                        selected: cur.eq_ignore_ascii_case(v),
+                    })
+                    .collect()
+            }
+            DropdownTarget::DdlColumnType { col_index } => {
+                let cur = s
+                    .ddl_dialog
+                    .as_ref()
+                    .and_then(|d| d.columns.get(*col_index))
+                    .map(|c| c.type_field.read(app).text().to_owned())
+                    .unwrap_or_default();
+                [
+                    "INTEGER", "TEXT", "REAL", "BLOB", "NUMERIC", "BOOLEAN", "DATETIME",
+                ]
+                .into_iter()
+                .map(|v| DropdownOption {
+                    value: v.to_owned(),
+                    label: v.to_owned(),
+                    selected: cur.eq_ignore_ascii_case(v),
+                })
+                .collect()
+            }
+            DropdownTarget::DdlTriggerTiming => {
+                let cur = s
+                    .ddl_dialog
+                    .as_ref()
+                    .map(|d| d.trigger_timing.as_str())
+                    .unwrap_or("");
+                ["BEFORE", "AFTER", "INSTEAD OF"]
+                    .into_iter()
+                    .map(|v| DropdownOption {
+                        value: v.to_owned(),
+                        label: v.to_owned(),
+                        selected: cur.eq_ignore_ascii_case(v),
+                    })
+                    .collect()
+            }
+            DropdownTarget::DdlTriggerEvent => {
+                let cur = s
+                    .ddl_dialog
+                    .as_ref()
+                    .map(|d| d.trigger_event.as_str())
+                    .unwrap_or("");
+                ["INSERT", "UPDATE", "DELETE"]
+                    .into_iter()
+                    .map(|v| DropdownOption {
+                        value: v.to_owned(),
+                        label: v.to_owned(),
+                        selected: cur.eq_ignore_ascii_case(v),
+                    })
+                    .collect()
+            }
+            DropdownTarget::DdlTriggerTable => {
+                let cur = s
+                    .ddl_dialog
+                    .as_ref()
+                    .and_then(|d| match &d.kind {
+                        DdlDialogKind::CreateTrigger { table } => Some(table.as_str()),
+                        _ => None,
+                    })
+                    .unwrap_or("");
+                s.schema
+                    .tables
+                    .iter()
+                    .chain(&s.schema.views)
+                    .map(|e| DropdownOption {
+                        selected: e.name.eq_ignore_ascii_case(cur),
+                        label: e.name.clone(),
+                        value: e.name.clone(),
+                    })
+                    .collect()
+            }
+            DropdownTarget::MockTable => {
+                let cur = s
+                    .mock_modal
+                    .as_ref()
+                    .map(|m| m.table.as_str())
+                    .unwrap_or("");
+                s.schema
+                    .tables
+                    .iter()
+                    .map(|t| DropdownOption {
+                        selected: t.name.eq_ignore_ascii_case(cur),
+                        label: t.name.clone(),
+                        value: t.name.clone(),
+                    })
+                    .collect()
+            }
+            DropdownTarget::MockPreset { rule_index } => {
+                let cur = s
+                    .mock_modal
+                    .as_ref()
+                    .and_then(|m| m.rules.get(*rule_index))
+                    .map(|r| r.preset);
+                use sql::MockPreset::*;
+                [
+                    (Auto, "AUTO"),
+                    (AutoIncrement, "AUTO_INC"),
+                    (FullName, "Full Name"),
+                    (Email, "Email"),
+                    (Phone, "Phone"),
+                    (Url, "URL"),
+                    (Uuid, "UUID"),
+                    (IpAddress, "IP Address"),
+                    (Timestamp, "Timestamp"),
+                    (Date, "Date"),
+                    (Bool, "Boolean"),
+                    (Integer, "Integer"),
+                    (Float, "Float"),
+                    (Price, "Price"),
+                    (LuhnCard, "Card No."),
+                    (ShortText, "Short Text"),
+                    (JsonObject, "JSON"),
+                    (Null, "NULL"),
+                ]
+                .into_iter()
+                .map(|(preset, label)| DropdownOption {
+                    value: format!("{preset:?}"),
+                    label: label.to_owned(),
+                    selected: cur == Some(preset),
+                })
+                .collect()
+            }
+            DropdownTarget::CompareTable => {
+                let cur = s
+                    .compare_modal
+                    .as_ref()
+                    .map(|m| m.selected_table.as_str())
+                    .unwrap_or("");
+                s.schema
+                    .tables
+                    .iter()
+                    .map(|t| DropdownOption {
+                        selected: t.name.eq_ignore_ascii_case(cur),
+                        label: t.name.clone(),
+                        value: t.name.clone(),
+                    })
+                    .collect()
+            }
+            DropdownTarget::ImportTable => {
+                let cur = s
+                    .import_modal
+                    .as_ref()
+                    .map(|m| m.table_field.read(app).text().to_owned())
+                    .unwrap_or_default();
+                s.schema
+                    .tables
+                    .iter()
+                    .map(|t| DropdownOption {
+                        selected: t.name.eq_ignore_ascii_case(&cur),
+                        label: t.name.clone(),
+                        value: t.name.clone(),
+                    })
+                    .collect()
+            }
+            DropdownTarget::FilterColumn {
+                inner_id,
+                rule_index,
+            } => {
+                let Some(InnerTab {
+                    kind: InnerTabKind::Table(t),
+                    ..
+                }) = s.tabs.iter().find(|t| t.id == *inner_id)
+                else {
+                    return;
+                };
+                let cur = t
+                    .filter_rules
+                    .get(*rule_index)
+                    .map(|r| r.column.as_str())
+                    .unwrap_or("");
+                let Some(info) = t.structure.as_ref() else {
+                    return;
+                };
+                info.columns
+                    .iter()
+                    .map(|c| DropdownOption {
+                        selected: c.name.eq_ignore_ascii_case(cur),
+                        label: c.name.clone(),
+                        value: c.name.clone(),
+                    })
+                    .collect()
+            }
+            DropdownTarget::FilterOp {
+                inner_id,
+                rule_index,
+            } => {
+                let cur = s
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == *inner_id)
+                    .and_then(|t| match &t.kind {
+                        InnerTabKind::Table(tbl) => tbl.filter_rules.get(*rule_index).map(|r| r.op),
+                        _ => None,
+                    });
+                use FilterOp::*;
+                [
+                    (Eq, "="),
+                    (Ne, "!="),
+                    (Gt, ">"),
+                    (Gte, ">="),
+                    (Lt, "<"),
+                    (Lte, "<="),
+                    (Like, "LIKE"),
+                    (NotLike, "NOT LIKE"),
+                    (In, "IN"),
+                    (IsNull, "IS NULL"),
+                    (IsNotNull, "IS NOT NULL"),
+                ]
+                .into_iter()
+                .map(|(op, label)| DropdownOption {
+                    value: format!("{op:?}"),
+                    label: label.to_owned(),
+                    selected: cur == Some(op),
+                })
+                .collect()
+            }
+            DropdownTarget::InsertMode {
+                inner_id,
+                col_index,
+            } => {
+                let cur = s
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == *inner_id)
+                    .and_then(|t| match &t.kind {
+                        InnerTabKind::Table(tbl) => tbl
+                            .insert_draft
+                            .as_ref()
+                            .and_then(|d| d.fields.get(*col_index))
+                            .map(|f| f.mode),
+                        _ => None,
+                    });
+                [
+                    (InsertMode::Auto, "AUTO"),
+                    (InsertMode::Value, "TEXT"),
+                    (InsertMode::Null, "NULL"),
+                    (InsertMode::Default, "DEFAULT"),
+                ]
+                .into_iter()
+                .map(|(mode, label)| DropdownOption {
+                    value: format!("{mode:?}"),
+                    label: label.to_owned(),
+                    selected: cur == Some(mode),
+                })
+                .collect()
+            }
+            DropdownTarget::ChartDimension { inner_id } => {
+                let Some(q) = self.query(id, *inner_id) else {
+                    return;
+                };
+                let (Some(cfg), Some(res)) = (&q.chart_config, &q.result) else {
+                    return;
+                };
+                res.columns
+                    .iter()
+                    .map(|col| DropdownOption {
+                        selected: col == &cfg.dimension_col,
+                        label: col.clone(),
+                        value: col.clone(),
+                    })
+                    .collect()
+            }
+            DropdownTarget::ChartMeasure { inner_id } => {
+                let Some(q) = self.query(id, *inner_id) else {
+                    return;
+                };
+                let (Some(cfg), Some(res)) = (&q.chart_config, &q.result) else {
+                    return;
+                };
+                res.columns
+                    .iter()
+                    .map(|col| DropdownOption {
+                        selected: col == &cfg.measure_col,
+                        label: col.clone(),
+                        value: col.clone(),
+                    })
+                    .collect()
+            }
+            DropdownTarget::ChartAggregation { inner_id } => {
+                let cur = self
+                    .query(id, *inner_id)
+                    .and_then(|q| q.chart_config.as_ref())
+                    .map(|cfg| cfg.aggregation);
+                ChartAggregation::ALL
+                    .iter()
+                    .map(|agg| DropdownOption {
+                        value: format!("{agg:?}"),
+                        label: agg.label().to_owned(),
+                        selected: cur == Some(*agg),
+                    })
+                    .collect()
+            }
+            DropdownTarget::ExportActive => [
+                ("csv", "CSV (.csv)".to_owned()),
+                ("json", "JSON (.json)".to_owned()),
+                (
+                    "md",
+                    format!("{} (.md)", self.env.i18n.t("sqlite.export.markdown")),
+                ),
+                ("xlsx", self.env.i18n.t("sqlite.export.xlsx")),
+                ("sql", "SQL INSERT (.sql)".to_owned()),
+            ]
+            .into_iter()
+            .map(|(value, label)| DropdownOption {
+                value: value.to_owned(),
+                label,
+                selected: false,
+            })
+            .collect(),
+        };
+        if options.is_empty() {
+            return;
+        }
+        if let Some(s) = self.sessions.get_mut(&id) {
+            s.context_menu = None;
+            s.active_dropdown = Some(SqliteDropdown {
+                x: f32::from(position.x),
+                y: f32::from(position.y),
+                min_width,
+                target,
+                options,
+            });
+            cx.notify();
+        }
+    }
+
+    pub fn select_dropdown_option(
+        &mut self,
+        id: TabId,
+        value: String,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = self
+            .sessions
+            .get_mut(&id)
+            .and_then(|s| s.active_dropdown.take())
+            .map(|d| d.target);
+        let Some(target) = target else {
+            return;
+        };
+        match target {
+            DropdownTarget::DdlFkColumn { fk_index } => {
+                if let Some(fk) = self
+                    .ddl_mut(id)
+                    .and_then(|d| d.foreign_keys.get_mut(fk_index))
+                {
+                    fk.column = value;
+                }
+            }
+            DropdownTarget::DdlFkRefTable { fk_index } => {
+                if let Some(fk) = self
+                    .ddl_mut(id)
+                    .and_then(|d| d.foreign_keys.get_mut(fk_index))
+                {
+                    fk.ref_table = value;
+                    fk.ref_column.clear();
+                }
+            }
+            DropdownTarget::DdlFkRefColumn { fk_index } => {
+                if let Some(fk) = self
+                    .ddl_mut(id)
+                    .and_then(|d| d.foreign_keys.get_mut(fk_index))
+                {
+                    fk.ref_column = value;
+                }
+            }
+            DropdownTarget::DdlFkOnDelete { fk_index } => {
+                if let Some(fk) = self
+                    .ddl_mut(id)
+                    .and_then(|d| d.foreign_keys.get_mut(fk_index))
+                {
+                    fk.on_delete = (!value.is_empty()).then_some(value);
+                }
+            }
+            DropdownTarget::DdlFkOnUpdate { fk_index } => {
+                if let Some(fk) = self
+                    .ddl_mut(id)
+                    .and_then(|d| d.foreign_keys.get_mut(fk_index))
+                {
+                    fk.on_update = (!value.is_empty()).then_some(value);
+                }
+            }
+            DropdownTarget::DdlColumnType { col_index } => {
+                if let Some(field) = self
+                    .sessions
+                    .get(&id)
+                    .and_then(|s| s.ddl_dialog.as_ref())
+                    .and_then(|d| d.columns.get(col_index))
+                    .map(|c| c.type_field.clone())
+                {
+                    field.update(cx, |f, cx| f.sync_value(&value, cx));
+                }
+            }
+            DropdownTarget::DdlTriggerTiming => {
+                if let Some(d) = self.ddl_mut(id) {
+                    d.trigger_timing = value;
+                }
+            }
+            DropdownTarget::DdlTriggerEvent => {
+                if let Some(d) = self.ddl_mut(id) {
+                    d.trigger_event = value;
+                }
+            }
+            DropdownTarget::DdlTriggerTable => {
+                if let Some(s) = self.idle(id)
+                    && let Some(d) = &mut s.ddl_dialog
+                    && let DdlDialogKind::CreateTrigger { table } = &mut d.kind
+                {
+                    *table = value;
+                    if s.schema.views.iter().any(|e| e.name == *table) {
+                        d.trigger_timing = "INSTEAD OF".into();
+                    } else if d.trigger_timing == "INSTEAD OF" {
+                        d.trigger_timing = "AFTER".into();
+                    }
+                }
+            }
+            DropdownTarget::MockTable => {
+                if let Some(m) = self.idle(id).and_then(|s| s.mock_modal.as_mut()) {
+                    m.table = value;
+                    self.load_mock_rules(id, cx);
+                    return;
+                }
+            }
+            DropdownTarget::MockPreset { rule_index } => {
+                use sql::MockPreset::*;
+                let preset = match value.as_str() {
+                    "Auto" => Some(Auto),
+                    "AutoIncrement" => Some(AutoIncrement),
+                    "FullName" => Some(FullName),
+                    "Email" => Some(Email),
+                    "Phone" => Some(Phone),
+                    "Url" => Some(Url),
+                    "Uuid" => Some(Uuid),
+                    "IpAddress" => Some(IpAddress),
+                    "Timestamp" => Some(Timestamp),
+                    "Date" => Some(Date),
+                    "Bool" => Some(Bool),
+                    "Integer" => Some(Integer),
+                    "Float" => Some(Float),
+                    "Price" => Some(Price),
+                    "LuhnCard" => Some(LuhnCard),
+                    "ShortText" => Some(ShortText),
+                    "JsonObject" => Some(JsonObject),
+                    "Null" => Some(Null),
+                    _ => None,
+                };
+                if let Some(preset) = preset
+                    && let Some(rule) = self
+                        .idle(id)
+                        .and_then(|s| s.mock_modal.as_mut())
+                        .and_then(|m| m.rules.get_mut(rule_index))
+                {
+                    rule.preset = preset;
+                    self.refresh_mock_preview(id, cx);
+                    return;
+                }
+            }
+            DropdownTarget::CompareTable => {
+                if let Some(m) = self.idle(id).and_then(|s| s.compare_modal.as_mut()) {
+                    m.selected_table = value;
+                    m.clear_reports();
+                }
+            }
+            DropdownTarget::ImportTable => {
+                if let Some((field, _)) = self
+                    .sessions
+                    .get_mut(&id)
+                    .and_then(|s| s.import_modal.as_mut())
+                    .map(|m| {
+                        m.create_table = false;
+                        (m.table_field.clone(), ())
+                    })
+                {
+                    field.update(cx, |f, cx| f.sync_value(&value, cx));
+                }
+            }
+            DropdownTarget::FilterColumn {
+                inner_id,
+                rule_index,
+            } => {
+                if let Some(rule) = self
+                    .table_mut(id, inner_id)
+                    .and_then(|t| t.filter_rules.get_mut(rule_index))
+                {
+                    rule.column = value;
+                }
+            }
+            DropdownTarget::FilterOp {
+                inner_id,
+                rule_index,
+            } => {
+                use FilterOp::*;
+                let op = match value.as_str() {
+                    "Eq" => Some(Eq),
+                    "Ne" => Some(Ne),
+                    "Gt" => Some(Gt),
+                    "Gte" => Some(Gte),
+                    "Lt" => Some(Lt),
+                    "Lte" => Some(Lte),
+                    "Like" => Some(Like),
+                    "NotLike" => Some(NotLike),
+                    "In" => Some(In),
+                    "IsNull" => Some(IsNull),
+                    "IsNotNull" => Some(IsNotNull),
+                    _ => None,
+                };
+                if let Some(op) = op
+                    && let Some(rule) = self
+                        .table_mut(id, inner_id)
+                        .and_then(|t| t.filter_rules.get_mut(rule_index))
+                {
+                    rule.op = op;
+                }
+            }
+            DropdownTarget::InsertMode {
+                inner_id,
+                col_index,
+            } => {
+                let mode = match value.as_str() {
+                    "Auto" => Some(InsertMode::Auto),
+                    "Value" => Some(InsertMode::Value),
+                    "Null" => Some(InsertMode::Null),
+                    "Default" => Some(InsertMode::Default),
+                    _ => None,
+                };
+                if let Some(mode) = mode
+                    && let Some(field) = self
+                        .table_mut(id, inner_id)
+                        .and_then(|t| t.insert_draft.as_mut())
+                        .and_then(|d| d.fields.get_mut(col_index))
+                {
+                    field.mode = mode;
+                }
+            }
+            DropdownTarget::ChartDimension { inner_id } => {
+                self.change_chart(id, inner_id, |cfg, _, _| cfg.dimension_col = value, cx);
+                return;
+            }
+            DropdownTarget::ChartMeasure { inner_id } => {
+                self.change_chart(
+                    id,
+                    inner_id,
+                    |cfg, _, _| {
+                        cfg.measure_col = value;
+                        if cfg.aggregation == ChartAggregation::Count {
+                            cfg.aggregation = ChartAggregation::Sum;
+                        }
+                    },
+                    cx,
+                );
+                return;
+            }
+            DropdownTarget::ChartAggregation { inner_id } => {
+                let agg = match value.as_str() {
+                    "Count" => Some(ChartAggregation::Count),
+                    "Sum" => Some(ChartAggregation::Sum),
+                    "Avg" => Some(ChartAggregation::Avg),
+                    "Min" => Some(ChartAggregation::Min),
+                    "Max" => Some(ChartAggregation::Max),
+                    _ => None,
+                };
+                if let Some(agg) = agg {
+                    self.change_chart(id, inner_id, |cfg, _, _| cfg.aggregation = agg, cx);
+                    return;
+                }
+            }
+            DropdownTarget::ExportActive => {
+                let fmt = match value.as_str() {
+                    "csv" => Some(ExportFormat::Csv),
+                    "json" => Some(ExportFormat::Json),
+                    "md" => Some(ExportFormat::Markdown),
+                    "xlsx" => Some(ExportFormat::Xlsx),
+                    "sql" => Some(ExportFormat::SqlInsert),
+                    _ => None,
+                };
+                if let Some(fmt) = fmt {
+                    self.export_active_result(id, fmt, window, cx);
+                    return;
+                }
+            }
+        }
+        cx.notify();
     }
 }

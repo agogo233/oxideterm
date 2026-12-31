@@ -239,7 +239,6 @@ pub fn compact_decimal(value: f64) -> String {
 pub fn font_family_options() -> &'static [FontFamily] {
     &[
         FontFamily::Jetbrains,
-        FontFamily::Meslo,
         FontFamily::Maple,
         FontFamily::Cascadia,
         FontFamily::Consolas,
@@ -596,6 +595,13 @@ pub fn set_command_marks_enabled(settings: &mut PersistedSettings, value: bool) 
 
 pub fn set_command_folding_enabled(settings: &mut PersistedSettings, value: bool) {
     settings.terminal.command_marks.folding_enabled = value;
+}
+
+pub fn set_auto_detect_command_boundaries(settings: &mut PersistedSettings, value: bool) {
+    settings
+        .terminal
+        .command_marks
+        .auto_detect_command_boundaries = value;
 }
 
 pub fn set_command_marks_hover_actions(settings: &mut PersistedSettings, value: bool) {

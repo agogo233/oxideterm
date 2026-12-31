@@ -1806,7 +1806,8 @@
       "empty": "Keine Tabellen vorhanden",
       "tables_count": "Tabellen: {{count}}",
       "relations_count": "Beziehungen: {{count}}",
-      "double_click_hint": "Tabelle per Doppelklick öffnen"
+      "double_click_hint": "Tabelle per Doppelklick öffnen",
+      "auto_layout": "Auto-Layout"
     },
     "search": {
       "title": "Globale Suche",
@@ -2090,6 +2091,15 @@
     },
     "grid": {
       "counts": "Grid",
+      "discard_confirm": "Vorgemerkte Änderungen verwerfen ({{count}})?",
+      "mark_delete": "Zum Löschen markieren",
+      "unmark_delete": "Löschmarkierung aufheben",
+      "copy_selection": "Auswahl kopieren",
+      "select_column": "Spalte auswählen",
+      "reset_width": "Spaltenbreite zurücksetzen",
+      "search_columns": "Spalten suchen",
+      "reset_columns": "Zurücksetzen",
+      "filter_pending": "{{action}} (Datenbank mit vorgemerktem Wert abfragen)",
       "selected": "{{count}} selected"
     },
     "library": {
@@ -2145,7 +2155,20 @@
       "clean": "Kompakt",
       "engine": "Engine & PRAGMA",
       "no_tables": "Diese Datenbank enthält noch keine Tabellen.",
-      "integrity_check": "Integritätsprüfung"
+      "integrity_check": "Integritätsprüfung",
+      "journal_mode": "Journalmodus",
+      "foreign_keys": "Fremdschlüssel",
+      "page_size": "Seitengröße",
+      "page_count": "Seitenanzahl",
+      "encoding": "Kodierung",
+      "busy_timeout": "Busy-Timeout",
+      "schema_version": "Schemaversion"
+    },
+    "pagination": {
+      "rows_per_page": "Zeilen pro Seite",
+      "jump_to_page": "Gehe zu Seite",
+      "first_page": "Erste",
+      "last_page": "Letzte"
     }
   }
 }

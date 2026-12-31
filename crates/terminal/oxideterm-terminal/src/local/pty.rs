@@ -210,9 +210,10 @@ impl LocalPtySession {
         listener.protocol_tx = Some(protocol_tx);
         let tmux_display = Arc::new(crate::tmux::TmuxDisplay::default());
         tmux_display.set_unicode_width_policy(local_config.unicode_width_policy);
-        let (graphics_tx, graphics_rx) = output_channel(graphics_bytes);
-        let (magic_tx, magic_rx) = output_channel(|_| 0);
-        let (terminal_event_tx, terminal_event_rx) = output_channel(crate::session::event_bytes);
+        let (graphics_tx, graphics_rx) = output_channel(graphics_bytes, listener.activity_sender());
+        let (magic_tx, magic_rx) = output_channel(|_| 0, listener.activity_sender());
+        let (terminal_event_tx, terminal_event_rx) =
+            output_channel(crate::session::event_bytes, listener.activity_sender());
         let stats_rx = Arc::<ReadReports>::default();
         let stats_tx = stats_rx.clone();
         let mut terminal_config = interactive_terminal_config(scrollback_lines);
@@ -251,7 +252,9 @@ impl LocalPtySession {
                 env: launch.env,
                 env_remove: local_config.remove_env,
                 #[cfg(target_os = "windows")]
-                escape_args: direct_command || shell.id.starts_with("wsl"),
+                escape_args: direct_command
+                    || shell.id.starts_with("wsl")
+                    || matches!(shell.id.as_str(), "nu" | "nu.exe"),
             };
         let result=tty::new(&options,window_size(size),0);
         if let Some(mut token)=options.env.remove(crate::resume::TOKEN) {

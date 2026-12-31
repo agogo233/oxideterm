@@ -1787,7 +1787,8 @@
       "empty": "Không có bảng để hiển thị",
       "tables_count": "{{count}} bảng",
       "relations_count": "{{count}} quan hệ",
-      "double_click_hint": "Nhấp đúp để mở bảng"
+      "double_click_hint": "Nhấp đúp để mở bảng",
+      "auto_layout": "Tự động sắp xếp"
     },
     "search": {
       "title": "Tìm kiếm toàn cục",
@@ -2071,6 +2072,15 @@
     },
     "grid": {
       "counts": "Grid",
+      "discard_confirm": "Bỏ các thay đổi đang chờ ({{count}})?",
+      "mark_delete": "Đánh dấu xóa",
+      "unmark_delete": "Bỏ đánh dấu xóa",
+      "copy_selection": "Sao chép vùng chọn",
+      "select_column": "Chọn cột",
+      "reset_width": "Đặt lại độ rộng cột",
+      "search_columns": "Tìm cột",
+      "reset_columns": "Đặt lại",
+      "filter_pending": "{{action}} (tìm trong cơ sở dữ liệu bằng giá trị đang chờ)",
       "selected": "{{count}} selected"
     },
     "library": {
@@ -2126,7 +2136,20 @@
       "clean": "Gọn",
       "engine": "Động cơ & PRAGMA",
       "no_tables": "Cơ sở dữ liệu này chưa có bảng nào.",
-      "integrity_check": "Kiểm tra toàn vẹn"
+      "integrity_check": "Kiểm tra toàn vẹn",
+      "journal_mode": "Chế độ nhật ký",
+      "foreign_keys": "Khóa ngoại",
+      "page_size": "Kích thước trang",
+      "page_count": "Số trang",
+      "encoding": "Bảng mã",
+      "busy_timeout": "Thời gian chờ khóa",
+      "schema_version": "Phiên bản lược đồ"
+    },
+    "pagination": {
+      "rows_per_page": "Số dòng mỗi trang",
+      "jump_to_page": "Đi tới trang",
+      "first_page": "Đầu",
+      "last_page": "Cuối"
     }
   }
 }

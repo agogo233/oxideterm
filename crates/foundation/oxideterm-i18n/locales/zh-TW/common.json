@@ -1787,7 +1787,8 @@
       "empty": "沒有可顯示的資料表",
       "tables_count": "{{count}} 個資料表",
       "relations_count": "{{count}} 個關聯",
-      "double_click_hint": "按兩下即可開啟資料表"
+      "double_click_hint": "按兩下即可開啟資料表",
+      "auto_layout": "自動整理"
     },
     "search": {
       "title": "全庫搜尋",
@@ -2071,6 +2072,15 @@
     },
     "grid": {
       "counts": "格線",
+      "discard_confirm": "捨棄 {{count}} 項暫存變更？",
+      "mark_delete": "標記刪除",
+      "unmark_delete": "取消刪除",
+      "copy_selection": "複製選取範圍",
+      "select_column": "選取整欄",
+      "reset_width": "還原預設欄寬",
+      "search_columns": "搜尋欄名",
+      "reset_columns": "重設",
+      "filter_pending": "{{action}}（以暫存值查詢資料庫）",
       "selected": "已選 {{count}} 格"
     },
     "library": {
@@ -2126,7 +2136,20 @@
       "clean": "緊湊",
       "engine": "引擎與 PRAGMA",
       "no_tables": "目前資料庫尚無資料表。",
-      "integrity_check": "完整性檢查"
+      "integrity_check": "完整性檢查",
+      "journal_mode": "日誌模式",
+      "foreign_keys": "外鍵約束",
+      "page_size": "頁面大小",
+      "page_count": "總頁數",
+      "encoding": "文字編碼",
+      "busy_timeout": "鎖定逾時",
+      "schema_version": "結構版本"
+    },
+    "pagination": {
+      "rows_per_page": "每頁行數",
+      "jump_to_page": "跳轉頁碼",
+      "first_page": "首頁",
+      "last_page": "末頁"
     }
   }
 }

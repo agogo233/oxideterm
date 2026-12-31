@@ -4576,6 +4576,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e712f64ec3850b98572bffac52e2c6f282b29fe6c5fa6d42334b30be438d95c1"
 
 [[package]]
+name = "hex-simd"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1f7685beb53fc20efc2605f32f5d51e9ba18b8ef237961d1760169d2290d3bee"
+dependencies = [
+ "outref",
+ "vsimd",
+]
+
+[[package]]
 name = "hexane"
 version = "1.0.0-alpha.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7135,6 +7145,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "outref"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1a80800c0488c3a21695ea981a54918fbb37abf04f4d0720c453632255e2ff0e"
+
+[[package]]
 name = "owned_ttf_parser"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7342,7 +7358,7 @@ dependencies = [
 
 [[package]]
 name = "oxideterm-cli"
-version = "2.7.0-beta.3"
+version = "2.7.0-beta.4"
 dependencies = [
  "chrono",
  "clap",
@@ -7706,12 +7722,13 @@ dependencies = [
  "tracing",
  "uuid",
  "web-time",
+ "which",
  "zeroize",
 ]
 
 [[package]]
 name = "oxideterm-gpui-app"
-version = "2.7.0-beta.3"
+version = "2.7.0-beta.4"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -8206,6 +8223,7 @@ dependencies = [
  "oxideterm-ssh",
  "oxideterm-theme",
  "oxideterm-workspace",
+ "self_cell",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -8407,6 +8425,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "gpui",
+ "hex-simd",
+ "memchr",
  "oxideterm-editor-syntax",
  "oxideterm-gpui-datagrid",
  "oxideterm-gpui-editor",
@@ -8565,7 +8585,7 @@ dependencies = [
 
 [[package]]
 name = "oxideterm-gpui-web"
-version = "2.7.0-beta.3"
+version = "2.7.0-beta.4"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -9248,12 +9268,15 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "futures",
+ "hex-simd",
  "image",
+ "memchr",
  "oxideterm-atomic-file",
  "quick-xml 0.39.4",
  "rusqlite",
  "serde",
  "serde_json",
+ "simdutf8",
  "zip",
 ]
 
@@ -9549,6 +9572,7 @@ name = "oxideterm-tmux"
 version = "0.1.0"
 dependencies = [
  "memchr",
+ "oxideterm-terminal-attributes",
  "smallvec",
  "zeroize",
 ]
@@ -14210,6 +14234,12 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "vsimd"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c3082ca00d5a5ef149bb8b555a72ae84c9c59f7250f013ac822ac2e49b19c64"
 
 [[package]]
 name = "vswhom"

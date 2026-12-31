@@ -1787,7 +1787,8 @@
       "empty": "Tidak ada tabel untuk ditampilkan",
       "tables_count": "{{count}} tabel",
       "relations_count": "{{count}} relasi",
-      "double_click_hint": "Klik dua kali untuk membuka tabel"
+      "double_click_hint": "Klik dua kali untuk membuka tabel",
+      "auto_layout": "Tata otomatis"
     },
     "search": {
       "title": "Pencarian global",
@@ -2071,6 +2072,15 @@
     },
     "grid": {
       "counts": "Grid",
+      "discard_confirm": "Buang perubahan tertunda ({{count}})?",
+      "mark_delete": "Tandai untuk dihapus",
+      "unmark_delete": "Batalkan tanda hapus",
+      "copy_selection": "Salin pilihan",
+      "select_column": "Pilih kolom",
+      "reset_width": "Atur ulang lebar kolom",
+      "search_columns": "Cari kolom",
+      "reset_columns": "Atur ulang",
+      "filter_pending": "{{action}} (cari di basis data dengan nilai tertunda)",
       "selected": "{{count}} selected"
     },
     "library": {
@@ -2126,7 +2136,20 @@
       "clean": "Rapi",
       "engine": "Mesin & PRAGMA",
       "no_tables": "Basis data ini belum memiliki tabel.",
-      "integrity_check": "Pemeriksaan Integritas"
+      "integrity_check": "Pemeriksaan Integritas",
+      "journal_mode": "Mode jurnal",
+      "foreign_keys": "Kunci asing",
+      "page_size": "Ukuran halaman",
+      "page_count": "Jumlah halaman",
+      "encoding": "Pengodean",
+      "busy_timeout": "Batas tunggu",
+      "schema_version": "Versi skema"
+    },
+    "pagination": {
+      "rows_per_page": "Baris per halaman",
+      "jump_to_page": "Ke halaman",
+      "first_page": "Pertama",
+      "last_page": "Terakhir"
     }
   }
 }

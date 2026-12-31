@@ -192,7 +192,8 @@
       "help": "Yardım ve Hakkında",
       "keybindings": "Tuş Atamaları",
       "graphics": "Grafikler",
-      "network": "Ağ ve Erişim"
+      "network": "Ağ ve Erişim",
+      "themes": "Temalar"
     },
     "vault": {
       "title": "Kimlik Kasası",
@@ -985,10 +986,13 @@
       "command_bar_focus_handoff_advanced": "Özel komutlar",
       "command_bar_focus_handoff_advanced_hint": "Yukarıda listelenmeyen yürütülebilir adları boşluk veya virgülle ayırarak ekleyin.",
       "command_marks": "Komut İşaretleri",
+      "command_marks_highlight": "Komut aralıklarını vurgula",
+      "command_marks_detect": "Komut sınırlarını otomatik algıla",
+      "command_marks_detect_hint": "Kabuk tümleştirmesi yoksa komutlar terminal girdisi ve yankısından belirlenir. Sonuçlar hatalı olabilir.",
       "command_marks_hint": "Üzerine gelindiğinde veya seçildiğinde komut aralıklarını vurgular.",
-      "command_folding": "Komut katlama",
-      "command_folding_hint": "Tamamlanan komut çıktısını daraltmak için solda düğmeler gösterir. Bir karakter sütunu kullanır.",
-      "command_marks_hover_actions": "Üzerine Gelme Eylemleri",
+      "command_folding": "Komut kılavuz çizgilerini göster",
+      "command_folding_hint": "Komut aralıklarını solda göster. Çıktıyı daraltmak veya genişletmek için tıklayın.",
+      "command_marks_hover_actions": "Komut işlem çubuğunu göster",
       "command_marks_hover_actions_hint": "Seçili komutun yanında çıktıyı kopyala ve daralt eylemlerini gösterir.",
       "gpu_canvas_experiments": "WebGPU tuval deneyleri",
       "gpu_canvas_experiments_hint": "Deneysel GPU destekli görselleştirmeler. Terminal işleyicisinin yerini almaz.",
@@ -1050,7 +1054,12 @@
       "session_log_size_limit_policy": "En Büyük Dosya Boyutuna Ulaşıldığında",
       "session_log_size_limit_policy_hint": "Etkin dosya boyut sınırına ulaştığında kaydı durdurun veya otomatik olarak numaralandırılmış yeni bir .log dosyasına bölün.",
       "session_log_size_limit_policy_stop": "Kaydı Durdur",
-      "session_log_size_limit_policy_rotate": "Yeni Dosyaya Böl"
+      "session_log_size_limit_policy_rotate": "Yeni Dosyaya Böl",
+      "font_custom": "Özel yazı tipi yığını...",
+      "font_group_builtin": "Yerleşik",
+      "font_group_system": "Sistem yazı tipleri",
+      "font_search_placeholder": "Yazı tipi ara...",
+      "font_no_matches": "Eşleşen yazı tipi yok"
     },
     "appearance": {
       "mode": "Görünüm modu",
@@ -2791,6 +2800,13 @@
       "testing": "Test ediliyor...",
       "test_success": "{{elapsed}} ms içinde bağlandı",
       "test_error": "Test başarısız: {{error}}"
+    },
+    "themes": {
+      "title": "Temalar",
+      "description": "Uygulama ve terminal renk temalarını inceleyin, önizleyin ve özelleştirin.",
+      "filter_all": "Tümü",
+      "match_app": "Uygulamayla Eşle",
+      "empty_custom": "Henüz özel tema yok."
     }
   },
   "terminal": {

@@ -194,7 +194,8 @@
       "help": "Справка и о программе",
       "keybindings": "Горячие клавиши",
       "graphics": "Графика",
-      "network": "Сеть и доступ"
+      "network": "Сеть и доступ",
+      "themes": "Темы"
     },
     "vault": {
       "title": "Хранилище учётных данных",
@@ -989,10 +990,13 @@
       "command_bar_focus_handoff_advanced": "Свои команды",
       "command_bar_focus_handoff_advanced_hint": "Добавьте имена исполняемых файлов через пробел или запятую.",
       "command_marks": "Маркеры команд",
+      "command_marks_highlight": "Подсвечивать блоки команд",
+      "command_marks_detect": "Определять границы команд",
+      "command_marks_detect_hint": "Без интеграции с оболочкой команды определяются по вводу и его эху в терминале. Возможны ошибки.",
       "command_marks_hint": "Подсвечивать диапазоны команд при наведении или выделении.",
-      "command_folding": "Сворачивание команд",
-      "command_folding_hint": "Показывать слева кнопки для сворачивания вывода завершённых команд. Занимает один столбец.",
-      "command_marks_hover_actions": "Действия при наведении",
+      "command_folding": "Показывать линии блоков команд",
+      "command_folding_hint": "Показывать границы слева. Нажмите, чтобы свернуть или развернуть вывод.",
+      "command_marks_hover_actions": "Показывать панель действий команды",
       "command_marks_hover_actions_hint": "Показывать кнопки копирования и сворачивания вывода рядом с выбранной командой.",
       "gpu_canvas_experiments": "Эксперименты WebGPU canvas",
       "gpu_canvas_experiments_hint": "Экспериментальные визуализации на GPU. Не заменяют рендерер терминала.",
@@ -1054,7 +1058,12 @@
       "session_log_size_limit_policy": "При достижении макс. размера файла",
       "session_log_size_limit_policy_hint": "Остановить запись или автоматически разбить на новый пронумерованный файл .log.",
       "session_log_size_limit_policy_stop": "Остановить запись",
-      "session_log_size_limit_policy_rotate": "Разбить на новый файл"
+      "session_log_size_limit_policy_rotate": "Разбить на новый файл",
+      "font_custom": "Пользовательский стек шрифтов...",
+      "font_group_builtin": "Встроенные",
+      "font_group_system": "Системные шрифты",
+      "font_search_placeholder": "Поиск шрифтов...",
+      "font_no_matches": "Шрифты не найдены"
     },
     "appearance": {
       "mode": "Режим оформления",
@@ -2858,6 +2867,13 @@
       "testing": "Проверка...",
       "test_success": "Подключено за {{elapsed}} мс",
       "test_error": "Ошибка проверки: {{error}}"
+    },
+    "themes": {
+      "title": "Темы",
+      "description": "Просмотр, предпросмотр и настройка цветовых тем приложения и терминала.",
+      "filter_all": "Все",
+      "match_app": "Как в приложении",
+      "empty_custom": "Пользовательских тем пока нет."
     }
   },
   "terminal": {

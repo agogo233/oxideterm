@@ -51,6 +51,13 @@ pub(super) enum CommandBlockCopy {
     CommandAndOutput,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum CommandCopyFeedback {
+    Copied,
+    NoOutput,
+    Failed,
+}
+
 // Bound stale frames under continuous output when the parser repeatedly wins the lock.
 const MAX_SNAPSHOT_DEFER_DURATION: std::time::Duration = std::time::Duration::from_millis(32);
 
@@ -498,7 +505,22 @@ impl Render for TerminalPane {
         {
             self.clear_terminal_hover(cx);
         }
+        if self.mark_window.inference.retry {
+            self.refresh_inference(self.render_mode);
+            if self.mark_window.inference.retry {
+                self.render_retry.set(true);
+            }
+        }
         self.refresh_command_folding();
+        if self.pending_search_reveal == Some(super::SearchReveal::Selected)
+            && !self.command_folding.deferred
+            && !self.command_grid_pending()
+            && self.search_task.is_none()
+            && self.search_cache.is_some()
+        {
+            self.pending_search_reveal = None;
+            self.scroll_to_selected_search_match(cx);
+        }
         self.refresh_long_line_view();
         let now = Instant::now();
         let _ = self.advance_smooth_scroll_animation(now);
@@ -522,9 +544,17 @@ impl Render for TerminalPane {
         let (mut snapshot, smooth_scroll_y_offset, viewport_rows) =
             self.render_snapshot_for_smooth_scroll();
         let smooth_scroll_y_offset = window.pixel_snap(smooth_scroll_y_offset);
-        self.refresh_visible_command_marks(&snapshot);
+        if !self.command_folding.deferred {
+            self.refresh_visible_command_marks(&snapshot);
+        }
         if let Some((id, part)) = self.mark_window.pending_copy.take() {
-            self.try_copy_command_block(&id, part, cx);
+            self.copy_command_block(&id, part, true, cx);
+        } else if self.mark_window.copy_feedback.is_some()
+            && self
+                .command_copy_target(self.selected_command_mark_id.as_deref())
+                .is_none()
+        {
+            self.mark_window.copy_feedback = None;
         }
         if let Some(settled) = dilation_settle_row {
             let next = settled.saturating_add(super::THEME_DILATION_SETTLE_ROWS_PER_FRAME);
@@ -986,16 +1016,19 @@ impl Render for TerminalPane {
                     })
             })
         });
+        // Keep the guides from the displayed frame. Hit testing stays gated
+        // on the live command coordinates being ready.
+        let show_annotations =
+            self.command_folding.deferred || self.command_actions_available(terminal_mode);
         let command_mark_ui_visible =
             command_mark_ui_available(self.settings.command_marks_enabled, terminal_mode)
-                && self.command_actions_available(terminal_mode);
-        let command_actions_visible = self.command_actions_available(terminal_mode);
-        let selected_command_mark_id = if command_actions_visible {
+                && show_annotations;
+        let selected_command_mark_id = if show_annotations {
             self.selected_command_mark_id.clone()
         } else {
             None
         };
-        let hovered_command_mark_id = if command_actions_visible {
+        let hovered_command_mark_id = if show_annotations {
             self.hovered_command_mark_id.clone()
         } else {
             None
@@ -1092,7 +1125,7 @@ impl Render for TerminalPane {
         .precomputed_search_matches()
         .selection_highlight_query(selection_highlight_query)
         .command_annotations(
-            if command_actions_visible {
+            if show_annotations {
                 self.command_marks_render_cache.clone()
             } else {
                 Arc::from([])
@@ -1415,15 +1448,28 @@ impl Render for TerminalPane {
                         .into_any_element()
                 }
             })
-            .when(
-                self.command_actions_available(terminal_mode)
-                    && self.settings.command_marks_show_hover_actions,
-                |pane| {
-                    pane.when_some(self.selected_command_mark(), |pane, mark| {
-                        pane.child(self.render_command_mark_actions(mark, cx))
+            .when(self.selected_command_mark_id.is_some(), |pane| {
+                // The copy popup owns outside clicks while it is above the toolbar.
+                let copying = self.context_menu.as_ref().is_some_and(|m| m.command_copy);
+                if self.command_actions_available(terminal_mode)
+                    && self.settings.command_marks_show_hover_actions
+                    && let Some(mark) = self.selected_command_mark()
+                {
+                    pane.child(
+                        self.render_command_mark_actions(mark, cx)
+                            .when(!copying, |bar| {
+                                bar.on_mouse_down_out(
+                                    cx.listener(Self::dismiss_command_mark_outside),
+                                )
+                            }),
+                    )
+                } else {
+                    pane.when(!copying, |pane| {
+                        pane.capture_any_mouse_down(cx.listener(Self::dismiss_command_mark_outside))
+                            .on_mouse_down_out(cx.listener(Self::dismiss_command_mark_outside))
                     })
-                },
-            );
+                }
+            });
         // A menu or toolbar can miss the lock even when the grid is clean.
         if self.render_retry.get() && self.is_presented() && !self.snapshot_dirty {
             window.request_animation_frame();
@@ -2992,7 +3038,7 @@ impl TerminalPane {
         if self.long_line_view_active() {
             return (snapshot, px(0.0), self.snapshot.rows);
         }
-        if !self.settings.smooth_scroll {
+        if !self.settings.smooth_scroll || self.command_folding.deferred {
             return (snapshot, px(0.0), viewport_rows);
         }
 
@@ -3194,8 +3240,14 @@ impl TerminalPane {
         let select_command_mark_id = command_mark_id.clone();
         let copy_command_mark_id = command_mark_id;
         let fold_action = menu.command_mark_id.as_deref().and_then(|id| {
-            self.command_fold_action(id)
-                .map(|label| (id.to_string(), label))
+            let collapsed = self.command_fold_state(id)?;
+            let labels = &self.preferences.command_selection_labels;
+            let label = if collapsed {
+                &labels.expand_output
+            } else {
+                &labels.collapse_output
+            };
+            Some((id.to_string(), label.clone()))
         });
         let insert_target = menu.target;
         let replace_target = menu.target;
@@ -3206,6 +3258,7 @@ impl TerminalPane {
         let mut clamped_main_position: Option<gpui::Point<gpui::Pixels>> = None;
         let popup = if menu.command_copy {
             self.render_command_copy_menu(menu.command_mark_id.as_deref(), cx)
+                .on_mouse_down_out(cx.listener(Self::dismiss_command_mark_outside))
         } else if let Some(trigger) = menu.trigger.as_ref() {
             let trigger_menu_width = oxideterm_gpui_ui::estimate_menu_width(
                 tokens,
@@ -4355,6 +4408,7 @@ edit:Some(self.render_terminal_context_submenu_trigger(
         let window = self.physical_mark_window(snapshot);
         self.marks_overlapping(window.clone()).find(|mark| {
             mark.command_id == selected_id
+                && self.command_header_visible(mark)
                 && self.selectable_command_mark_end_line(mark) >= window.start
         })
     }
@@ -4949,11 +5003,12 @@ edit:Some(self.render_terminal_context_submenu_trigger(
         &self,
         mark: &TerminalCommandMark,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> gpui::Div {
         let action_top = self.command_mark_action_top(mark);
-        let fold_action = self
-            .command_fold_action(&mark.command_id)
-            .map(|label| (mark.command_id.clone(), label));
+        let start = self.mark_start(mark);
+        let labels = &self.preferences.command_selection_labels;
+        let can_copy = mark.can_copy_output() || mark.copyable_command().is_some();
+        let fold_state = self.command_fold_state(&mark.command_id);
         let tokens = &self.theme.tokens;
         let theme = tokens.ui;
         let modern = tokens.is_modern_shell();
@@ -4969,11 +5024,13 @@ edit:Some(self.render_terminal_context_submenu_trigger(
         };
         let divider_color = oxideterm_gpui_ui::hairline_divider_color(tokens, false);
         let bg = rgba((theme.bg_elevated << 8) | if theme.is_light() { 0xf2 } else { 0xeb });
+        let divider = || div().w(px(1.0)).h(px(12.0)).mx(px(1.0)).bg(divider_color);
 
         div()
             .absolute()
             .top(px(action_top))
             .right(px(10.0))
+            .max_w(relative(0.95))
             .h(px(26.0))
             .p(px(2.0))
             .flex()
@@ -4987,8 +5044,30 @@ edit:Some(self.render_terminal_context_submenu_trigger(
                 bar.backdrop_blur(px(10.0))
             })
             .shadow(oxideterm_gpui_ui::theme_overlay_shadow(tokens))
-            .when_some(fold_action, |actions, (id, label)| {
-                let collapsed = label == self.preferences.command_selection_labels.expand_output;
+            .child(self.render_command_navigation_button(
+                "command-previous",
+                "lucide/arrow-up.svg",
+                &labels.previous_command,
+                self.previous_command_mark_id_before_line(start),
+                cx,
+            ))
+            .child(self.render_command_navigation_button(
+                "command-next",
+                "lucide/arrow-down.svg",
+                &labels.next_command,
+                self.next_command_mark_id_after_line(start),
+                cx,
+            ))
+            .when(can_copy, |actions| actions.child(divider()))
+            .when_some(fold_state, |actions, collapsed| {
+                let id = mark.command_id.clone();
+                let label = if collapsed {
+                    self.preferences.i18n.t("terminal.command_selection.expand")
+                } else {
+                    self.preferences
+                        .i18n
+                        .t("terminal.command_selection.collapse")
+                };
                 actions
                     .child(
                         self.render_command_mark_button(label, collapsed)
@@ -5001,10 +5080,55 @@ edit:Some(self.render_terminal_context_submenu_trigger(
                                 }),
                             ),
                     )
-                    .child(div().w(px(1.0)).h(px(12.0)).mx(px(1.0)).bg(divider_color))
+                    .child(divider())
             })
-            .child(self.render_command_copy_button(mark, cx))
-            .into_any_element()
+            .when(can_copy, |actions| {
+                actions.child(self.render_command_copy_button(mark, cx))
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    }
+
+    fn render_command_navigation_button(
+        &self,
+        id: &'static str,
+        icon: &'static str,
+        label: &str,
+        target: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let tokens = self.theme.tokens;
+        let label = label.to_owned();
+        icon_button(
+            &tokens,
+            gpui::svg()
+                .path(icon)
+                .size(px(12.0))
+                .text_color(rgb(tokens.ui.text_muted))
+                .into_any_element(),
+            IconButtonOptions {
+                disabled: target.is_none(),
+                ..IconButtonOptions::opaque_toolbar(20.0, ButtonRadius::Sm)
+            },
+        )
+        .debug_selector(|| id.into())
+        .id(id)
+        .flex_none()
+        .role(gpui::Role::Button)
+        .aria_label(label.clone())
+        .tooltip(move |_, cx| {
+            oxideterm_gpui_ui::tooltip::tooltip_view(tokens, label.clone(), None, cx)
+        })
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+                if let Some(id) = &target {
+                    this.jump_to_command_mark(id.clone(), cx);
+                }
+            }),
+        )
+        .into_any_element()
     }
 
     fn render_command_copy_button(
@@ -5023,6 +5147,28 @@ edit:Some(self.render_terminal_context_submenu_trigger(
         };
         let output_id = mark.command_id.clone();
         let menu_id = mark.command_id.clone();
+        let feedback = self
+            .mark_window
+            .copy_feedback
+            .as_ref()
+            .map(|(status, _)| *status);
+        let (icon, title, feedback_color) = match feedback {
+            Some(CommandCopyFeedback::Copied) => {
+                ("lucide/check.svg", &labels.copied, Some(theme.success))
+            }
+            Some(CommandCopyFeedback::NoOutput) => (
+                "lucide/minus.svg",
+                &labels.no_output,
+                Some(theme.text_muted),
+            ),
+            Some(CommandCopyFeedback::Failed) => (
+                "lucide/alert-circle.svg",
+                &labels.copy_failed,
+                Some(theme.error),
+            ),
+            None if !mark.can_copy_output() => ("lucide/copy.svg", &labels.copy_command, None),
+            None => ("lucide/copy.svg", &labels.copy_title, None),
+        };
         let hover = if modern {
             oxideterm_gpui_ui::control_soft_hover_color(tokens)
         } else {
@@ -5033,7 +5179,8 @@ edit:Some(self.render_terminal_context_submenu_trigger(
             .debug_selector(|| "command-copy-output".into())
             .id("command-copy-output")
             .role(gpui::Role::Button)
-            .aria_label(labels.copy_title.clone())
+            .aria_label(title.clone())
+            .min_w(px(0.0))
             .h_full()
             .px(px(7.0))
             .rounded_l(px(inner_radius))
@@ -5044,26 +5191,35 @@ edit:Some(self.render_terminal_context_submenu_trigger(
             .whitespace_nowrap()
             .text_size(px(11.0))
             .font_weight(gpui::FontWeight::MEDIUM)
-            .text_color(rgb(theme.text))
+            .text_color(rgb(feedback_color.unwrap_or(theme.text)))
             .hover(move |button| button.bg(hover))
             .child(
                 gpui::svg()
-                    .path("lucide/copy.svg")
+                    .path(icon)
                     .size(px(11.5))
-                    .text_color(rgb(theme.text_muted)),
+                    .text_color(rgb(feedback_color.unwrap_or(theme.text_muted))),
             )
-            .child(labels.copy.clone())
+            .child(div().truncate().child(labels.copy.clone()))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
                     window.prevent_default();
                     cx.stop_propagation();
-                    this.copy_command_block(&output_id, CommandBlockCopy::Output, cx);
+                    let part = if this
+                        .mark_by_id(&output_id)
+                        .is_some_and(|m| m.can_copy_output())
+                    {
+                        CommandBlockCopy::Output
+                    } else {
+                        CommandBlockCopy::Command
+                    };
+                    this.copy_command_block(&output_id, part, false, cx);
                 }),
             );
         let options = div()
             .debug_selector(|| "command-copy-options".into())
             .id("command-copy-options")
+            .flex_none()
             .role(gpui::Role::Button)
             .aria_label(labels.copy_options.clone())
             .aria_expanded(
@@ -5104,6 +5260,7 @@ edit:Some(self.render_terminal_context_submenu_trigger(
             );
         div()
             .h_full()
+            .min_w(px(0.0))
             .flex()
             .items_center()
             .child(copy)
@@ -5147,11 +5304,12 @@ edit:Some(self.render_terminal_context_submenu_trigger(
                 self.render_terminal_context_menu_item(
                     icon,
                     label.clone(),
-                    mark.is_none() || (part != CommandBlockCopy::Output && !has_command),
+                    mark.is_none_or(|m| part != CommandBlockCopy::Command && !m.can_copy_output())
+                        || (part != CommandBlockCopy::Output && !has_command),
                     move |this, _, _, cx| {
                         this.dismiss_terminal_context_menu(cx);
                         if let Some(id) = id.as_deref() {
-                            this.copy_command_block(id, part, cx);
+                            this.copy_command_block(id, part, false, cx);
                         }
                     },
                     cx,
@@ -5176,6 +5334,7 @@ edit:Some(self.render_terminal_context_submenu_trigger(
         };
         div()
             .h_full()
+            .min_w(px(0.0))
             .px(px(7.0))
             .rounded(px(inner_radius))
             .flex()
@@ -5197,7 +5356,7 @@ edit:Some(self.render_terminal_context_submenu_trigger(
                     .size(px(11.5))
                     .text_color(rgb(theme.text_muted)),
             )
-            .child(label)
+            .child(div().truncate().child(label))
     }
 
     fn command_mark_action_top(&self, mark: &TerminalCommandMark) -> f32 {
@@ -5240,57 +5399,81 @@ edit:Some(self.render_terminal_context_submenu_trigger(
         })
     }
 
-    fn copy_command_block(&mut self, id: &str, part: CommandBlockCopy, cx: &mut Context<Self>) {
+    fn copy_command_block(
+        &mut self,
+        id: &str,
+        part: CommandBlockCopy,
+        retry: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.mark_window.pending_copy = None;
-        if !self.try_copy_command_block(id, part, cx) {
-            // Resolve the same ID once more after queued trim/close events.
-            self.mark_window.pending_copy = Some((id.to_owned(), part));
+        self.mark_window.copy_feedback = None;
+        let Some(mark) = self.command_copy_target(Some(id)) else {
+            return;
+        };
+        let status = match self.try_copy_command_block(mark, part, cx) {
+            Some(status) => status,
+            None if !retry => {
+                // Resolve the same ID once more after queued trim/close events.
+                self.mark_window.pending_copy = Some((id.to_owned(), part));
+                cx.notify();
+                return;
+            }
+            None => CommandCopyFeedback::Failed,
+        };
+        let timer = cx.spawn(async move |pane, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(1500))
+                .await;
+            let _ = pane.update(cx, |pane, cx| {
+                pane.mark_window.copy_feedback = None;
+                cx.notify();
+            });
+        });
+        self.mark_window.copy_feedback = Some((status, timer));
+        if !retry {
             cx.notify();
         }
     }
 
     fn try_copy_command_block(
         &self,
-        id: &str,
+        mark: &TerminalCommandMark,
         part: CommandBlockCopy,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) -> Option<CommandCopyFeedback> {
         // Resolve the physical range at click time, including output that
         // arrived or was reflowed while the menu was open.
-        let Some(mark) = self.command_copy_target(Some(id)) else {
-            return true;
-        };
         let command = if part == CommandBlockCopy::Output {
             None
         } else {
             let Some(command) = mark.copyable_command() else {
-                return true;
+                return Some(CommandCopyFeedback::Failed);
             };
             if part == CommandBlockCopy::Command {
                 cx.write_to_clipboard(ClipboardItem::new_string(command.to_owned()));
-                return true;
+                return Some(CommandCopyFeedback::Copied);
             }
             Some(command)
         };
         let mut adjusted;
-        let mark = if self.mark_window.origin == 0 {
-            mark
-        } else {
+        let mark = if self.mark_window.origin != 0 {
             adjusted = mark.clone();
             if !adjusted.trim_history(self.mark_window.origin) {
-                return true;
+                return Some(CommandCopyFeedback::Failed);
             }
             &adjusted
-        };
-        if let Some(text) = self
-            .try_render_session()
-            .and_then(|session| session.try_command_output(mark, command))
-        {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
-            true
         } else {
-            false
+            mark
+        };
+        let text = self
+            .try_render_session()?
+            .try_command_output(mark, command)?;
+        if text.is_empty() {
+            return Some(CommandCopyFeedback::NoOutput);
         }
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        Some(CommandCopyFeedback::Copied)
     }
 
     fn render_kitty_file_transmission_confirm(

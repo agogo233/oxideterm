@@ -1787,7 +1787,8 @@
       "empty": "Gösterilecek tablo yok",
       "tables_count": "{{count}} tablo",
       "relations_count": "{{count}} ilişki",
-      "double_click_hint": "Tabloyu açmak için çift tıklayın"
+      "double_click_hint": "Tabloyu açmak için çift tıklayın",
+      "auto_layout": "Otomatik düzen"
     },
     "search": {
       "title": "Genel arama",
@@ -2071,6 +2072,15 @@
     },
     "grid": {
       "counts": "Grid",
+      "discard_confirm": "Bekleyen değişiklikler ({{count}}) silinsin mi?",
+      "mark_delete": "Silmek için işaretle",
+      "unmark_delete": "Silme işaretini kaldır",
+      "copy_selection": "Seçimi kopyala",
+      "select_column": "Sütunu seç",
+      "reset_width": "Sütun genişliğini sıfırla",
+      "search_columns": "Sütun ara",
+      "reset_columns": "Sıfırla",
+      "filter_pending": "{{action}} (veritabanında bekleyen değerle ara)",
       "selected": "{{count}} selected"
     },
     "library": {
@@ -2126,7 +2136,20 @@
       "clean": "Temiz",
       "engine": "Motor ve PRAGMA",
       "no_tables": "Bu veritabanında henüz tablo yok.",
-      "integrity_check": "Bütünlük Denetimi"
+      "integrity_check": "Bütünlük Denetimi",
+      "journal_mode": "Günlük modu",
+      "foreign_keys": "Yabancı anahtarlar",
+      "page_size": "Sayfa boyutu",
+      "page_count": "Sayfa sayısı",
+      "encoding": "Kodlama",
+      "busy_timeout": "Meşgul zaman aşımı",
+      "schema_version": "Şema sürümü"
+    },
+    "pagination": {
+      "rows_per_page": "Sayfa başına satır",
+      "jump_to_page": "Sayfaya git",
+      "first_page": "İlk",
+      "last_page": "Son"
     }
   }
 }

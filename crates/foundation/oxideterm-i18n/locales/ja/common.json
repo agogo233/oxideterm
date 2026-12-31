@@ -1787,7 +1787,8 @@
       "empty": "表示するテーブルがありません",
       "tables_count": "テーブル数：{{count}}",
       "relations_count": "リレーション数：{{count}}",
-      "double_click_hint": "テーブルをダブルクリックすると開きます"
+      "double_click_hint": "テーブルをダブルクリックすると開きます",
+      "auto_layout": "自動整列"
     },
     "search": {
       "title": "データベース内を検索",
@@ -2071,6 +2072,15 @@
     },
     "grid": {
       "counts": "Grid",
+      "discard_confirm": "保留中の変更（{{count}} 件）を破棄しますか？",
+      "mark_delete": "削除予定にする",
+      "unmark_delete": "削除予定を解除",
+      "copy_selection": "選択範囲をコピー",
+      "select_column": "列全体を選択",
+      "reset_width": "列幅をリセット",
+      "search_columns": "列名を検索",
+      "reset_columns": "リセット",
+      "filter_pending": "{{action}}（未確定の値で DB を検索）",
       "selected": "{{count}} selected"
     },
     "library": {
@@ -2126,7 +2136,20 @@
       "clean": "最適",
       "engine": "エンジンと PRAGMA",
       "no_tables": "このデータベースにはまだテーブルがありません。",
-      "integrity_check": "整合性チェック"
+      "integrity_check": "整合性チェック",
+      "journal_mode": "ジャーナルモード",
+      "foreign_keys": "外部キー",
+      "page_size": "ページサイズ",
+      "page_count": "ページ数",
+      "encoding": "エンコーディング",
+      "busy_timeout": "ビジータイムアウト",
+      "schema_version": "スキーマバージョン"
+    },
+    "pagination": {
+      "rows_per_page": "1ページの行数",
+      "jump_to_page": "ページへ移動",
+      "first_page": "最初",
+      "last_page": "最後"
     }
   }
 }

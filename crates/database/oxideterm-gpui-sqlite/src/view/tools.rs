@@ -1,18 +1,26 @@
 // Copyright (C) 2026 AnalyseDeCircuit
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::SqliteWorkbenchView;
+use super::{
+    SqliteWorkbenchView, dialog_card, dialog_overlay, modals::control_radius, popover_surface,
+    select_trigger,
+};
 use crate::session::{
-    CodegenModalState, CompareModalMode, CompareModalState, GlobalSearchModalState,
+    CodegenModalState, CompareModalMode, CompareModalState, DropdownTarget, GlobalSearchModalState,
     GlobalSearchMode, MockModalState, SqliteTabSession,
 };
 use gpui::{prelude::*, *};
 use oxideterm_gpui_ui::{
     ScrollableElement, StatusPillOptions, StatusTone,
     button::{ButtonTone, button},
+    checkbox,
+    form_field::form_field,
     icons::LucideIcon,
-    status_pill, surface,
+    motion, segmented_control, status_pill, surface,
 };
+
+const SQLITE_SEARCH_MODE_SELECTOR_ID: &str = "sqlite-search-mode";
+const SQLITE_COMPARE_MODE_SELECTOR_ID: &str = "sqlite-compare-mode";
 use oxideterm_i18n::I18n;
 use oxideterm_sqlite::{
     CodegenTarget, DiffKind, GlobalSearchMatchKind, MockPreset, RowDiffKind, SqliteOpenMode,
@@ -41,48 +49,6 @@ fn compare_rows(state: &ListState, render: impl Fn(usize) -> AnyElement + 'stati
             .size_full(),
         )
         .child(bar)
-        .into_any_element()
-}
-
-fn modal_radius(tokens: &ThemeTokens) -> f32 {
-    if tokens.is_modern_shell() {
-        tokens.radii.modern_modal()
-    } else {
-        tokens.radii.lg
-    }
-}
-
-fn control_radius(tokens: &ThemeTokens) -> f32 {
-    if tokens.is_modern_shell() {
-        tokens.radii.modern_scaled(8.0, 12.0)
-    } else {
-        tokens.radii.sm
-    }
-}
-
-fn card_surface(tokens: &ThemeTokens) -> Hsla {
-    rgb(tokens.ui.bg_panel).into()
-}
-
-fn modal_backdrop(
-    id: (&'static str, u64),
-    card: Div,
-    on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
-) -> AnyElement {
-    div()
-        .id(id)
-        .absolute()
-        .inset_0()
-        .bg(rgba(0x00000066))
-        .flex()
-        .items_center()
-        .justify_center()
-        .p_6()
-        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-            on_dismiss(window, cx);
-            cx.stop_propagation();
-        })
-        .child(card.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
         .into_any_element()
 }
 
@@ -189,8 +155,6 @@ impl SqliteWorkbenchView {
         let theme = tokens.ui;
         let tab_id = self.tab_id;
         let entity = self.entity.clone();
-        let close_entity = entity.clone();
-        let border = surface::control_border_color(tokens);
         let hairline = surface::hairline_divider_color(tokens, false);
         let hover_bg = surface::control_soft_hover_color(tokens);
         let is_rw = session.mode() == SqliteOpenMode::ReadWrite;
@@ -237,21 +201,15 @@ impl SqliteWorkbenchView {
                 )
         };
 
-        let menu = div()
+        let menu = popover_surface(tokens)
             .absolute()
             .top(px(40.0))
             .right(px(12.0))
             .w(px(236.0))
             .p(px(5.0))
-            .rounded(px(control_radius(tokens)))
-            .border_1()
-            .border_color(border)
-            .bg(card_surface(tokens))
-            .shadow_lg()
             .flex()
             .flex_col()
             .gap(px(1.0))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(item(
                 "sqlite-tool-er",
                 LucideIcon::GitFork,
@@ -273,7 +231,7 @@ impl SqliteWorkbenchView {
             .child(div().h(px(1.0)).my(px(3.0)).bg(hairline))
             .child(item(
                 "sqlite-tool-schema-diff",
-                LucideIcon::FileCode,
+                LucideIcon::GitCompareArrows,
                 i18n.t("sqlite.tools.schema_diff"),
                 Box::new(move |s, cx| {
                     s.open_compare_modal(tab_id, CompareModalMode::SchemaDiff, cx)
@@ -281,7 +239,7 @@ impl SqliteWorkbenchView {
             ))
             .child(item(
                 "sqlite-tool-data-cmp",
-                LucideIcon::Table,
+                LucideIcon::TableProperties,
                 i18n.t("sqlite.tools.data_compare"),
                 Box::new(move |s, cx| {
                     s.open_compare_modal(tab_id, CompareModalMode::DataCompare, cx)
@@ -289,7 +247,7 @@ impl SqliteWorkbenchView {
             ))
             .child(item(
                 "sqlite-tool-transfer",
-                LucideIcon::Download,
+                LucideIcon::ArrowLeftRight,
                 i18n.t("sqlite.tools.transfer"),
                 Box::new(move |s, cx| s.open_compare_modal(tab_id, CompareModalMode::Transfer, cx)),
             ))
@@ -315,19 +273,13 @@ impl SqliteWorkbenchView {
                 ))
             });
 
-        div()
-            .id(("sqlite-tools-backdrop", tab_id.0))
-            .absolute()
-            .inset_0()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |_, _, _, cx| {
-                    close_entity.update(cx, |s, cx| s.toggle_tools_menu(tab_id, cx));
-                    cx.stop_propagation();
-                }),
-            )
-            .child(menu)
-            .into_any_element()
+        motion::popover_zoom_enter(
+            tokens,
+            ("sqlite-tools-popover", tab_id.0),
+            self.popover(menu, crate::state::Popover::Tools),
+            -6.0,
+            point(0.92, 0.0),
+        )
     }
 
     pub(super) fn render_global_search_modal(
@@ -350,45 +302,65 @@ impl SqliteWorkbenchView {
         let data_e = entity.clone();
         let run_e = entity.clone();
 
+        let active_search_idx = usize::from(modal.mode == GlobalSearchMode::Data);
+        let prev_search_idx = self
+            .user_motion
+            .previous_index_for(SQLITE_SEARCH_MODE_SELECTOR_ID, active_search_idx)
+            .unwrap_or(active_search_idx)
+            .min(1);
+        let search_transitioning = self
+            .user_motion
+            .is_active_for(SQLITE_SEARCH_MODE_SELECTOR_ID, active_search_idx);
+        let search_indicator = segmented_control::selection_indicator(
+            tokens,
+            SQLITE_SEARCH_MODE_SELECTOR_ID,
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .w(relative(0.5))
+                .rounded(px(tokens.radii.xs))
+                .bg(rgb(theme.bg_card)),
+            prev_search_idx as f32 * 0.5,
+            active_search_idx as f32 * 0.5,
+            search_transitioning,
+        );
         let mode_btn = |id: &'static str,
                         label: String,
                         active: bool,
                         target: GlobalSearchMode,
+                        idx: usize,
                         e: Entity<crate::state::SqliteWorkbenchEntity>| {
             div()
                 .id((id, tab_id.0))
-                .h(px(26.0))
+                .relative()
+                .h(px(24.0))
                 .px(px(10.0))
-                .rounded(px(tokens.radii.sm))
-                .border_1()
-                .border_color(if active {
-                    surface::color_with_alpha(theme.accent, 0x77)
-                } else {
-                    border
-                })
-                .bg(if active {
-                    surface::color_with_alpha(theme.accent, 0x1e)
-                } else {
-                    surface::control_soft_fill_color(tokens)
-                })
-                .hover(move |s| if active { s } else { s.bg(hover_bg) })
+                .rounded(px(tokens.radii.xs))
                 .cursor_pointer()
                 .flex()
                 .items_center()
+                .justify_center()
                 .text_size(px(tokens.metrics.ui_text_xs))
                 .font_weight(if active {
-                    FontWeight::SEMIBOLD
+                    FontWeight::MEDIUM
                 } else {
                     FontWeight::NORMAL
                 })
                 .text_color(if active {
-                    rgb(theme.accent)
+                    rgb(theme.text_heading)
                 } else {
-                    rgb(theme.text)
+                    rgb(theme.text_muted)
                 })
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |_, _, _, cx| {
+                    cx.listener(move |this, _, _, cx| {
+                        this.user_motion.begin_with_previous_index(
+                            SQLITE_SEARCH_MODE_SELECTOR_ID,
+                            Some(active_search_idx),
+                            idx,
+                            None,
+                        );
                         e.update(cx, |s, cx| s.set_global_search_mode(tab_id, target, cx));
                         cx.stop_propagation();
                     }),
@@ -506,22 +478,21 @@ impl SqliteWorkbenchView {
                                 .font_family(mono_font.clone())
                                 .text_size(px(tokens.metrics.ui_text_2xs))
                                 .text_color(rgb(theme.text_muted))
-                                .child(hit.snippet.clone()),
+                                .child(if oxideterm_gpui_ui::privacy_mode_enabled() {
+                                    oxideterm_gpui_ui::redact_sensitive_text(
+                                        &hit.snippet,
+                                        true,
+                                        true,
+                                    )
+                                } else {
+                                    hit.snippet.clone()
+                                }),
                         ),
                 );
             }
         }
 
-        let card = div()
-            .w(px(620.0))
-            .max_w_full()
-            .rounded(px(modal_radius(tokens)))
-            .border_1()
-            .border_color(border)
-            .bg(card_surface(tokens))
-            .shadow_lg()
-            .flex()
-            .flex_col()
+        let card = dialog_card(tokens, 620.0)
             .child(modal_header(
                 i18n.t("sqlite.search.title"),
                 LucideIcon::Search,
@@ -569,23 +540,35 @@ impl SqliteWorkbenchView {
                             .justify_between()
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .child(mode_btn(
-                                        "sqlite-search-obj",
-                                        i18n.t("sqlite.search.mode_objects"),
-                                        modal.mode == GlobalSearchMode::Objects,
-                                        GlobalSearchMode::Objects,
-                                        obj_e,
-                                    ))
-                                    .child(mode_btn(
-                                        "sqlite-search-data",
-                                        i18n.t("sqlite.search.mode_data"),
-                                        modal.mode == GlobalSearchMode::Data,
-                                        GlobalSearchMode::Data,
-                                        data_e,
-                                    )),
+                                    .p(px(2.0))
+                                    .rounded(px(tokens.radii.sm))
+                                    .border_1()
+                                    .border_color(border)
+                                    .bg(surface::control_soft_fill_color(tokens))
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .grid()
+                                            .grid_cols(2)
+                                            .child(search_indicator)
+                                            .child(mode_btn(
+                                                "sqlite-search-obj",
+                                                i18n.t("sqlite.search.mode_objects"),
+                                                modal.mode == GlobalSearchMode::Objects,
+                                                GlobalSearchMode::Objects,
+                                                0,
+                                                obj_e,
+                                            ))
+                                            .child(mode_btn(
+                                                "sqlite-search-data",
+                                                i18n.t("sqlite.search.mode_data"),
+                                                modal.mode == GlobalSearchMode::Data,
+                                                GlobalSearchMode::Data,
+                                                1,
+                                                data_e,
+                                            )),
+                                    ),
                             )
                             .when(!modal.hits.is_empty(), |row| {
                                 row.child(
@@ -605,9 +588,14 @@ impl SqliteWorkbenchView {
             )
             .child(results);
 
-        modal_backdrop(("sqlite-search-modal", tab_id.0), card, move |_, cx| {
-            close_bg.update(cx, |s, cx| s.close_global_search(tab_id, cx));
-        })
+        dialog_overlay(
+            tokens,
+            ("sqlite-search-modal", tab_id.0),
+            card,
+            move |_, cx| {
+                close_bg.update(cx, |s, cx| s.close_global_search(tab_id, cx));
+            },
+        )
     }
 
     pub(super) fn render_compare_modal(
@@ -623,7 +611,6 @@ impl SqliteWorkbenchView {
         let entity = self.entity.clone();
         let border = surface::control_border_color(tokens);
         let hairline = surface::hairline_divider_color(tokens, false);
-        let hover_bg = surface::control_soft_hover_color(tokens);
         let close_bg = entity.clone();
         let close_hdr = entity.clone();
         let pick_e = entity.clone();
@@ -635,43 +622,66 @@ impl SqliteWorkbenchView {
 
         let has_sql = modal.has_sql();
 
-        let mode_chip = |id: &'static str, mode: CompareModalMode, label: String| {
+        let active_cmp_idx = match modal.mode {
+            CompareModalMode::SchemaDiff => 0,
+            CompareModalMode::DataCompare => 1,
+            CompareModalMode::Transfer => 2,
+        };
+        let prev_cmp_idx = self
+            .user_motion
+            .previous_index_for(SQLITE_COMPARE_MODE_SELECTOR_ID, active_cmp_idx)
+            .unwrap_or(active_cmp_idx)
+            .min(2);
+        let cmp_transitioning = self
+            .user_motion
+            .is_active_for(SQLITE_COMPARE_MODE_SELECTOR_ID, active_cmp_idx);
+        let cmp_indicator = segmented_control::selection_indicator(
+            tokens,
+            SQLITE_COMPARE_MODE_SELECTOR_ID,
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .w(relative(1.0 / 3.0))
+                .rounded(px(tokens.radii.xs))
+                .bg(rgb(theme.bg_card)),
+            prev_cmp_idx as f32 / 3.0,
+            active_cmp_idx as f32 / 3.0,
+            cmp_transitioning,
+        );
+        let mode_chip = |id: &'static str, mode: CompareModalMode, idx: usize, label: String| {
             let active = modal.mode == mode;
             let e = entity.clone();
             div()
                 .id((id, tab_id.0))
-                .h(px(26.0))
+                .relative()
+                .h(px(24.0))
                 .px(px(10.0))
-                .rounded(px(tokens.radii.sm))
-                .border_1()
-                .border_color(if active {
-                    surface::color_with_alpha(theme.accent, 0x77)
-                } else {
-                    border
-                })
-                .bg(if active {
-                    surface::color_with_alpha(theme.accent, 0x1e)
-                } else {
-                    surface::control_soft_fill_color(tokens)
-                })
-                .hover(move |s| if active { s } else { s.bg(hover_bg) })
+                .rounded(px(tokens.radii.xs))
                 .cursor_pointer()
                 .flex()
                 .items_center()
+                .justify_center()
                 .text_size(px(tokens.metrics.ui_text_xs))
                 .font_weight(if active {
-                    FontWeight::SEMIBOLD
+                    FontWeight::MEDIUM
                 } else {
                     FontWeight::NORMAL
                 })
                 .text_color(if active {
-                    rgb(theme.accent)
+                    rgb(theme.text_heading)
                 } else {
-                    rgb(theme.text)
+                    rgb(theme.text_muted)
                 })
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |_, _, _, cx| {
+                    cx.listener(move |this, _, _, cx| {
+                        this.user_motion.begin_with_previous_index(
+                            SQLITE_COMPARE_MODE_SELECTOR_ID,
+                            Some(active_cmp_idx),
+                            idx,
+                            None,
+                        );
                         e.update(cx, |s, cx| s.set_compare_mode(tab_id, mode, cx));
                         cx.stop_propagation();
                     }),
@@ -946,19 +956,17 @@ impl SqliteWorkbenchView {
         let target_label = modal
             .target_path
             .as_ref()
-            .map(|p| p.display().to_string())
+            .map(|p| {
+                let raw = p.display().to_string();
+                if oxideterm_gpui_ui::privacy_mode_enabled() {
+                    oxideterm_gpui_ui::mask_path(&raw)
+                } else {
+                    raw
+                }
+            })
             .unwrap_or_else(|| i18n.t("sqlite.compare.no_target"));
 
-        let card = div()
-            .w(px(680.0))
-            .max_w_full()
-            .rounded(px(modal_radius(tokens)))
-            .border_1()
-            .border_color(border)
-            .bg(card_surface(tokens))
-            .shadow_lg()
-            .flex()
-            .flex_col()
+        let card = dialog_card(tokens, 680.0)
             .child(modal_header(
                 i18n.t("sqlite.compare.title"),
                 LucideIcon::FileCode,
@@ -980,26 +988,42 @@ impl SqliteWorkbenchView {
                     .gap(px(10.0))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(mode_chip(
-                                "sqlite-cmp-schema",
-                                CompareModalMode::SchemaDiff,
-                                i18n.t("sqlite.compare.mode_schema"),
-                            ))
-                            .child(mode_chip(
-                                "sqlite-cmp-data",
-                                CompareModalMode::DataCompare,
-                                i18n.t("sqlite.compare.mode_data"),
-                            ))
-                            .child(mode_chip(
-                                "sqlite-cmp-transfer",
-                                CompareModalMode::Transfer,
-                                i18n.t("sqlite.compare.mode_transfer"),
-                            )),
+                            .self_start()
+                            .p(px(2.0))
+                            .rounded(px(tokens.radii.sm))
+                            .border_1()
+                            .border_color(border)
+                            .bg(surface::control_soft_fill_color(tokens))
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .relative()
+                                    .grid()
+                                    .grid_cols(3)
+                                    .child(cmp_indicator)
+                                    .child(mode_chip(
+                                        "sqlite-cmp-schema",
+                                        CompareModalMode::SchemaDiff,
+                                        0,
+                                        i18n.t("sqlite.compare.mode_schema"),
+                                    ))
+                                    .child(mode_chip(
+                                        "sqlite-cmp-data",
+                                        CompareModalMode::DataCompare,
+                                        1,
+                                        i18n.t("sqlite.compare.mode_data"),
+                                    ))
+                                    .child(mode_chip(
+                                        "sqlite-cmp-transfer",
+                                        CompareModalMode::Transfer,
+                                        2,
+                                        i18n.t("sqlite.compare.mode_transfer"),
+                                    )),
+                            ),
                     )
-                    .child(
+                    .child(form_field(
+                        tokens,
+                        i18n.t("sqlite.compare.select_target"),
                         div()
                             .flex()
                             .items_center()
@@ -1010,8 +1034,9 @@ impl SqliteWorkbenchView {
                                     i18n.t("sqlite.compare.pick_target"),
                                     ButtonTone::Secondary,
                                 )
-                                .h(px(26.0))
+                                .h(px(28.0))
                                 .px(px(10.0))
+                                .flex_none()
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(move |_, _, _, cx| {
@@ -1026,98 +1051,82 @@ impl SqliteWorkbenchView {
                                 div()
                                     .min_w_0()
                                     .flex_1()
-                                    .truncate()
-                                    .font_family(mono_font.clone())
-                                    .text_size(px(tokens.metrics.ui_text_2xs))
-                                    .text_color(if modal.target_path.is_some() {
-                                        rgb(theme.text)
-                                    } else {
-                                        rgb(theme.text_muted)
-                                    })
-                                    .child(target_label),
+                                    .h(px(28.0))
+                                    .px(px(8.0))
+                                    .rounded(px(tokens.radii.sm))
+                                    .border_1()
+                                    .border_color(hairline)
+                                    .bg(surface::control_soft_fill_color(tokens))
+                                    .flex()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .truncate()
+                                            .font_family(mono_font.clone())
+                                            .text_size(px(tokens.metrics.ui_text_2xs))
+                                            .text_color(if modal.target_path.is_some() {
+                                                rgb(theme.text)
+                                            } else {
+                                                rgb(theme.text_muted)
+                                            })
+                                            .child(target_label),
+                                    ),
                             ),
-                    )
+                    ))
                     .when(modal.mode != CompareModalMode::SchemaDiff, |col| {
                         col.child(
                             div()
                                 .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .id(("sqlite-cmp-table", tab_id.0))
-                                        .h(px(26.0))
-                                        .px(px(10.0))
-                                        .rounded(px(tokens.radii.sm))
-                                        .border_1()
-                                        .border_color(border)
-                                        .bg(surface::control_soft_fill_color(tokens))
-                                        .hover(move |s| s.bg(hover_bg))
-                                        .cursor_pointer()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.0))
+                                .flex_wrap()
+                                .items_end()
+                                .gap(px(10.0))
+                                .child(div().flex_1().min_w(px(180.0)).child(form_field(
+                                    tokens,
+                                    i18n.t("sqlite.compare.table"),
+                                    select_trigger(
+                                        tokens,
+                                        ("sqlite-cmp-table", tab_id.0),
+                                        if modal.selected_table.is_empty() {
+                                            "—".to_owned()
+                                        } else {
+                                            modal.selected_table.clone()
+                                        },
+                                        modal.selected_table.is_empty(),
+                                        false,
+                                        Some(mono_font),
+                                        cx.listener(move |_, event: &MouseDownEvent, _, cx| {
+                                            table_e.update(cx, |s, cx| {
+                                                s.open_dropdown(
+                                                    tab_id,
+                                                    event.position,
+                                                    200.0,
+                                                    DropdownTarget::CompareTable,
+                                                    cx,
+                                                );
+                                            });
+                                            cx.stop_propagation();
+                                        }),
+                                    ),
+                                )))
+                                .when(modal.mode == CompareModalMode::Transfer, |row| {
+                                    row.child(
+                                        checkbox::checkbox(
+                                            tokens,
+                                            ("sqlite-cmp-create-tbl", tab_id.0),
+                                            i18n.t("sqlite.compare.create_if_missing"),
+                                            modal.create_if_missing,
+                                        )
                                         .on_mouse_down(
                                             MouseButton::Left,
                                             cx.listener(move |_, _, _, cx| {
-                                                table_e.update(cx, |s, cx| {
-                                                    s.cycle_compare_table(tab_id, cx);
+                                                create_e.update(cx, |s, cx| {
+                                                    s.toggle_compare_create_table(tab_id, cx);
                                                 });
                                                 cx.stop_propagation();
                                             }),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(tokens.metrics.ui_text_2xs))
-                                                .text_color(rgb(theme.text_muted))
-                                                .child(i18n.t("sqlite.compare.table")),
-                                        )
-                                        .child(
-                                            div()
-                                                .font_family(mono_font.clone())
-                                                .text_size(px(tokens.metrics.ui_text_xs))
-                                                .text_color(rgb(theme.text))
-                                                .child(modal.selected_table.clone()),
                                         ),
-                                )
-                                .when(modal.mode == CompareModalMode::Transfer, |row| {
-                                    row.child(
-                                        div()
-                                            .id(("sqlite-cmp-create-tbl", tab_id.0))
-                                            .h(px(26.0))
-                                            .px(px(8.0))
-                                            .rounded(px(tokens.radii.sm))
-                                            .border_1()
-                                            .border_color(if modal.create_if_missing {
-                                                surface::color_with_alpha(theme.accent, 0x77)
-                                            } else {
-                                                border
-                                            })
-                                            .bg(if modal.create_if_missing {
-                                                surface::color_with_alpha(theme.accent, 0x1a)
-                                            } else {
-                                                surface::control_soft_fill_color(tokens)
-                                            })
-                                            .cursor_pointer()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(5.0))
-                                            .text_size(px(tokens.metrics.ui_text_xs))
-                                            .text_color(if modal.create_if_missing {
-                                                rgb(theme.accent)
-                                            } else {
-                                                rgb(theme.text_muted)
-                                            })
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(move |_, _, _, cx| {
-                                                    create_e.update(cx, |s, cx| {
-                                                        s.toggle_compare_create_table(tab_id, cx);
-                                                    });
-                                                    cx.stop_propagation();
-                                                }),
-                                            )
-                                            .child(i18n.t("sqlite.compare.create_if_missing")),
                                     )
                                 }),
                         )
@@ -1193,9 +1202,14 @@ impl SqliteWorkbenchView {
                     ),
             );
 
-        modal_backdrop(("sqlite-compare-modal", tab_id.0), card, move |_, cx| {
-            close_bg.update(cx, |s, cx| s.close_compare_modal(tab_id, cx));
-        })
+        dialog_overlay(
+            tokens,
+            ("sqlite-compare-modal", tab_id.0),
+            card,
+            move |_, cx| {
+                close_bg.update(cx, |s, cx| s.close_compare_modal(tab_id, cx));
+            },
+        )
     }
 
     pub(super) fn render_mock_modal(
@@ -1210,9 +1224,7 @@ impl SqliteWorkbenchView {
         let theme = tokens.ui;
         let tab_id = self.tab_id;
         let entity = self.entity.clone();
-        let border = surface::control_border_color(tokens);
         let hairline = surface::hairline_divider_color(tokens, false);
-        let hover_bg = surface::control_soft_hover_color(tokens);
         let close_bg = entity.clone();
         let close_hdr = entity.clone();
         let close_btn = entity.clone();
@@ -1263,32 +1275,28 @@ impl SqliteWorkbenchView {
                                 .child(rule.column_name.clone()),
                         )
                         .child(
-                            div()
-                                .id(("sqlite-mock-preset", (tab_id.0 << 8) | idx as u64))
-                                .h(px(22.0))
-                                .px(px(8.0))
-                                .rounded(px(tokens.radii.xs))
-                                .border_1()
-                                .border_color(surface::color_with_alpha(theme.accent, 0x55))
-                                .bg(surface::color_with_alpha(theme.accent, 0x16))
-                                .hover(move |s| s.bg(hover_bg))
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .font_family(mono_font.clone())
-                                .text_size(px(10.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(theme.accent))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |_, _, _, cx| {
-                                        preset_e.update(cx, |s, cx| {
-                                            s.cycle_mock_rule_preset(tab_id, idx, cx);
-                                        });
-                                        cx.stop_propagation();
-                                    }),
-                                )
-                                .child(mock_preset_label(rule.preset)),
+                            select_trigger(
+                                tokens,
+                                ("sqlite-mock-preset", (tab_id.0 << 8) | idx as u64),
+                                mock_preset_label(rule.preset).to_owned(),
+                                false,
+                                true,
+                                Some(mono_font),
+                                cx.listener(move |_, event: &MouseDownEvent, _, cx| {
+                                    preset_e.update(cx, |s, cx| {
+                                        s.open_dropdown(
+                                            tab_id,
+                                            event.position,
+                                            150.0,
+                                            DropdownTarget::MockPreset { rule_index: idx },
+                                            cx,
+                                        );
+                                    });
+                                    cx.stop_propagation();
+                                }),
+                            )
+                            .w(px(136.0))
+                            .flex_none(),
                         ),
                 );
             }
@@ -1315,16 +1323,7 @@ impl SqliteWorkbenchView {
                 Err(err) => err.clone(),
             });
 
-        let card = div()
-            .w(px(600.0))
-            .max_w_full()
-            .rounded(px(modal_radius(tokens)))
-            .border_1()
-            .border_color(border)
-            .bg(card_surface(tokens))
-            .shadow_lg()
-            .flex()
-            .flex_col()
+        let card = dialog_card(tokens, 600.0)
             .child(modal_header(
                 i18n.t("sqlite.mock.title"),
                 LucideIcon::Sparkles,
@@ -1345,72 +1344,84 @@ impl SqliteWorkbenchView {
                     .child(
                         div()
                             .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .id(("sqlite-mock-table", tab_id.0))
-                                    .h(px(28.0))
-                                    .px(px(10.0))
-                                    .rounded(px(tokens.radii.sm))
-                                    .border_1()
-                                    .border_color(border)
-                                    .bg(surface::control_soft_fill_color(tokens))
-                                    .hover(move |s| s.bg(hover_bg))
-                                    .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |_, _, _, cx| {
-                                            table_e
-                                                .update(cx, |s, cx| s.cycle_mock_table(tab_id, cx));
-                                            cx.stop_propagation();
-                                        }),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(tokens.metrics.ui_text_2xs))
-                                            .text_color(rgb(theme.text_muted))
-                                            .child(i18n.t("sqlite.mock.table")),
-                                    )
-                                    .child(
-                                        div()
-                                            .font_family(mono_font.clone())
-                                            .text_size(px(tokens.metrics.ui_text_xs))
-                                            .text_color(rgb(theme.text))
-                                            .child(modal.table.clone()),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .w(px(110.0))
-                                    .flex_none()
-                                    .child(modal.row_count_field.clone()),
-                            )
-                            .child(
-                                div()
-                                    .w(px(110.0))
-                                    .flex_none()
-                                    .child(modal.seed_field.clone()),
-                            ),
+                            .flex_wrap()
+                            .items_end()
+                            .gap(px(10.0))
+                            .child(div().flex_1().min_w(px(180.0)).child(form_field(
+                                tokens,
+                                i18n.t("sqlite.mock.table"),
+                                select_trigger(
+                                    tokens,
+                                    ("sqlite-mock-table", tab_id.0),
+                                    if modal.table.is_empty() {
+                                        "—".to_owned()
+                                    } else {
+                                        modal.table.clone()
+                                    },
+                                    modal.table.is_empty(),
+                                    false,
+                                    Some(mono_font),
+                                    cx.listener(move |_, event: &MouseDownEvent, _, cx| {
+                                        table_e.update(cx, |s, cx| {
+                                            s.open_dropdown(
+                                                tab_id,
+                                                event.position,
+                                                200.0,
+                                                DropdownTarget::MockTable,
+                                                cx,
+                                            );
+                                        });
+                                        cx.stop_propagation();
+                                    }),
+                                ),
+                            )))
+                            .child(div().w(px(110.0)).flex_none().child(form_field(
+                                tokens,
+                                i18n.t("sqlite.mock.rows"),
+                                modal.row_count_field.clone(),
+                            )))
+                            .child(div().w(px(110.0)).flex_none().child(form_field(
+                                tokens,
+                                i18n.t("sqlite.mock.seed"),
+                                modal.seed_field.clone(),
+                            ))),
                     )
-                    .child(rules_list)
                     .child(
                         div()
+                            .rounded(px(tokens.radii.sm))
+                            .border_1()
+                            .border_color(hairline)
+                            .overflow_hidden()
                             .flex()
                             .flex_col()
-                            .gap(px(4.0))
                             .child(
                                 div()
+                                    .h(px(26.0))
+                                    .px(px(10.0))
+                                    .border_b_1()
+                                    .border_color(hairline)
+                                    .bg(surface::control_soft_fill_color(tokens))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
                                     .text_size(px(tokens.metrics.ui_text_2xs))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(rgb(theme.text_muted))
-                                    .child(i18n.t("sqlite.mock.preview")),
+                                    .child(i18n.t("sqlite.structure.columns"))
+                                    .child(
+                                        div()
+                                            .w(px(136.0))
+                                            .flex_none()
+                                            .child(i18n.t("sqlite.mock.preset")),
+                                    ),
                             )
-                            .child(preview_box),
+                            .child(div().p(px(6.0)).child(rules_list)),
                     )
+                    .child(form_field(
+                        tokens,
+                        i18n.t("sqlite.mock.preview"),
+                        preview_box,
+                    ))
                     .when_some(modal.error.clone(), |col, err| {
                         col.child(
                             div()
@@ -1464,9 +1475,14 @@ impl SqliteWorkbenchView {
                     ),
             );
 
-        modal_backdrop(("sqlite-mock-modal", tab_id.0), card, move |_, cx| {
-            close_bg.update(cx, |s, cx| s.close_mock_modal(tab_id, cx));
-        })
+        dialog_overlay(
+            tokens,
+            ("sqlite-mock-modal", tab_id.0),
+            card,
+            move |_, cx| {
+                close_bg.update(cx, |s, cx| s.close_mock_modal(tab_id, cx));
+            },
+        )
     }
 
     pub(super) fn render_codegen_modal(
@@ -1565,16 +1581,7 @@ impl SqliteWorkbenchView {
                 modal.output.clone()
             });
 
-        let card = div()
-            .w(px(720.0))
-            .max_w_full()
-            .rounded(px(modal_radius(tokens)))
-            .border_1()
-            .border_color(border)
-            .bg(card_surface(tokens))
-            .shadow_lg()
-            .flex()
-            .flex_col()
+        let card = dialog_card(tokens, 720.0)
             .child(modal_header(
                 i18n.t("sqlite.codegen.title"),
                 LucideIcon::Code2,
@@ -1636,8 +1643,13 @@ impl SqliteWorkbenchView {
                     }),
             );
 
-        modal_backdrop(("sqlite-codegen-modal", tab_id.0), card, move |_, cx| {
-            close_bg.update(cx, |s, cx| s.close_codegen_modal(tab_id, cx));
-        })
+        dialog_overlay(
+            tokens,
+            ("sqlite-codegen-modal", tab_id.0),
+            card,
+            move |_, cx| {
+                close_bg.update(cx, |s, cx| s.close_codegen_modal(tab_id, cx));
+            },
+        )
     }
 }

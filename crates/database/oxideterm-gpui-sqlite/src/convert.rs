@@ -4,13 +4,16 @@
 use gpui::SharedString;
 use oxideterm_gpui_datagrid::{
     DataGridAlign, DataGridCell, DataGridCellKind, DataGridColumn, DataGridSnapshot, DataGridSort,
-    DataGridSortDirection,
+    DataGridSortDirection, DataGridSource,
 };
 use oxideterm_sqlite::{
     PendingEditBatch, SqliteResultSet, SqliteSortDirection, SqliteTableStructure, SqliteValue,
     looks_like_json,
 };
-use std::sync::Arc;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 pub fn sqlite_value_to_grid_cell(value: &SqliteValue, col_decl_type: Option<&str>) -> DataGridCell {
     match value {
@@ -37,8 +40,9 @@ pub fn sqlite_value_to_grid_cell(value: &SqliteValue, col_decl_type: Option<&str
             } else {
                 DataGridCellKind::Text
             };
-            let display = single_line_preview(text, 220);
-            DataGridCell::new_typed(kind, display.into(), Some(text.clone().into()))
+            let raw: SharedString = text.clone().into();
+            let display = single_line_preview(&raw, 220);
+            DataGridCell::new_typed(kind, display, Some(raw))
         }
         SqliteValue::Blob(bytes) => {
             let label = format_blob_chip(bytes.len());
@@ -47,14 +51,33 @@ pub fn sqlite_value_to_grid_cell(value: &SqliteValue, col_decl_type: Option<&str
     }
 }
 
-fn single_line_preview(raw: &str, limit: usize) -> String {
-    let end = raw.char_indices().nth(limit).map(|(i, _)| i);
+fn single_line_preview(raw: &SharedString, limit: usize) -> SharedString {
+    let end = if raw.len() > limit {
+        raw.char_indices().nth(limit).map(|(i, _)| i)
+    } else {
+        None
+    };
     let prefix = &raw[..end.unwrap_or(raw.len())];
-    let mut line = prefix.replace("\r\n", " ").replace(['\n', '\r', '\t'], " ");
+    let bytes = prefix.as_bytes();
+    let mut breaks = memchr::memchr3_iter(b'\n', b'\r', b'\t', bytes).peekable();
+    if end.is_none() && breaks.peek().is_none() {
+        return raw.clone();
+    }
+    let mut line =
+        String::with_capacity(prefix.len() + if end.is_some() { '…'.len_utf8() } else { 0 });
+    let mut start = 0;
+    for at in breaks {
+        line.push_str(&prefix[start..at]);
+        if bytes[at] != b'\n' || at == 0 || bytes[at - 1] != b'\r' {
+            line.push(' ');
+        }
+        start = at + 1;
+    }
+    line.push_str(&prefix[start..]);
     if end.is_some() {
         line.push('…');
     }
-    line
+    line.into()
 }
 
 fn format_blob_chip(bytes: usize) -> String {
@@ -80,6 +103,56 @@ fn column_align(decl_type: Option<&str>) -> DataGridAlign {
     DataGridAlign::Left
 }
 
+fn requires_value(table: &SqliteTableStructure, col: &oxideterm_sqlite::SqliteColumnInfo) -> bool {
+    col.not_null
+        || (col.primary_key > 0
+            && table.key_columns.len() == 1
+            && col.data_type.trim().eq_ignore_ascii_case("integer")
+            && !table.indexes.iter().any(|index| index.origin == "pk"))
+}
+
+pub(super) fn column_requires_value(table: &SqliteTableStructure, name: &str) -> bool {
+    table
+        .columns
+        .iter()
+        .find(|c| c.name == name)
+        .is_some_and(|col| requires_value(table, col))
+}
+
+fn unique_columns(table: &SqliteTableStructure) -> HashSet<String> {
+    table
+        .indexes
+        .iter()
+        .filter(|idx| idx.unique && idx.columns.len() == 1)
+        .map(|idx| idx.columns[0].to_ascii_lowercase())
+        .collect()
+}
+
+// Reject composite keys and ambiguous source columns, just like foreign_key_target.
+fn single_foreign_keys(
+    table: &SqliteTableStructure,
+) -> HashMap<String, &oxideterm_sqlite::SqliteForeignKeyInfo> {
+    let mut by_name = HashMap::new();
+    let mut ids = HashSet::new();
+    let mut composite = HashSet::new();
+    for fk in &table.foreign_keys {
+        if !ids.insert(fk.id) {
+            composite.insert(fk.id);
+        }
+        by_name
+            .entry(fk.from_column.to_ascii_lowercase())
+            .and_modify(|slot| *slot = None)
+            .or_insert(Some(fk));
+    }
+    by_name
+        .into_iter()
+        .filter_map(|(name, entry)| {
+            let fk = entry?;
+            (!composite.contains(&fk.id)).then_some((name, fk))
+        })
+        .collect()
+}
+
 pub(super) fn foreign_key_target<'a>(
     structure: &'a SqliteTableStructure,
     column: &str,
@@ -94,34 +167,97 @@ pub(super) fn foreign_key_target<'a>(
         .then_some(fk)
 }
 
-pub(super) fn grid_row(
-    result: &SqliteResultSet,
-    raw_row: &[SqliteValue],
-    edit: Option<(bool, &std::collections::BTreeMap<String, SqliteValue>)>,
-) -> Vec<DataGridCell> {
-    let is_deleted = edit.is_some_and(|(deleted, _)| deleted);
-    let mut cells = Vec::with_capacity(raw_row.len());
-    for (col_idx, raw_val) in raw_row.iter().enumerate() {
-        let col_name = result
-            .columns
-            .get(col_idx)
-            .map(String::as_str)
-            .unwrap_or("");
-        let decl_type = result.column_types.get(col_idx).and_then(|t| t.as_deref());
-        let changed = edit.and_then(|(_, changes)| changes.get(col_name));
-        let mut cell = sqlite_value_to_grid_cell(changed.unwrap_or(raw_val), decl_type);
-        if is_deleted {
-            cell.display = format!("[DEL] {}", cell.display).into();
-        } else if changed.is_some() {
-            cell.display = format!("● {}", cell.display).into();
-        }
-        cells.push(cell);
+pub(super) struct SqliteCells {
+    pub page: Arc<SqliteResultSet>,
+    pub edits: oxideterm_sqlite::GridEdits,
+}
+
+impl DataGridSource for SqliteCells {
+    fn row_count(&self) -> usize {
+        self.page.rows.len()
     }
-    cells
+
+    fn deleted(&self, row: usize) -> bool {
+        self.page
+            .identities
+            .get(row)
+            .and_then(Option::as_deref)
+            .and_then(|key| self.edits.get(key))
+            .is_some_and(|(deleted, _)| deleted)
+    }
+
+    fn valid_text(&self, row: usize, col: usize, text: &str) -> bool {
+        if !self
+            .page
+            .column_types
+            .get(col)
+            .and_then(Option::as_deref)
+            .is_some_and(|ty| ty.eq_ignore_ascii_case("blob"))
+        {
+            return true;
+        }
+        let staged = self
+            .page
+            .identities
+            .get(row)
+            .and_then(Option::as_deref)
+            .and_then(|key| self.edits.get(key))
+            .and_then(|(_, changes)| changes.get(&self.page.columns[col]));
+        !matches!(
+            staged
+                .map(Arc::as_ref)
+                .or_else(|| self.page.rows.get(row)?.get(col)),
+            Some(SqliteValue::Null)
+        ) || crate::state::valid_hex(text)
+    }
+
+    fn inline_editable(&self, row: usize, col: usize, column: &DataGridColumn) -> bool {
+        // Column editability was resolved against the same schema at snapshot creation.
+        let Some(key) = self.page.identities.get(row).and_then(Option::as_deref) else {
+            return false;
+        };
+        let staged = match self.edits.get(key) {
+            Some((true, _)) => return false,
+            Some((false, changes)) => changes.get(column.key.as_ref()).map(Arc::as_ref),
+            None => None,
+        };
+        staged
+            .or_else(|| self.page.rows.get(row)?.get(col))
+            .is_some_and(|v| !matches!(v, SqliteValue::Blob(_) | SqliteValue::Deferred { .. }))
+    }
+
+    fn editable(&self, row: usize, col: usize) -> bool {
+        self.page
+            .identities
+            .get(row)
+            .and_then(Option::as_deref)
+            .is_some_and(|key| {
+                self.page
+                    .columns
+                    .get(col)
+                    .is_some_and(|name| key.editable(name))
+                    && !self.edits.get(key).is_some_and(|(deleted, _)| deleted)
+            })
+    }
+
+    fn cell(&self, row: usize, col: usize, column: &DataGridColumn) -> Option<DataGridCell> {
+        let value = self.page.rows.get(row)?.get(col)?;
+        let edit = self
+            .page
+            .identities
+            .get(row)
+            .and_then(Option::as_deref)
+            .and_then(|key| self.edits.get(key));
+        let changed = edit.and_then(|(_, changes)| changes.get(column.key.as_ref()));
+        let decl = self.page.column_types.get(col).and_then(Option::as_deref);
+        let mut cell = sqlite_value_to_grid_cell(changed.map(Arc::as_ref).unwrap_or(value), decl);
+        cell.modified = changed.is_some() && !edit.is_some_and(|(deleted, _)| deleted);
+        Some(cell)
+    }
 }
 
 pub fn result_set_to_snapshot(
-    result: &SqliteResultSet,
+    result: &Arc<SqliteResultSet>,
     sort: Option<(&str, SqliteSortDirection)>,
     pending: Option<&PendingEditBatch>,
     sortable: bool,
@@ -129,6 +265,13 @@ pub fn result_set_to_snapshot(
     editable: bool,
     empty_label: SharedString,
 ) -> Arc<DataGridSnapshot> {
+    let by_name: HashMap<_, _> = structure
+        .into_iter()
+        .flat_map(|s| s.columns.iter())
+        .map(|c| (c.name.to_ascii_lowercase(), c))
+        .collect();
+    let unique = structure.map(unique_columns).unwrap_or_default();
+    let foreign = structure.map(single_foreign_keys).unwrap_or_default();
     let columns: Vec<DataGridColumn> = result
         .columns
         .iter()
@@ -136,14 +279,17 @@ pub fn result_set_to_snapshot(
         .map(|(idx, name)| {
             let decl_type = result.column_types.get(idx).and_then(|t| t.as_deref());
             let align = column_align(decl_type);
-            let col_info = structure
-                .and_then(|s| s.columns.iter().find(|c| c.name.eq_ignore_ascii_case(name)));
+            let normalized = structure.map(|_| name.to_ascii_lowercase());
+            let col_info = normalized
+                .as_ref()
+                .and_then(|key| by_name.get(key).copied());
             let is_primary_key = col_info.is_some_and(|c| c.primary_key > 0);
             let fk_display = col_info
                 .and_then(|c| c.foreign_key.as_deref())
                 .map(|s| s.trim_end_matches('.').to_owned().into());
-            let fk_target = structure
-                .and_then(|s| foreign_key_target(s, name))
+            let fk_target = normalized
+                .as_ref()
+                .and_then(|key| foreign.get(key))
                 .map(|fk| {
                     if fk.to_column.is_empty() {
                         fk.to_table.clone().into()
@@ -152,14 +298,11 @@ pub fn result_set_to_snapshot(
                     }
                 });
             let is_foreign_key = fk_display.is_some() || fk_target.is_some();
-            let is_unique = structure.is_some_and(|s| {
-                s.indexes.iter().any(|idx| {
-                    idx.unique
-                        && idx.columns.len() == 1
-                        && idx.columns[0].eq_ignore_ascii_case(name)
-                })
-            });
-            let not_null = col_info.is_some_and(|c| c.not_null);
+            let is_unique = normalized.as_ref().is_some_and(|key| unique.contains(key));
+            let exact = col_info.filter(|c| c.name == *name);
+            let not_null = structure
+                .zip(exact)
+                .is_some_and(|(s, col)| requires_value(s, col));
             let key_icon_px = (if is_primary_key { 15.0 } else { 0.0 })
                 + (if is_foreign_key { 15.0 } else { 0.0 })
                 + (if is_unique && !is_primary_key && !is_foreign_key {
@@ -175,7 +318,7 @@ pub fn result_set_to_snapshot(
                     .filter(|t| !t.is_empty())
                     .map(|t| t.to_string().into()),
                 width,
-                min_width: 72.0,
+                min_width: 56.0,
                 max_width: 560.0,
                 align,
                 sortable,
@@ -186,24 +329,18 @@ pub fn result_set_to_snapshot(
                 fk_display,
                 fk_target,
                 editable: editable
-                    && structure.is_some_and(|s| {
-                        !s.is_view && s.columns.iter().any(|c| c.name == *name && !c.generated)
-                    }),
+                    && structure.is_some_and(|s| !s.is_view)
+                    && exact.is_some_and(|c| !c.generated),
             }
         })
         .collect();
 
-    let lookup = pending.map(PendingEditBatch::grid_lookup);
-    let mut rows = Vec::with_capacity(result.rows.len());
-    let mut row_keys = Vec::with_capacity(result.rows.len());
-    for (row_idx, raw_row) in result.rows.iter().enumerate() {
-        let identity = result.identities.get(row_idx).and_then(|k| k.as_deref());
-        let edit = identity.and_then(|key| lookup.as_ref().and_then(|find| find(key)));
-        let cells = grid_row(result, raw_row, edit);
-        row_keys.push(None);
-        rows.push(cells);
-    }
-
+    let source = Arc::new(SqliteCells {
+        page: result.clone(),
+        edits: pending
+            .map(PendingEditBatch::grid_lookup)
+            .unwrap_or_default(),
+    });
     let sort = sort.map(|(col, dir)| DataGridSort {
         column: col.to_string().into(),
         direction: match dir {
@@ -214,8 +351,9 @@ pub fn result_set_to_snapshot(
 
     Arc::new(DataGridSnapshot {
         columns,
-        rows,
-        row_keys,
+        source: Some(source),
+        rows: Vec::new(),
+        row_keys: Vec::new(),
         sort,
         empty_label,
         show_row_numbers: true,
@@ -270,15 +408,12 @@ pub fn structure_columns_snapshot(
         ),
     ];
 
+    let unique = unique_columns(structure);
     let rows = structure
         .columns
         .iter()
         .map(|col| {
-            let is_unique = structure.indexes.iter().any(|idx| {
-                idx.unique
-                    && idx.columns.len() == 1
-                    && idx.columns[0].eq_ignore_ascii_case(&col.name)
-            });
+            let is_unique = !unique.is_empty() && unique.contains(&col.name.to_ascii_lowercase());
             let mut key_parts = Vec::new();
             if col.primary_key > 0 {
                 key_parts.push(if col.foreign_key.is_some() {
@@ -350,6 +485,7 @@ pub fn structure_columns_snapshot(
     Arc::new(DataGridSnapshot {
         columns,
         rows,
+        source: None,
         row_keys: Vec::new(),
         sort: None,
         empty_label,
@@ -384,6 +520,6 @@ fn estimate_column_width(
         })
         .max()
         .unwrap_or(0);
-    let chars = header_chars.max(sample_chars).clamp(8, 38);
-    (chars as f32 * 8.2 + 28.0 + extra_header_px).clamp(90.0, 320.0)
+    let chars = header_chars.max(sample_chars).clamp(5, 34);
+    (chars as f32 * 7.2 + 18.0 + extra_header_px).clamp(64.0, 260.0)
 }

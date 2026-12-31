@@ -193,7 +193,8 @@
       "help": "Help & About",
       "keybindings": "Keybindings",
       "graphics": "Graphics",
-      "network": "Network & Access"
+      "network": "Network & Access",
+      "themes": "Themes"
     },
     "vault": {
       "title": "Credential Vault",
@@ -987,10 +988,13 @@
       "command_bar_focus_handoff_advanced": "Custom commands",
       "command_bar_focus_handoff_advanced_hint": "Add executable names not listed above, separated by spaces or commas.",
       "command_marks": "Command Marks",
+      "command_marks_highlight": "Highlight command ranges",
+      "command_marks_detect": "Infer command boundaries",
+      "command_marks_detect_hint": "Without shell integration, commands are inferred from terminal input and echo. Results may be inaccurate.",
       "command_marks_hint": "Highlight command ranges on hover or selection.",
-      "command_folding": "Command folding",
-      "command_folding_hint": "Show buttons on the left to collapse completed command output. Uses one character column.",
-      "command_marks_hover_actions": "Hover Actions",
+      "command_folding": "Show command guides",
+      "command_folding_hint": "Show command ranges on the left. Click to collapse or expand output.",
+      "command_marks_hover_actions": "Show command toolbar",
       "command_marks_hover_actions_hint": "Show copy and collapse output actions beside the selected command.",
       "gpu_canvas_experiments": "WebGPU canvas experiments",
       "gpu_canvas_experiments_hint": "Experimental GPU-backed visualizations. Does not replace the terminal renderer.",
@@ -1052,7 +1056,12 @@
       "session_log_size_limit_policy": "When Maximum File Size Is Reached",
       "session_log_size_limit_policy_hint": "Stop logging or automatically split into a new numbered .log file when the active file reaches the size limit.",
       "session_log_size_limit_policy_stop": "Stop Logging",
-      "session_log_size_limit_policy_rotate": "Split Into New File"
+      "session_log_size_limit_policy_rotate": "Split Into New File",
+      "font_custom": "Custom font stack...",
+      "font_group_builtin": "Built-in",
+      "font_group_system": "System fonts",
+      "font_search_placeholder": "Search fonts...",
+      "font_no_matches": "No matching fonts"
     },
     "appearance": {
       "mode": "Appearance mode",
@@ -2815,6 +2824,13 @@
       "testing": "Testing...",
       "test_success": "Connected in {{elapsed}} ms",
       "test_error": "Test failed: {{error}}"
+    },
+    "themes": {
+      "title": "Themes",
+      "description": "Browse, preview, and customize application and terminal color themes.",
+      "filter_all": "All",
+      "match_app": "Match App",
+      "empty_custom": "No custom themes yet."
     }
   },
   "terminal": {

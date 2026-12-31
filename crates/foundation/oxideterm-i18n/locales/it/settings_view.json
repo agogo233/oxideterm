@@ -193,7 +193,8 @@
       "help": "Aiuto e Info",
       "keybindings": "Scorciatoie",
       "graphics": "Grafica",
-      "network": "Rete e accesso"
+      "network": "Rete e accesso",
+      "themes": "Temi"
     },
     "vault": {
       "title": "Cassaforte delle credenziali",
@@ -987,10 +988,13 @@
       "command_bar_focus_handoff_advanced": "Comandi personalizzati",
       "command_bar_focus_handoff_advanced_hint": "Aggiungi gli eseguibili non elencati sopra, separati da spazi o virgole.",
       "command_marks": "Marcatori comandi",
+      "command_marks_highlight": "Evidenzia blocchi di comandi",
+      "command_marks_detect": "Rileva i limiti dei comandi",
+      "command_marks_detect_hint": "Senza integrazione della shell, i comandi vengono dedotti dall’input e dal suo eco. Il risultato può essere impreciso.",
       "command_marks_hint": "Evidenzia i blocchi di comando al passaggio del mouse o alla selezione.",
-      "command_folding": "Comprimi output dei comandi",
-      "command_folding_hint": "Mostra a sinistra i pulsanti per comprimere l'output dei comandi terminati. Occupa una colonna di caratteri.",
-      "command_marks_hover_actions": "Azioni al passaggio",
+      "command_folding": "Mostra guide dei comandi",
+      "command_folding_hint": "Mostra i blocchi a sinistra. Fai clic per comprimere o espandere l’output.",
+      "command_marks_hover_actions": "Mostra barra delle azioni del comando",
       "command_marks_hover_actions_hint": "Mostra le azioni per copiare e comprimere l'output accanto al comando selezionato.",
       "gpu_canvas_experiments": "Esperimenti WebGPU Canvas",
       "gpu_canvas_experiments_hint": "Visualizzazioni sperimentali accelerate su GPU. Non sostituisce il renderer del terminale.",
@@ -1052,7 +1056,12 @@
       "session_log_size_limit_policy": "Al raggiungimento della dimensione massima",
       "session_log_size_limit_policy_hint": "Interrompi la registrazione o dividi automaticamente in un nuovo file .log numerato quando viene raggiunto il limite.",
       "session_log_size_limit_policy_stop": "Interrompi registrazione",
-      "session_log_size_limit_policy_rotate": "Dividi in nuovo file"
+      "session_log_size_limit_policy_rotate": "Dividi in nuovo file",
+      "font_custom": "Stack di font personalizzato...",
+      "font_group_builtin": "Integrati",
+      "font_group_system": "Font di sistema",
+      "font_search_placeholder": "Cerca font...",
+      "font_no_matches": "Nessun font corrispondente"
     },
     "appearance": {
       "mode": "Modalità aspetto",
@@ -2815,6 +2824,13 @@
       "testing": "Test in corso...",
       "test_success": "Connesso in {{elapsed}} ms",
       "test_error": "Test non riuscito: {{error}}"
+    },
+    "themes": {
+      "title": "Temi",
+      "description": "Esplora, visualizza in anteprima e personalizza i temi di app e terminale.",
+      "filter_all": "Tutti",
+      "match_app": "Uguale all’app",
+      "empty_custom": "Nessun tema personalizzato ancora."
     }
   },
   "terminal": {
