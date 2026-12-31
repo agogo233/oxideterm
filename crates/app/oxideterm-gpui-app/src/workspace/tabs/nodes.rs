@@ -2451,8 +2451,6 @@ mod session_retention_tests {
             ws.update(cx, |ws, cx| {
                 ws.edit_settings(
                     |settings| {
-                        settings.connection_pool.idle_timeout_secs =
-                            ConnectionPoolSettings::DISCONNECT_IMMEDIATELY_SECS;
                         settings.sidebar_ui.closed_session_retention_secs = 0;
                     },
                     cx,
