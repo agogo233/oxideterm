@@ -56,10 +56,11 @@ mod tests {
     }
 
     #[cfg(unix)]
-    async fn wait_for_pty_text(session: &LocalPtySession, expected: &str) {
+    async fn wait_for_pty_text(session: &mut LocalPtySession, expected: &str) {
         let activity = session.event_rx.activity_receiver();
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
+                session.drain_output();
                 let text = session
                     .snapshot()
                     .lines
@@ -97,7 +98,7 @@ mod tests {
         )
         .unwrap();
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        runtime.block_on(wait_for_pty_text(&session, "READY"));
+        runtime.block_on(wait_for_pty_text(&mut session, "READY"));
         // Emit the marker and unfinished scalar in one parser turn, independent
         // of how the kernel splits PTY reads.
         session.set_output_processor(Some(std::sync::Arc::new(|bytes| {
@@ -108,11 +109,11 @@ mod tests {
             }
         })));
         session.write_input(b"\n").unwrap();
-        runtime.block_on(wait_for_pty_text(&session, "OLD"));
+        runtime.block_on(wait_for_pty_text(&mut session, "OLD"));
         session.set_encoding(TerminalEncoding::Gbk);
         session.write_input(b"\n").unwrap();
         // D6 D0 is complete GBK. No newline or EOF may be needed to show it.
-        runtime.block_on(wait_for_pty_text(&session, "OLD\u{fffd}中"));
+        runtime.block_on(wait_for_pty_text(&mut session, "OLD\u{fffd}中"));
         session.shutdown();
     }
 
@@ -139,7 +140,7 @@ mod tests {
         )
         .unwrap();
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        runtime.block_on(wait_for_pty_text(&session, "READY"));
+        runtime.block_on(wait_for_pty_text(&mut session, "READY"));
         session.write_input(b"probe\n").unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
