@@ -979,6 +979,8 @@ fn domain_mapping_and_recovery_restore_interrupted_writes_then_keep_committed_va
         color: None,
         icon_background_color: None,
         shell_id: Some("zsh".into()),
+        executable: None,
+        args: Vec::new(),
         cwd: Some("/original".into()),
         pre_connect_command: None,
         terminal: Default::default(),
