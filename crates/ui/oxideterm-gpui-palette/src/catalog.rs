@@ -1119,8 +1119,9 @@ mod panel_layout_tests {
         );
         assert_eq!(
             results[0].item.detail.as_deref(),
-            Some("RDP · rdp.example:3389 production")
+            Some("rdp.example:3389 production")
         );
+        assert_eq!(results[0].item.count.as_deref(), Some("RDP"));
     }
 
     #[test]
