@@ -89,6 +89,8 @@ pub(super) struct InvocationQueue {
 }
 
 impl InvocationQueue {
+    const CAPACITY: usize = 256;
+
     fn activating(wasm: bool) -> Self {
         Self {
             wasm,
@@ -99,12 +101,11 @@ impl InvocationQueue {
     }
 
     fn push(&mut self, pending: Pending) -> bool {
-        const CAPACITY: usize = 256;
         if let Some(last) = self.pending.back_mut()
             && pending.replaces(last)
         {
             *last = pending;
-        } else if self.pending.len() < CAPACITY {
+        } else if self.pending.len() < Self::CAPACITY {
             self.pending.push_back(pending);
         } else {
             return false;
@@ -692,18 +693,20 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(order, ["2", "3", "save", "4"]);
-        // Fill the queue to its 256-entry capacity: the four seeded entries plus
-        // 252 alternating-registration snapshots never coalesce, so each append
-        // advances toward overflow.
-        for i in 4..256 {
-            assert!(queue.push(event(if i % 2 == 0 { "a" } else { "b" }, i + 1)));
+        let capacity = InvocationQueue::CAPACITY;
+        let mut last = "b";
+        for seq in queue.pending.len() + 1..=capacity {
+            last = if last == "a" { "b" } else { "a" };
+            assert!(queue.push(event(last, seq)));
         }
-        assert!(!queue.push(event("a", 257)));
-        assert!(queue.push(event("b", 258)));
+        assert_eq!(queue.pending.len(), capacity);
+        assert!(!queue.push(event("other", capacity + 1)));
+        assert!(queue.push(event(last, capacity + 2)));
+        assert_eq!(queue.pending.len(), capacity);
         let Invocation::Event(event) = &queue.pending.back().unwrap().invocation else {
             panic!("missing snapshot")
         };
-        assert_eq!(event.0.payload["sequence"], 258);
+        assert_eq!(event.0.payload["sequence"], capacity + 2);
         let lifetime = queue.lifetime.clone();
         drop(queue);
         assert!(lifetime.is_cancelled());
