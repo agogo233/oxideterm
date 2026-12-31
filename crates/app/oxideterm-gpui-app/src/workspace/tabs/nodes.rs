@@ -2511,6 +2511,7 @@ mod session_retention_tests {
                     runtime_entity::ReconnectRuntimeEffect::NodeConnected {
                         node_id: node.clone(),
                         connection: handoff,
+                        auth_receipt: None,
                         reconnecting: true,
                     },
                     window,
@@ -2535,6 +2536,7 @@ mod session_retention_tests {
                     runtime_entity::ReconnectRuntimeEffect::NodeConnected {
                         node_id: node.clone(),
                         connection: handoff,
+                        auth_receipt: None,
                         reconnecting: true,
                     },
                     window,
