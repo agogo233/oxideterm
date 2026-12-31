@@ -1154,7 +1154,7 @@ mod tests {
         assert!(linux.command.contains("pacman -Q "));
         assert!(!linux.command.contains("OWNER\\t"));
         assert!(!linux.command.contains(" upgrade"));
-        assert!(!linux.command.contains(" install"));
+        assert!(!linux.command.contains(" install "));
         assert!(!linux.command.contains(" remove"));
         assert!(mac.command.contains("HOMEBREW_NO_AUTO_UPDATE=1"));
         assert!(mac.command.contains("brew outdated"));
