@@ -425,11 +425,18 @@ impl SftpWorkspaceEntity {
             .map(|item| (item.id, item.transfer_id.clone()))
             .collect();
         // Settle every batch as skipped so its ledger cannot outlive the rows;
-        // a discarded queue intentionally emits no completion notices.
+        // a discarded queue intentionally emits no completion notices. Batch ids
+        // are collected first: settling takes a second mutable self borrow.
+        let batch_ids = self
+            .transfers
+            .iter()
+            .filter_map(|item| item.batch_id)
+            .collect::<Vec<_>>();
         for item in &mut self.transfers {
-            if let Some(batch_id) = item.batch_id.take() {
-                let _ = self.complete_transfer_batch_item(batch_id, SftpTransferState::Cancelled);
-            }
+            item.batch_id = None;
+        }
+        for batch_id in batch_ids {
+            let _ = self.complete_transfer_batch_item(batch_id, SftpTransferState::Cancelled);
         }
         self.transfer_cleanup_task = None;
         self.transfers.clear();
