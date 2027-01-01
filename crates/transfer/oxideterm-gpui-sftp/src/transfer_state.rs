@@ -410,6 +410,85 @@ impl SftpWorkspaceEntity {
         control
     }
 
+    pub fn clear_all_transfers(&mut self, cx: &mut Context<Self>) -> Vec<(u64, String)> {
+        let cancelled = self
+            .transfers
+            .iter()
+            .filter(|item| {
+                matches!(
+                    item.state,
+                    SftpTransferState::Active
+                        | SftpTransferState::Pending
+                        | SftpTransferState::Paused
+                )
+            })
+            .map(|item| (item.id, item.transfer_id.clone()))
+            .collect();
+        // Settle every batch as skipped so its ledger cannot outlive the rows;
+        // a discarded queue intentionally emits no completion notices.
+        for item in &mut self.transfers {
+            if let Some(batch_id) = item.batch_id.take() {
+                let _ = self.complete_transfer_batch_item(batch_id, SftpTransferState::Cancelled);
+            }
+        }
+        self.transfer_cleanup_task = None;
+        self.transfers.clear();
+        cx.notify();
+        cancelled
+    }
+
+    pub(crate) fn cancel_transfer_queue_cleanup(&mut self) {
+        self.transfer_cleanup_task = None;
+    }
+
+    /// Retire finished rows shortly after a batch settles so the queue panel
+    /// can collapse. Armed only while nothing is in flight; the timer
+    /// re-checks on fire because a launch can land while it is pending.
+    pub(crate) fn schedule_transfer_queue_cleanup(&mut self, cx: &mut Context<Self>) {
+        if self.transfers.iter().any(|item| {
+            matches!(
+                item.state,
+                SftpTransferState::Active | SftpTransferState::Pending
+            )
+        }) {
+            return;
+        }
+        if !self.transfers.iter().any(|item| {
+            matches!(
+                item.state,
+                SftpTransferState::Completed | SftpTransferState::Cancelled
+            )
+        }) {
+            return;
+        }
+        self.transfer_cleanup_task = Some(cx.spawn(async move |entity, cx| {
+            cx.background_executor()
+                .timer(SFTP_QUEUE_AUTO_CLEANUP_DELAY)
+                .await;
+            let _ = entity.update(cx, |sftp, cx| {
+                sftp.transfer_cleanup_task = None;
+                // New in-flight rows arrived while the timer was pending.
+                if sftp.transfers.iter().any(|item| {
+                    matches!(
+                        item.state,
+                        SftpTransferState::Active | SftpTransferState::Pending
+                    )
+                }) {
+                    return;
+                }
+                sftp.transfers.retain(|item| {
+                    !matches!(
+                        item.state,
+                        SftpTransferState::Completed | SftpTransferState::Cancelled
+                    )
+                });
+                // The panel re-reads queue visibility on entity render, so the
+                // notify must reach the browser view, not just the queue sub-view.
+                cx.notify();
+            });
+        }));
+    }
+
     pub(crate) fn merge_background_transfers(
         &mut self,
         remote_id: SftpRemoteId,
@@ -481,6 +560,16 @@ impl SftpWorkspaceEntity {
             return;
         }
 
+        // Terminal snapshots already surfaced through the worker stream;
+        // re-adding them would resurrect rows the user retired from the queue.
+        // Existing rows keep syncing: a cross-surface completion must still
+        // update a row this pane created.
+        if matches!(
+            state,
+            SftpTransferState::Completed | SftpTransferState::Cancelled
+        ) {
+            return;
+        }
         let id = self.next_transfer_id;
         self.next_transfer_id += 1;
         self.transfers.push(SftpTransferItem {

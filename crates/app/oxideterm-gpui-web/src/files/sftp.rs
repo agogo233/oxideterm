@@ -153,6 +153,13 @@ impl Browser {
                 browser.uploads.wake(*id);
                 return;
             }
+            if let SftpWorkspaceEvent::ClearQueueRequested = event {
+                let cancelled = state.update(cx, |s, cx| s.clear_all_transfers(cx));
+                for (row_id, _) in cancelled {
+                    browser.uploads.wake(row_id);
+                }
+                return;
+            }
             if let SftpWorkspaceEvent::TransferStateRequested {
                 id,
                 state: requested,
@@ -873,6 +880,12 @@ impl Browser {
                         self.files_changed(SftpPane::Local, cx);
                     }
                     self.notice(notice.title, notice.description, notice.variant, cx);
+                } else if let SftpDialogSubmission::ClearQueue { cancelled } = result {
+                    // The entity already removed the rows; wake any uploads
+                    // parked in Paused so their loops observe the cancel.
+                    for (row_id, _) in cancelled {
+                        self.uploads.wake(row_id);
+                    }
                 } else if matches!(result, SftpDialogSubmission::Wait) {
                     return;
                 }

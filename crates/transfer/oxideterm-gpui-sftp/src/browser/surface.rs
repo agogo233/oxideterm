@@ -371,6 +371,7 @@ impl SftpBrowserView {
             context_menu,
             bookmark_menu,
             action_menu,
+            queue_visible,
             local,
             remote,
         } = self.sftp_view().read(cx).surface_render_snapshot();
@@ -532,39 +533,53 @@ impl SftpBrowserView {
                 self.render_sftp_external_edit_bar(false, has_background, cx),
                 |root, bar| root.child(bar),
             )
-            .child(self.render_sftp_transfer_queue(queue_height, has_background, cx))
             .child(
-                div()
-                    .id("sftp-queue-resize-handle")
-                    .absolute()
-                    .left(px(SFTP_ROOT_PADDING))
-                    .right(px(SFTP_ROOT_PADDING))
-                    .bottom(px(SFTP_ROOT_PADDING + queue_height
-                        - (SFTP_QUEUE_SPLIT_HOTZONE_HEIGHT - SFTP_GAP) / 2.0))
-                    .h(px(SFTP_QUEUE_SPLIT_HOTZONE_HEIGHT))
-                    .cursor(CursorStyle::ResizeRow)
-                    // The hotzone spans the file-area border, gap, and queue border.
-                    .occlude()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                            let viewport = window.viewport_size();
-                            let capture_changed = this.sftp_view().update(cx, |state, cx| {
-                                if event.click_count >= 2 {
-                                    state.reset_queue_height(viewport, cx)
-                                } else {
-                                    state.start_queue_resize(event.position.y, viewport, cx);
-                                    true
-                                }
-                            });
-                            if capture_changed {
-                                this.send(SftpBrowserRequest::ResizeCaptureChanged, None, cx);
-                            }
-                            window.prevent_default();
-                            cx.stop_propagation();
-                        }),
+                oxideterm_gpui_ui::motion::auto_height(
+                    &self.tokens,
+                    "sftp-transfer-queue",
+                    Some(
+                        self.render_sftp_transfer_queue(queue_height, has_background, cx)
+                            .into_any_element(),
                     ),
-            );
+                )
+                // Collapse the whole panel while the queue has nothing to show.
+                .target_height(if queue_visible { queue_height } else { 0.0 })
+                .into_any_element(),
+            )
+            .when(queue_visible, |root| {
+                root.child(
+                    div()
+                        .id("sftp-queue-resize-handle")
+                        .absolute()
+                        .left(px(SFTP_ROOT_PADDING))
+                        .right(px(SFTP_ROOT_PADDING))
+                        .bottom(px(SFTP_ROOT_PADDING + queue_height
+                            - (SFTP_QUEUE_SPLIT_HOTZONE_HEIGHT - SFTP_GAP) / 2.0))
+                        .h(px(SFTP_QUEUE_SPLIT_HOTZONE_HEIGHT))
+                        .cursor(CursorStyle::ResizeRow)
+                        // The hotzone spans the file-area border, gap, and queue border.
+                        .occlude()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                let viewport = window.viewport_size();
+                                let capture_changed = this.sftp_view().update(cx, |state, cx| {
+                                    if event.click_count >= 2 {
+                                        state.reset_queue_height(viewport, cx)
+                                    } else {
+                                        state.start_queue_resize(event.position.y, viewport, cx);
+                                        true
+                                    }
+                                });
+                                if capture_changed {
+                                    this.send(SftpBrowserRequest::ResizeCaptureChanged, None, cx);
+                                }
+                                window.prevent_default();
+                                cx.stop_propagation();
+                            }),
+                        ),
+                )
+            });
 
         if !dialog_open && let Some(menu) = context_menu {
             root = root.child(self.render_sftp_context_menu(menu, window, has_background, cx));

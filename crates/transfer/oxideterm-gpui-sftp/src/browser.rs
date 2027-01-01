@@ -978,13 +978,35 @@ impl SftpBrowserView {
                             }
                             SftpQueueRequest::ToggleIncomplete => {
                                 sftp.show_incomplete = !sftp.show_incomplete;
-                                sftp.notify_transfer_queue(cx);
+                                // The browser view derives panel visibility from the
+                                // incomplete toggle, so it must observe the change.
+                                cx.notify();
                                 return;
                             }
                             SftpQueueRequest::ClearCompleted => {
                                 sftp.transfers
                                     .retain(|item| item.state != SftpTransferState::Completed);
-                                sftp.notify_transfer_queue(cx);
+                                // Emptying the queue can collapse the panel; notify the
+                                // browser view, not just the queue sub-view.
+                                cx.notify();
+                                return;
+                            }
+                            SftpQueueRequest::ClearAll => {
+                                let in_flight = sftp.transfers.iter().any(|item| {
+                                    matches!(
+                                        item.state,
+                                        SftpTransferState::Active
+                                            | SftpTransferState::Pending
+                                            | SftpTransferState::Paused
+                                    )
+                                });
+                                if in_flight {
+                                    // Cancelling running transfers is destructive; confirm first.
+                                    sftp.set_dialog(SftpDialog::ClearQueueConfirm);
+                                    cx.notify();
+                                } else {
+                                    cx.emit(SftpWorkspaceEvent::ClearQueueRequested);
+                                }
                                 return;
                             }
                             SftpQueueRequest::RevealLocalPath { path } => {

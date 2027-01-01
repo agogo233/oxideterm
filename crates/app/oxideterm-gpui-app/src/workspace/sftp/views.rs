@@ -246,6 +246,9 @@ impl WorkspaceApp {
             sftp::SftpWorkspaceEvent::CancelOrRemoveTransferRequested { id } => {
                 self.cancel_or_remove_sftp_transfer(*id, cx);
             }
+            sftp::SftpWorkspaceEvent::ClearQueueRequested => {
+                self.clear_all_sftp_transfers(cx);
+            }
             sftp::SftpWorkspaceEvent::ResumeIncompleteTransferRequested { transfer_id } => {
                 self.resume_sftp_incomplete_transfer(transfer_id.clone(), cx);
             }

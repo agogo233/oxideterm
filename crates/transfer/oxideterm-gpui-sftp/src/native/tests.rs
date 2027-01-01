@@ -1390,4 +1390,199 @@ mod transfer_tests {
             SftpConflictResolution::Rename
         );
     }
+
+    fn queue_item(
+        id: u64,
+        transfer_id: &str,
+        state: SftpTransferState,
+        batch_id: Option<u64>,
+    ) -> SftpTransferItem {
+        SftpTransferItem {
+            id,
+            transfer_id: transfer_id.to_string(),
+            batch_id,
+            remote_id: SftpRemoteId::Node(NodeId::new("queue-test")),
+            name: "file.bin".to_string(),
+            local_path: "/local/file.bin".to_string(),
+            remote_path: "/remote/file.bin".to_string(),
+            direction: SftpTransferDirection::Upload,
+            protocol: RemoteTransferProtocol::Sftp,
+            size: 10,
+            transferred: 4,
+            speed: 0,
+            state,
+            error: None,
+        }
+    }
+
+    #[gpui::test]
+    fn clear_all_transfers_returns_only_in_flight_ids_and_settles_batches(cx: &mut TestAppContext) {
+        let entity = cx.new(SftpWorkspaceEntity::new);
+        entity.update(cx, |sftp, cx| {
+            sftp.transfers.push(queue_item(
+                1,
+                "active-transfer",
+                SftpTransferState::Active,
+                Some(7),
+            ));
+            sftp.transfers.push(queue_item(
+                2,
+                "done-transfer",
+                SftpTransferState::Completed,
+                Some(7),
+            ));
+            sftp.transfers.push(queue_item(
+                3,
+                "failed-transfer",
+                SftpTransferState::Error,
+                None,
+            ));
+            sftp.transfer_batches.insert(
+                7,
+                SftpTransferBatch {
+                    direction: SftpTransferDirection::Upload,
+                    total: 2,
+                    success: 0,
+                    failed: 0,
+                    skipped: 0,
+                    queued: 2,
+                },
+            );
+
+            let cancelled = sftp.clear_all_transfers(cx);
+
+            // Only the in-flight row needs a backend cancel signal.
+            assert_eq!(cancelled, vec![(1u64, "active-transfer".to_string())]);
+            assert!(sftp.transfers.is_empty());
+            // Both batch items settled as skipped, so the ledger entry is gone.
+            assert!(sftp.transfer_batches.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn auto_cleanup_is_not_armed_while_a_transfer_is_in_flight(cx: &mut TestAppContext) {
+        let entity = cx.new(SftpWorkspaceEntity::new);
+        entity.update(cx, |sftp, cx| {
+            sftp.transfers
+                .push(queue_item(1, "running", SftpTransferState::Active, None));
+            sftp.transfers
+                .push(queue_item(2, "done", SftpTransferState::Completed, None));
+            sftp.schedule_transfer_queue_cleanup(cx);
+            assert!(sftp.transfer_cleanup_task.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn auto_cleanup_retires_finished_rows_but_keeps_errors(cx: &mut TestAppContext) {
+        let entity = cx.new(SftpWorkspaceEntity::new);
+        entity.update(cx, |sftp, cx| {
+            sftp.transfers
+                .push(queue_item(1, "done", SftpTransferState::Completed, None));
+            sftp.transfers
+                .push(queue_item(2, "dropped", SftpTransferState::Cancelled, None));
+            sftp.transfers
+                .push(queue_item(3, "broken", SftpTransferState::Error, None));
+            sftp.schedule_transfer_queue_cleanup(cx);
+            assert!(sftp.transfer_cleanup_task.is_some());
+        });
+        cx.executor()
+            .advance_clock(SFTP_QUEUE_AUTO_CLEANUP_DELAY + std::time::Duration::from_millis(1));
+        cx.run_until_parked();
+        entity.update(cx, |sftp, _| {
+            assert!(sftp.transfer_cleanup_task.is_none());
+            assert_eq!(
+                sftp.transfers
+                    .iter()
+                    .map(|item| (item.id, item.state))
+                    .collect::<Vec<_>>(),
+                vec![(3, SftpTransferState::Error)]
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn auto_cleanup_is_aborted_when_a_transfer_starts_while_pending(cx: &mut TestAppContext) {
+        let entity = cx.new(SftpWorkspaceEntity::new);
+        entity.update(cx, |sftp, cx| {
+            sftp.transfers
+                .push(queue_item(1, "done", SftpTransferState::Completed, None));
+            sftp.schedule_transfer_queue_cleanup(cx);
+        });
+        entity.update(cx, |sftp, _| {
+            sftp.transfers.push(queue_item(
+                2,
+                "new-upload",
+                SftpTransferState::Pending,
+                None,
+            ));
+        });
+        cx.executor()
+            .advance_clock(SFTP_QUEUE_AUTO_CLEANUP_DELAY + std::time::Duration::from_millis(1));
+        cx.run_until_parked();
+        entity.update(cx, |sftp, _| {
+            // The finished row survives because new work arrived before the timer fired.
+            assert_eq!(
+                sftp.transfers
+                    .iter()
+                    .map(|item| item.id)
+                    .collect::<Vec<_>>(),
+                vec![1, 2]
+            );
+            // The early-return branch ran and dropped the pending task.
+            assert!(sftp.transfer_cleanup_task.is_none());
+        });
+    }
+
+    fn background_snapshot(
+        id: &str,
+        state: oxideterm_sftp::BackgroundTransferState,
+    ) -> oxideterm_sftp::BackgroundTransferSnapshot {
+        let mut snapshot = oxideterm_sftp::BackgroundTransferSnapshot::new(
+            id.to_string(),
+            "node".to_string(),
+            "archive".to_string(),
+            "/local/archive".to_string(),
+            "/remote/archive".to_string(),
+            oxideterm_sftp::BackgroundTransferDirection::Upload,
+            oxideterm_sftp::BackgroundTransferKind::Directory,
+            oxideterm_sftp::TransferStrategy::File,
+            100,
+            40,
+        );
+        snapshot.state = state;
+        snapshot
+    }
+
+    #[gpui::test]
+    fn merge_background_transfers_never_revives_terminal_rows(cx: &mut TestAppContext) {
+        let entity = cx.new(SftpWorkspaceEntity::new);
+        entity.update(cx, |sftp, _cx| {
+            sftp.transfers
+                .push(queue_item(1, "running", SftpTransferState::Active, None));
+            sftp.next_transfer_id = 2;
+            sftp.merge_background_transfers(
+                SftpRemoteId::Node(NodeId::new("queue-test")),
+                vec![
+                    background_snapshot("running", oxideterm_sftp::BackgroundTransferState::Active),
+                    background_snapshot("done", oxideterm_sftp::BackgroundTransferState::Completed),
+                    background_snapshot(
+                        "dropped",
+                        oxideterm_sftp::BackgroundTransferState::Cancelled,
+                    ),
+                    background_snapshot("broken", oxideterm_sftp::BackgroundTransferState::Error),
+                ],
+            );
+            // The running row was updated in place; completed/cancelled snapshots
+            // stay out of the queue; the error row is re-shown so it stays actionable.
+            assert_eq!(
+                sftp.transfers
+                    .iter()
+                    .map(|item| item.transfer_id.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["running", "broken"]
+            );
+            assert_eq!(sftp.transfers[0].state, SftpTransferState::Active);
+            assert_eq!(sftp.transfers[1].state, SftpTransferState::Error);
+        });
+    }
 }

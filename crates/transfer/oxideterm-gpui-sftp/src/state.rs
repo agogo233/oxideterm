@@ -5,6 +5,9 @@ use super::*;
 
 pub const SFTP_PANE_SPLIT_DEFAULT_RATIO: f32 = 0.5;
 pub const SFTP_QUEUE_DEFAULT_HEIGHT: f32 = 192.0; // Tauri h-48
+// Retire finished queue rows shortly after a batch settles so the panel
+// can collapse; late completions for cleared rows are ignored by the worker.
+pub const SFTP_QUEUE_AUTO_CLEANUP_DELAY: Duration = Duration::from_secs(5);
 pub const SFTP_ROW_HEIGHT: f32 = 25.0; // Tauri px-2 py-1 text-xs
 pub const SFTP_PREVIEW_FONT_DEFAULT_SIZE: f32 = 32.0; // Tauri FontPreview initial fontSize
 
@@ -403,6 +406,9 @@ pub enum SftpWorkspaceEvent {
     CancelOrRemoveTransferRequested {
         id: u64,
     },
+    /// Cancel every in-flight transfer, remove all queue rows, and retire
+    /// their batches. Hosts notify the backend (cancel / upload wake).
+    ClearQueueRequested,
     ResumeIncompleteTransferRequested {
         transfer_id: String,
     },
@@ -598,6 +604,9 @@ pub enum SftpDialog {
     EditorCloseConfirm {
         name: String,
     },
+    /// Armed before clearing the transfer queue while transfers are still
+    /// in flight; confirming cancels them and removes every queue row.
+    ClearQueueConfirm,
     ExternalEditConflict {
         session_id: String,
         file_name: String,
@@ -818,6 +827,8 @@ pub struct SftpWorkspaceEntity {
     pub(crate) drag_autoscroll_scheduled: bool,
     pub next_transfer_id: u64,
     pub(crate) next_transfer_batch_id: u64,
+    // Pending retire timer for finished queue rows; dropping the task cancels it.
+    pub(crate) transfer_cleanup_task: Option<Task<()>>,
     pub(crate) worker_tx: delivery::ActiveDeliverySender<SftpWorkerResult>,
     pub(crate) worker_rx: std::sync::mpsc::Receiver<SftpWorkerResult>,
 }
@@ -1009,6 +1020,7 @@ impl SftpWorkspaceEntity {
             drag_autoscroll_scheduled: false,
             next_transfer_id: 1,
             next_transfer_batch_id: 1,
+            transfer_cleanup_task: None,
             worker_tx,
             worker_rx,
         }

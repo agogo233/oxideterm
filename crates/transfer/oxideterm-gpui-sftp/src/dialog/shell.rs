@@ -129,6 +129,12 @@ impl SftpDialogView {
                 None,
             ),
             SftpDialog::EditorCloseConfirm { .. } => unreachable!(),
+            SftpDialog::ClearQueueConfirm => (
+                self.i18n.t("sftp.dialogs.clear_queue"),
+                self.i18n.t("sftp.dialogs.clear_queue_desc"),
+                div().into_any_element(),
+                Some(self.i18n.t("sftp.queue.clear_all")),
+            ),
             SftpDialog::ExternalEditConflict {
                 remote_path,
                 local_path,
@@ -177,6 +183,7 @@ impl SftpDialogView {
             SftpDialog::Diff { .. } => SFTP_DIALOG_WIDTH_5XL,
             SftpDialog::Preview { .. } => SFTP_DIALOG_WIDTH_4XL,
             SftpDialog::Editor { .. } => SFTP_EDITOR_DIALOG_WIDTH_6XL,
+            SftpDialog::ClearQueueConfirm => SFTP_DIALOG_WIDTH_SM,
             SftpDialog::EditorCloseConfirm { .. } => unreachable!(),
         };
         let height_ratio = match &dialog {
@@ -198,7 +205,10 @@ impl SftpDialogView {
         );
         let simple_prompt_dialog = matches!(
             &dialog,
-            SftpDialog::Delete { .. } | SftpDialog::Rename { .. } | SftpDialog::NewFolder { .. }
+            SftpDialog::Delete { .. }
+                | SftpDialog::Rename { .. }
+                | SftpDialog::NewFolder { .. }
+                | SftpDialog::ClearQueueConfirm
         );
 
         let modern = self.tokens.is_modern_shell();
@@ -297,13 +307,20 @@ impl SftpDialogView {
                                     .text_size(px(ui.text_sm))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(rgb(theme.text_heading))
-                                    .when(matches!(&dialog, SftpDialog::Delete { .. }), |row| {
-                                        row.child(render_lucide_icon(
-                                            LucideIcon::Trash2,
-                                            16.0,
-                                            rgb(theme.error),
-                                        ))
-                                    })
+                                    .when(
+                                        matches!(
+                                            &dialog,
+                                            SftpDialog::Delete { .. }
+                                                | SftpDialog::ClearQueueConfirm
+                                        ),
+                                        |row| {
+                                            row.child(render_lucide_icon(
+                                                LucideIcon::Trash2,
+                                                16.0,
+                                                rgb(theme.error),
+                                            ))
+                                        }
+                                    )
                                     .when(
                                         matches!(
                                             &dialog,
@@ -480,7 +497,10 @@ impl SftpDialogView {
         );
         let simple_prompt_dialog = matches!(
             &dialog,
-            SftpDialog::Delete { .. } | SftpDialog::Rename { .. } | SftpDialog::NewFolder { .. }
+            SftpDialog::Delete { .. }
+                | SftpDialog::Rename { .. }
+                | SftpDialog::NewFolder { .. }
+                | SftpDialog::ClearQueueConfirm
         );
         let (footer_px, footer_py) = match dialog {
             SftpDialog::Preview { .. } | SftpDialog::Editor { .. } | SftpDialog::Diff { .. } => {
@@ -924,7 +944,10 @@ impl SftpDialogView {
             || (matches!(&dialog, SftpDialog::Elevate { .. })
                 && !self.sftp_view().read(cx).can_submit_elevation());
 
-        let primary_destructive = matches!(&dialog, SftpDialog::Delete { .. });
+        let primary_destructive = matches!(
+            &dialog,
+            SftpDialog::Delete { .. } | SftpDialog::ClearQueueConfirm
+        );
 
         footer
             .child(self.render_sftp_text_button(

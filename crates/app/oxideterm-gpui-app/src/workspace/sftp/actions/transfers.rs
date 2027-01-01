@@ -185,6 +185,24 @@ impl WorkspaceApp {
         }
     }
 
+    pub(in crate::workspace) fn clear_all_sftp_transfers(&mut self, cx: &mut Context<Self>) {
+        let cancelled = self
+            .sftp_view()
+            .update(cx, |sftp, cx| sftp.clear_all_transfers(cx));
+        self.signal_cancelled_sftp_transfers(cancelled);
+    }
+
+    /// Backend half of a queue clear; the entity-side rows are removed by the
+    /// caller (event handler or `submit_dialog`).
+    pub(in crate::workspace) fn signal_cancelled_sftp_transfers(
+        &mut self,
+        cancelled: Vec<(u64, String)>,
+    ) {
+        for (_, transfer_id) in &cancelled {
+            self.sftp_transfer_manager.cancel(transfer_id);
+        }
+    }
+
     pub(in crate::workspace) fn interrupt_sftp_transfers_by_node(
         &mut self,
         node_id: &NodeId,

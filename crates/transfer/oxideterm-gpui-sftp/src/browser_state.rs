@@ -770,6 +770,8 @@ pub struct SftpSurfaceRenderSnapshot {
     pub context_menu: Option<SftpContextMenu>,
     pub bookmark_menu: Option<SftpBookmarkMenu>,
     pub action_menu: Option<SftpActionMenu>,
+    /// The queue panel collapses while it has no rows to present.
+    pub queue_visible: bool,
     pub local: SftpPaneRenderSnapshot,
     pub remote: SftpPaneRenderSnapshot,
 }
@@ -790,6 +792,9 @@ impl SftpWorkspaceEntity {
             context_menu: self.context_menu.clone(),
             bookmark_menu: self.bookmark_menu,
             action_menu: self.action_menu,
+            queue_visible: !self.transfers.is_empty()
+                || (self.show_incomplete
+                    && (!self.incomplete_transfers.is_empty() || self.incomplete_load_inflight)),
             local: SftpPaneRenderSnapshot {
                 path: self.local_path.clone(),
                 filter: self.local_filter.clone(),

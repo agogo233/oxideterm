@@ -548,6 +548,8 @@ impl SftpWorkspaceEntity {
         let Some(direction) = pending_transfers.first().map(|transfer| transfer.direction) else {
             return Vec::new();
         };
+        // New in-flight rows invalidate a pending retire timer for finished rows.
+        self.cancel_transfer_queue_cleanup();
 
         // Resolve names against the target snapshot before mutating queue state.
         // Terminal drops and native downloads carry their own destination snapshot.

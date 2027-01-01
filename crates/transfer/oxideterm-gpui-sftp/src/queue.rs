@@ -139,6 +139,7 @@ pub enum SftpQueueRequest {
     },
     ToggleIncomplete,
     ClearCompleted,
+    ClearAll,
 }
 
 impl<R: Clone + 'static> SftpTransferRowRenderer<R> {
@@ -1193,26 +1194,53 @@ impl<R: Clone + Hash + Eq + 'static> SftpQueueView<R> {
                                 )
                             }),
                     )
-                    .when(has_completed, |header| {
-                        header.child(toolbar_action_button(
-                            &self.frame.tokens,
-                            self.frame.i18n.t("sftp.queue.clear_done"),
-                            None,
-                            ToolbarButtonOptions {
-                                text_color: Some(rgb(theme.text)),
-                                hover_background: Some(rgb(theme.bg_hover)),
-                                // Queue toolbar labels are controls, so they stay out of
-                                // read-only selection ownership and share button action guards.
-                                ..ToolbarButtonOptions::compact_text(
-                                    ButtonVariant::Ghost,
-                                    ButtonRadius::Sm,
-                                    ui.size(24.0),
-                                    8.0,
-                                    ui.text_xs,
-                                )
-                            },
-                            self.queue_listener(SftpQueueRequest::ClearCompleted),
-                        ))
+                    .when(!transfers_empty, |header| {
+                        header.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .flex_none()
+                                .child(toolbar_action_button(
+                                    &self.frame.tokens,
+                                    self.frame.i18n.t("sftp.queue.clear_all"),
+                                    None,
+                                    ToolbarButtonOptions {
+                                        text_color: Some(rgb(theme.text)),
+                                        hover_background: Some(rgb(theme.bg_hover)),
+                                        // Queue toolbar labels are controls, so they stay
+                                        // out of read-only selection ownership and share
+                                        // button action guards.
+                                        ..ToolbarButtonOptions::compact_text(
+                                            ButtonVariant::Ghost,
+                                            ButtonRadius::Sm,
+                                            ui.size(24.0),
+                                            8.0,
+                                            ui.text_xs,
+                                        )
+                                    },
+                                    self.queue_listener(SftpQueueRequest::ClearAll),
+                                ))
+                                .when(has_completed, |actions| {
+                                    actions.child(toolbar_action_button(
+                                        &self.frame.tokens,
+                                        self.frame.i18n.t("sftp.queue.clear_done"),
+                                        None,
+                                        ToolbarButtonOptions {
+                                            text_color: Some(rgb(theme.text)),
+                                            hover_background: Some(rgb(theme.bg_hover)),
+                                            ..ToolbarButtonOptions::compact_text(
+                                                ButtonVariant::Ghost,
+                                                ButtonRadius::Sm,
+                                                ui.size(24.0),
+                                                8.0,
+                                                ui.text_xs,
+                                            )
+                                        },
+                                        self.queue_listener(SftpQueueRequest::ClearCompleted),
+                                    ))
+                                }),
+                        )
                     }),
             )
             .when(show_incomplete && has_incomplete, |queue| {

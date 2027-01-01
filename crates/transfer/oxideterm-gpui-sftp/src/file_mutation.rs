@@ -20,6 +20,11 @@ pub enum SftpDialogSubmission {
     },
     LocalNotice(TerminalNotice),
     Remote(SftpRemoteMutation),
+    /// Queue rows were removed entity-side; `cancelled` pairs the row ids with
+    /// the transfer ids hosts must still signal to their backends.
+    ClearQueue {
+        cancelled: Vec<(u64, String)>,
+    },
     Elevate {
         pane: SftpPane,
         remote_id: SftpRemoteId,
@@ -370,6 +375,10 @@ impl SftpWorkspaceEntity {
                 };
             }
             SftpDialog::Conflict => return ResolveConflict,
+            SftpDialog::ClearQueueConfirm => {
+                let cancelled = self.clear_all_transfers(cx);
+                return ClearQueue { cancelled };
+            }
             _ => return Close,
         };
 

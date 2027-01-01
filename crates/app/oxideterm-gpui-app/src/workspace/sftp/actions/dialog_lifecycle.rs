@@ -59,6 +59,9 @@ impl WorkspaceApp {
                 }
             }
             SftpDialogSubmission::LocalNotice(notice) => self.push_workspace_notice(notice, cx),
+            SftpDialogSubmission::ClearQueue { cancelled } => {
+                self.signal_cancelled_sftp_transfers(cancelled);
+            }
             SftpDialogSubmission::Remote(mutation) => {
                 let remote = match mutation.pane {
                     SftpPane::Local => self.sftp_pair_primary_remote_id(cx),

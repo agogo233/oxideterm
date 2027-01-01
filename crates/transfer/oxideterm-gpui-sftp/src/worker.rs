@@ -863,6 +863,7 @@ impl SftpWorkspaceEntity {
                     }
                     refresh.recovery = true;
                 }
+                self.schedule_transfer_queue_cleanup(cx);
                 self.reap_closed_elevations(effects);
                 true
             }
