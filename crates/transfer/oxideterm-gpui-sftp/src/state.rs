@@ -730,6 +730,12 @@ pub struct SftpWorkspaceEntity {
     pub dialog_presence: oxideterm_gpui_ui::motion::ExitPresence,
     pub(crate) dialog_exit_generation: Option<u64>,
     pub(crate) dialog_exit_task: Option<Task<()>>,
+    // Typed-letters jump target. The timer task is dropped to cancel; a
+    // generation keeps an already-scheduled timer from clearing a newer run.
+    pub(crate) type_ahead: String,
+    pub(crate) type_ahead_pane: Option<SftpPane>,
+    pub(crate) type_ahead_generation: u64,
+    pub(crate) type_ahead_task: Option<Task<()>>,
     pub conflict_state: Option<SftpConflictState>,
     #[cfg(not(target_family = "wasm"))]
     pub(crate) downloads: download::DownloadQueue,
@@ -932,6 +938,10 @@ impl SftpWorkspaceEntity {
             dialog_presence: oxideterm_gpui_ui::motion::ExitPresence::visible(),
             dialog_exit_generation: None,
             dialog_exit_task: None,
+            type_ahead: String::new(),
+            type_ahead_pane: None,
+            type_ahead_generation: 0,
+            type_ahead_task: None,
             conflict_state: None,
             #[cfg(not(target_family = "wasm"))]
             downloads: Default::default(),

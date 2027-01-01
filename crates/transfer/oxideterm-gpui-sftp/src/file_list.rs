@@ -245,6 +245,9 @@ pub struct SftpFileListData<'a> {
     pub drag_over: bool,
     pub tree: SftpTreeData<'a>,
     pub tree_selected: Option<&'a str>,
+    /// Typed-letters run to show as the corner badge; only set on the pane
+    /// that typed it.
+    pub type_ahead: Option<&'a str>,
 }
 
 impl SftpFileListData<'_> {
@@ -345,6 +348,38 @@ impl SftpFileListView {
         SftpUiMetrics::from_tokens(&self.frame.tokens)
     }
 
+    fn type_ahead_badge(&self, text: &str) -> AnyElement {
+        let ui = self.sftp_ui_metrics();
+        let tokens = self.frame.tokens;
+        let theme = tokens.ui;
+        let modern = tokens.is_modern_shell();
+        // Reuse the row selection tint so the badge reads as list feedback.
+        let bg = rgba(
+            (theme.accent << 8)
+                | if modern {
+                    if theme.is_light() { 0x1a } else { 0x26 }
+                } else {
+                    SFTP_SELECTED_BG_ALPHA
+                },
+        );
+        div()
+            .absolute()
+            .bottom(px(8.0))
+            .right(px(16.0))
+            .px(px(8.0))
+            .py(px(2.0))
+            .rounded(px(if modern {
+                tokens.radii.modern_row()
+            } else {
+                0.0
+            }))
+            .bg(bg)
+            .text_color(rgb(theme.accent))
+            .text_size(px(ui.text_xs))
+            .child(text.to_string())
+            .into_any_element()
+    }
+
     fn request<E: 'static, F: Fn(&E) -> SftpFileListRequest + 'static>(
         &self,
         make: F,
@@ -391,6 +426,7 @@ impl SftpFileListView {
         rows: Rc<Vec<TreeIndex>>,
         has_background: bool,
         scroll_handle: UniformListScrollHandle,
+        type_ahead: Option<&str>,
     ) -> AnyElement {
         let ui = self.sftp_ui_metrics();
         let tokens = self.frame.tokens;
@@ -400,7 +436,7 @@ impl SftpFileListView {
         let dispatch = self.dispatch.clone();
         let row_count = rows.len();
         let scrollbar_handle = scroll_handle.0.borrow().base_handle.clone();
-        list.child(tauri_virtual_uniform_list(
+        let list = list.child(tauri_virtual_uniform_list(
             ("sftp-file-list-virtual", SftpPane::Remote as u64),
             row_count,
             scroll_handle,
@@ -575,8 +611,13 @@ impl SftpFileListView {
                     })
                     .collect::<Vec<_>>()
             },
-        ))
-        .child(
+        ));
+        let list = if let Some(text) = type_ahead {
+            list.child(self.type_ahead_badge(text))
+        } else {
+            list
+        };
+        list.child(
             Scrollbar::new(&scrollbar_handle)
                 .id("sftp-tree-vertical-scrollbar")
                 .right_inset(self.frame.scrollbar_right_inset),
@@ -677,7 +718,13 @@ impl Render for SftpFileListView {
             if rows.is_empty() {
                 return self.render_sftp_empty_file_list(list, pane);
             }
-            return self.render_sftp_tree_rows(list, rows, has_background, data.scroll.clone());
+            return self.render_sftp_tree_rows(
+                list,
+                rows,
+                has_background,
+                data.scroll.clone(),
+                data.type_ahead,
+            );
         }
 
         let visible_indices = data.visible_indices();
@@ -693,7 +740,7 @@ impl Render for SftpFileListView {
         let scrollbar_handle = scroll_handle.0.borrow().base_handle.clone();
         let row_count = visible_indices.len();
 
-        list.child(tauri_virtual_uniform_list(
+        let list = list.child(tauri_virtual_uniform_list(
             ("sftp-file-list-virtual", pane as u64),
             row_count,
             scroll_handle,
@@ -884,8 +931,13 @@ impl Render for SftpFileListView {
                     })
                     .collect::<Vec<_>>()
             },
-        ))
-        .child(
+        ));
+        let list = if let Some(text) = data.type_ahead {
+            list.child(self.type_ahead_badge(text))
+        } else {
+            list
+        };
+        list.child(
             Scrollbar::new(&scrollbar_handle)
                 .id(("sftp-file-list-vertical-scrollbar", pane as usize))
                 .right_inset(self.frame.scrollbar_right_inset),

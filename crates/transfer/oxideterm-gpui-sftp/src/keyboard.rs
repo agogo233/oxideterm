@@ -132,6 +132,90 @@ mod tests {
             })
         });
     }
+
+    #[gpui::test]
+    fn a_typed_letter_jumps_the_remote_list_and_escape_clears_the_run(cx: &mut TestAppContext) {
+        let view = cx.new(SftpWorkspaceEntity::new);
+        let cx = cx.add_empty_window();
+        cx.update(|window, cx| {
+            view.update(cx, |s, cx| {
+                s.remote_files = std::sync::Arc::new(vec![
+                    sftp_file_entry(
+                        "favicon.ico".into(),
+                        "/right/favicon.ico".into(),
+                        SftpFileType::File,
+                        3,
+                        None,
+                    ),
+                    sftp_file_entry(
+                        "hosts".into(),
+                        "/right/hosts".into(),
+                        SftpFileType::File,
+                        3,
+                        None,
+                    ),
+                ]);
+                let chord = Keystroke::parse("f").unwrap();
+                let SftpKeyResult::Handled = s.handle_key(&chord, None, false, window, cx) else {
+                    panic!("the typed letter must be consumed by the list");
+                };
+                assert_eq!(s.selected_names(SftpPane::Remote), ["favicon.ico"]);
+                assert_eq!(s.type_ahead, "f");
+                // Escape consumes the key and drops the pending run.
+                let SftpKeyResult::Handled = s.handle_key(
+                    &Keystroke::parse("escape").unwrap(),
+                    None,
+                    false,
+                    window,
+                    cx,
+                ) else {
+                    panic!("escape must stay handled");
+                };
+                assert!(s.type_ahead.is_empty());
+                // A loading pane owns the keys, so the letter bubbles out.
+                s.remote_loading = true;
+                let SftpKeyResult::Ignored = s.handle_key(&chord, None, false, window, cx) else {
+                    panic!("a loading pane must not swallow the letter");
+                };
+                assert!(s.type_ahead.is_empty());
+            })
+        });
+    }
+
+    #[gpui::test]
+    fn the_type_ahead_run_expires_when_its_timer_fires(cx: &mut TestAppContext) {
+        let view = cx.new(SftpWorkspaceEntity::new);
+        let cx = cx.add_empty_window();
+        cx.update(|window, cx| {
+            view.update(cx, |s, cx| {
+                s.remote_files = std::sync::Arc::new(vec![sftp_file_entry(
+                    "alpha.txt".into(),
+                    "/right/alpha.txt".into(),
+                    SftpFileType::File,
+                    3,
+                    None,
+                )]);
+                let chord = Keystroke::parse("a").unwrap();
+                for _ in 0..2 {
+                    let SftpKeyResult::Handled = s.handle_key(&chord, None, false, window, cx)
+                    else {
+                        panic!("the typed letter must be consumed by the list");
+                    };
+                }
+                assert_eq!(s.type_ahead, "a");
+            });
+        });
+        // The first press' timer was replaced by the second; only the newer
+        // generation may clear the run.
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(1_500));
+        cx.run_until_parked();
+        let state = view.read(cx);
+        assert!(state.type_ahead.is_empty());
+        assert!(state.type_ahead_pane.is_none());
+        assert!(state.type_ahead_task.is_none());
+    }
 }
 
 impl SftpWorkspaceEntity {
@@ -328,6 +412,7 @@ impl SftpWorkspaceEntity {
             "escape" => {
                 self.dismiss_context_menu(cx);
                 self.clear_input_focus(cx);
+                self.clear_type_ahead(cx);
                 Handled
             }
             _ => {
@@ -337,7 +422,21 @@ impl SftpWorkspaceEntity {
                     "down" | "arrowdown" => ScrollKey::Down,
                     _ => match ScrollKey::from_keystroke(keystroke) {
                         Some(nav) => nav,
-                        None => return Ignored,
+                        None => {
+                            // A bare printable character runs the type-ahead jump.
+                            if key.chars().count() == 1
+                                && self.type_ahead_select(
+                                    pane,
+                                    tree,
+                                    key.chars().next().unwrap(),
+                                    cx,
+                                )
+                            {
+                                cx.notify();
+                                return Handled;
+                            }
+                            return Ignored;
+                        }
                     },
                 };
                 if self.navigate_files(pane, nav, tree) {

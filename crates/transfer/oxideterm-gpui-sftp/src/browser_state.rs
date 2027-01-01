@@ -1,7 +1,17 @@
 // Copyright (C) 2026 AnalyseDeCircuit
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::rc::Rc;
+
+use oxideterm_gpui_ui::virtual_list::{
+    TauriVirtualScrollAlign, scroll_tauri_virtual_list_to_index,
+};
+
 use super::*;
+
+/// A typed run is re-armed on every letter; the timer resets the sequence so
+/// the next letter restarts the match instead of extending a stale prefix.
+const SFTP_TYPE_AHEAD_TIMEOUT: Duration = Duration::from_millis(1_000);
 
 impl SftpWorkspaceEntity {
     pub(crate) fn cancel_path_edit(&mut self, pane: SftpPane, cx: &mut Context<Self>) {
@@ -52,6 +62,10 @@ impl SftpWorkspaceEntity {
         };
         self.input_value_mut(input).clear();
         self.ime_overrides.remove(&input);
+        // A different directory invalidates any typed run targeting this pane.
+        if self.type_ahead_pane == Some(pane) {
+            self.drop_type_ahead();
+        }
     }
 
     // Reset at navigation time, not when the listing arrives: the user may
@@ -404,27 +418,13 @@ impl SftpWorkspaceEntity {
                 return false;
             };
             self.select_tree_file(file.path.clone());
+            self.drop_type_ahead();
             return true;
         }
 
         let data = self.browser_list_data(pane);
         let indices = data.visible_indices();
-        // Match the original arrow behavior: start at the first visible
-        // selection, not the anchor of a possibly reversed range.
-        let current = if data.selected.is_empty() {
-            None
-        } else if data.selected.len() < indices.len()
-            && data.order.names(data.files).len() == data.files.len()
-        {
-            data.selected
-                .iter()
-                .filter_map(|name| data.order.position(data.files, &indices, name))
-                .min()
-        } else {
-            indices
-                .iter()
-                .position(|&i| data.selected.contains(&data.files[i].name))
-        };
+        let current = Self::current_visible_position(&data, &indices);
         let Some(next) = key.navigate_rows(data.scroll, spec, current, indices.len(), true) else {
             return false;
         };
@@ -433,9 +433,238 @@ impl SftpWorkspaceEntity {
             data.files[indices[next]].name.clone(),
             gpui::Modifiers::default(),
         );
+        self.drop_type_ahead();
         true
     }
 
+    // Keyboard navigation starts at the first visible selection, not the
+    // anchor of a possibly reversed range.
+    fn current_visible_position(
+        data: &SftpFileListData<'_>,
+        indices: &Rc<Vec<usize>>,
+    ) -> Option<usize> {
+        if data.selected.is_empty() {
+            return None;
+        }
+        if data.selected.len() < indices.len()
+            && data.order.names(data.files).len() == data.files.len()
+        {
+            return data
+                .selected
+                .iter()
+                .filter_map(|name| data.order.position(data.files, indices, name))
+                .min();
+        }
+        indices
+            .iter()
+            .position(|&i| data.selected.contains(&data.files[i].name))
+    }
+
+    /// Jump to the first visible row whose display name starts with the typed
+    /// run. Each letter extends the run; when the extension dead-ends it
+    /// degrades to the single letter, so repeated letters walk to the next
+    /// match instead of stopping on an impossible prefix. Returns false only
+    /// while a modal state owns the keys, so the caller may leave the key to
+    /// its default path.
+    pub(crate) fn type_ahead_select(
+        &mut self,
+        pane: SftpPane,
+        tree: bool,
+        ch: char,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let engaged = self.type_ahead_step(pane, tree, ch);
+        if engaged {
+            self.type_ahead_arm_timer(cx);
+        }
+        engaged
+    }
+
+    fn type_ahead_step(&mut self, pane: SftpPane, tree: bool, ch: char) -> bool {
+        if self.pane_loading(pane)
+            || self.context_menu.is_some()
+            || self.dialog.is_some()
+            || self.focused_input.is_some()
+        {
+            return false;
+        }
+        // The run belongs to the pane that typed it; switching panes restarts.
+        if self.type_ahead_pane != Some(pane) {
+            self.type_ahead.clear();
+        }
+        self.type_ahead_pane = Some(pane);
+        let ch: String = ch.to_lowercase().collect();
+        let extended = {
+            let mut extended = self.type_ahead.clone();
+            extended.push_str(&ch);
+            extended
+        };
+        let current = if tree {
+            let tree = self.sftp_tree_data();
+            let rows = tree.indices();
+            self.tree_selected
+                .as_deref()
+                .and_then(|path| tree.position(&rows, path))
+        } else {
+            let data = self.browser_list_data(pane);
+            Self::current_visible_position(&data, &data.visible_indices())
+        };
+        let (position, buffer) = if tree {
+            match self.find_tree_prefix(&extended, current, false) {
+                Some(pos) => (Some(pos), extended),
+                None => (self.find_tree_prefix(&ch, current, true), ch.clone()),
+            }
+        } else {
+            match self.find_flat_prefix(pane, &extended, current, false) {
+                Some(pos) => (Some(pos), extended),
+                None => (self.find_flat_prefix(pane, &ch, current, true), ch.clone()),
+            }
+        };
+        if let Some(pos) = position {
+            if tree {
+                let tree = self.sftp_tree_data();
+                let rows = tree.indices();
+                // The hit was resolved against these rows, so only a stale
+                // entry lookup can fail here.
+                let path = tree
+                    .entry(&rows[pos])
+                    .expect("prefix hit row resolves")
+                    .path
+                    .clone();
+                self.select_tree_file(path);
+                scroll_tauri_virtual_list_to_index(
+                    &self.remote_file_scroll,
+                    pos,
+                    sftp_file_list_virtual_spec(self.file_row_height),
+                    TauriVirtualScrollAlign::Nearest,
+                );
+            } else {
+                let data = self.browser_list_data(pane);
+                let indices = data.visible_indices();
+                // The hit was resolved against these visible indices.
+                let name = data.files[indices[pos]].name.clone();
+                self.select_file(pane, name, gpui::Modifiers::default());
+                let scroll = match pane {
+                    SftpPane::Local => &self.local_file_scroll,
+                    SftpPane::Remote => &self.remote_file_scroll,
+                };
+                scroll_tauri_virtual_list_to_index(
+                    scroll,
+                    pos,
+                    sftp_file_list_virtual_spec(self.file_row_height),
+                    TauriVirtualScrollAlign::Nearest,
+                );
+            }
+        }
+        // A dead end keeps the shorter run so the next letter restarts it.
+        self.type_ahead = buffer;
+        true
+    }
+
+    fn find_flat_prefix(
+        &self,
+        pane: SftpPane,
+        needle: &str,
+        start: Option<usize>,
+        skip_start: bool,
+    ) -> Option<usize> {
+        let data = self.browser_list_data(pane);
+        let indices = data.visible_indices();
+        let count = indices.len();
+        if count == 0 || needle.is_empty() {
+            return None;
+        }
+        let start = type_ahead_start(start, skip_start, count);
+        for offset in 0..count {
+            let row = (start + offset) % count;
+            let file = &data.files[indices[row]];
+            if oxideterm_sftp::display_remote_path(&file.name)
+                .to_lowercase()
+                .starts_with(needle)
+            {
+                return Some(row);
+            }
+        }
+        None
+    }
+
+    fn find_tree_prefix(
+        &self,
+        needle: &str,
+        start: Option<usize>,
+        skip_start: bool,
+    ) -> Option<usize> {
+        let tree = self.sftp_tree_data();
+        let rows = tree.indices();
+        let count = rows.len();
+        if count == 0 || needle.is_empty() {
+            return None;
+        }
+        let start = type_ahead_start(start, skip_start, count);
+        for offset in 0..count {
+            let row = (start + offset) % count;
+            let Some(file) = tree.entry(&rows[row]) else {
+                continue;
+            };
+            if oxideterm_sftp::display_remote_path(&file.name)
+                .to_lowercase()
+                .starts_with(needle)
+            {
+                return Some(row);
+            }
+        }
+        None
+    }
+
+    fn drop_type_ahead(&mut self) {
+        if self.type_ahead.is_empty() && self.type_ahead_task.is_none() {
+            return;
+        }
+        self.type_ahead.clear();
+        self.type_ahead_pane = None;
+        // Invalidate a scheduled timer so it cannot clear a newer run.
+        self.type_ahead_generation += 1;
+        self.type_ahead_task = None;
+    }
+
+    pub(crate) fn clear_type_ahead(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.type_ahead.is_empty() && self.type_ahead_task.is_none() {
+            return false;
+        }
+        self.drop_type_ahead();
+        cx.notify();
+        true
+    }
+
+    fn type_ahead_arm_timer(&mut self, cx: &mut Context<Self>) {
+        let generation = self.type_ahead_generation + 1;
+        self.type_ahead_generation = generation;
+        // Replacing the task drops the previous timer.
+        self.type_ahead_task = Some(cx.spawn(async move |entity, cx| {
+            cx.background_executor()
+                .timer(SFTP_TYPE_AHEAD_TIMEOUT)
+                .await;
+            let _ = entity.update(cx, |sftp, cx| {
+                if sftp.type_ahead_generation == generation {
+                    sftp.drop_type_ahead();
+                    cx.notify();
+                }
+            });
+        }));
+    }
+}
+
+fn type_ahead_start(start: Option<usize>, skip_start: bool, count: usize) -> usize {
+    if skip_start && let Some(start) = start {
+        // Repeats walk to the next match; without a current row the whole
+        // sequence still counts.
+        (start + 1) % count
+    } else {
+        start.unwrap_or(0)
+    }
+}
+
+impl SftpWorkspaceEntity {
     pub(crate) fn finish_file_drag(
         &mut self,
         pane: SftpPane,
@@ -709,7 +938,13 @@ impl SftpWorkspaceEntity {
             drag_over: self.drag_over_pane == Some(pane),
             tree,
             tree_selected: self.tree_selected.as_deref(),
+            type_ahead: self.active_type_ahead(pane),
         }
+    }
+
+    fn active_type_ahead(&self, pane: SftpPane) -> Option<&str> {
+        (self.type_ahead_pane == Some(pane) && !self.type_ahead.is_empty())
+            .then(|| self.type_ahead.as_str())
     }
 }
 
@@ -973,5 +1208,160 @@ mod tests {
             row_names(&state),
             ["beta", "Zeta", "Alpha", "b.txt", "Z.txt", "A.txt"]
         );
+    }
+
+    fn files_named(names: &[&str]) -> Vec<SftpFileEntry> {
+        names
+            .iter()
+            .map(|name| entry(name, SftpFileType::File, 1, true))
+            .collect()
+    }
+
+    #[test]
+    fn type_ahead_jump_selects_the_first_prefix_match_and_keeps_the_run() {
+        let mut state = SftpWorkspaceEntity::default();
+        state.replace_pane_files(
+            SftpPane::Remote,
+            vec![
+                entry("app.log", SftpFileType::File, 1, true),
+                entry("README.md", SftpFileType::File, 1, true),
+                entry("report.log", SftpFileType::File, 1, true),
+            ],
+        );
+        // Uppercase filenames must match a lowercase typed letter.
+        assert!(state.type_ahead_step(SftpPane::Remote, false, 'r'));
+        assert_eq!(state.selected_names(SftpPane::Remote), ["README.md"]);
+        assert_eq!(state.type_ahead, "r");
+        // The second letter extends the run instead of restarting it.
+        assert!(state.type_ahead_step(SftpPane::Remote, false, 'e'));
+        assert_eq!(state.type_ahead, "re");
+        assert_eq!(state.selected_names(SftpPane::Remote), ["README.md"]);
+    }
+
+    #[test]
+    fn type_ahead_repeat_walks_to_the_next_match_when_the_extension_dead_ends() {
+        let mut state = SftpWorkspaceEntity::default();
+        state.replace_pane_files(
+            SftpPane::Remote,
+            files_named(&["a.log", "apple.txt", "zeta.txt"]),
+        );
+        assert!(state.type_ahead_step(SftpPane::Remote, false, 'a'));
+        assert_eq!(state.selected_names(SftpPane::Remote), ["a.log"]);
+        // "aa" matches nothing, so the repeat walks to the next "a" file.
+        assert!(state.type_ahead_step(SftpPane::Remote, false, 'a'));
+        assert_eq!(state.selected_names(SftpPane::Remote), ["apple.txt"]);
+        assert_eq!(state.type_ahead, "a");
+    }
+
+    #[test]
+    fn type_ahead_prefers_the_extended_prefix_over_the_repeat_walk() {
+        let mut state = SftpWorkspaceEntity::default();
+        state.replace_pane_files(SftpPane::Remote, files_named(&["aa.txt", "aardvark.txt"]));
+        assert!(state.type_ahead_step(SftpPane::Remote, false, 'a'));
+        // Both letters must keep matching "aa.txt"; the naive repeat-walk
+        // regression would skip to "aardvark.txt" here.
+        assert!(state.type_ahead_step(SftpPane::Remote, false, 'a'));
+        assert_eq!(state.selected_names(SftpPane::Remote), ["aa.txt"]);
+        assert_eq!(state.type_ahead, "aa");
+    }
+
+    #[test]
+    fn type_ahead_wraps_around_when_no_match_follows_the_selection() {
+        let mut state = SftpWorkspaceEntity::default();
+        state.replace_pane_files(SftpPane::Remote, files_named(&["alpha.txt", "zeta.txt"]));
+        state.select_file(
+            SftpPane::Remote,
+            "zeta.txt".into(),
+            gpui::Modifiers::default(),
+        );
+        assert!(state.type_ahead_step(SftpPane::Remote, false, 'a'));
+        assert_eq!(state.selected_names(SftpPane::Remote), ["alpha.txt"]);
+    }
+
+    #[test]
+    fn type_ahead_keeps_the_single_letter_when_nothing_matches() {
+        let mut state = SftpWorkspaceEntity::default();
+        state.replace_pane_files(SftpPane::Remote, files_named(&["alpha.txt"]));
+        assert!(state.type_ahead_step(SftpPane::Remote, false, 'q'));
+        // Engaged (the key was consumed) but no row matches, so the selection
+        // stays untouched while the letter survives for the next step.
+        assert_eq!(state.selected_names(SftpPane::Remote), []);
+        assert_eq!(state.type_ahead, "q");
+    }
+
+    #[test]
+    fn type_ahead_stays_put_while_a_modal_state_owns_the_keys() {
+        let mut state = SftpWorkspaceEntity::default();
+        state.replace_pane_files(SftpPane::Remote, files_named(&["alpha.txt"]));
+        state.remote_loading = true;
+        assert!(!state.type_ahead_step(SftpPane::Remote, false, 'a'));
+        state.remote_loading = false;
+        state.focused_input = Some(SftpInput::RemoteFilter);
+        assert!(!state.type_ahead_step(SftpPane::Remote, false, 'a'));
+        state.focused_input = None;
+        state.dialog = Some(SftpDialog::Drives(Err("blocked".into())));
+        assert!(!state.type_ahead_step(SftpPane::Remote, false, 'a'));
+        assert!(state.type_ahead.is_empty());
+    }
+
+    #[test]
+    fn type_ahead_run_restarts_when_the_pane_changes() {
+        let mut state = SftpWorkspaceEntity::default();
+        state.replace_pane_files(SftpPane::Remote, files_named(&["a.txt", "apple.txt"]));
+        state.replace_pane_files(SftpPane::Local, files_named(&["alpha.txt", "m.txt"]));
+        assert!(state.type_ahead_step(SftpPane::Remote, false, 'a'));
+        assert_eq!(state.selected_names(SftpPane::Remote), ["a.txt"]);
+        assert!(state.type_ahead_step(SftpPane::Local, false, 'a'));
+        // The remote run must not seed the local match as "aa".
+        assert_eq!(state.selected_names(SftpPane::Local), ["alpha.txt"]);
+        assert_eq!(state.type_ahead, "a");
+        assert_eq!(state.type_ahead_pane, Some(SftpPane::Local));
+    }
+
+    #[test]
+    fn type_ahead_tree_jump_matches_visible_tree_rows() {
+        let mut state = SftpWorkspaceEntity::default();
+        state.replace_pane_files(
+            SftpPane::Remote,
+            vec![
+                entry("Alpha", SftpFileType::Directory, 0, true),
+                entry("Beta", SftpFileType::Directory, 0, true),
+            ],
+        );
+        state.tree_expanded.insert("/Alpha".into());
+        state.tree_children.insert(
+            "/Alpha".into(),
+            vec![
+                entry("b.txt", SftpFileType::File, 1, true),
+                entry("zeta.txt", SftpFileType::File, 1, true),
+            ],
+        );
+        assert!(state.type_ahead_step(SftpPane::Remote, true, 'b'));
+        assert_eq!(
+            state.selected_tree_file().map(|file| file.path),
+            Some("/b.txt".to_string())
+        );
+        assert_eq!(state.type_ahead, "b");
+    }
+
+    #[test]
+    fn type_ahead_run_drops_when_the_directory_changes() {
+        let mut state = SftpWorkspaceEntity::default();
+        state.replace_pane_files(SftpPane::Remote, files_named(&["alpha.txt"]));
+        state.remote_path = "/home".into();
+        assert!(state.type_ahead_step(SftpPane::Remote, false, 'a'));
+        assert_eq!(state.type_ahead, "a");
+        state.set_browser_directory(SftpPane::Remote, "/elsewhere".into());
+        assert!(state.type_ahead.is_empty());
+        assert!(state.type_ahead_pane.is_none());
+    }
+
+    #[test]
+    fn type_ahead_run_drops_when_arrow_keys_navigate() {
+        let mut state = SftpWorkspaceEntity::default();
+        state.replace_pane_files(SftpPane::Remote, files_named(&["alpha.txt", "zeta.txt"]));
+        assert!(state.type_ahead_step(SftpPane::Remote, false, 'a'));
+        assert!(state.navigate_files(SftpPane::Remote, ScrollKey::Down, false));
+        assert!(state.type_ahead.is_empty());
     }
 }

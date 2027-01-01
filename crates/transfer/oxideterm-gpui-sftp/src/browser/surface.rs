@@ -80,17 +80,60 @@ impl SftpBrowserView {
                 if !this.sidebar_list_focus.is_focused(window) {
                     return;
                 }
-                let Some(key) = ScrollKey::from_keystroke(&event.keystroke) else {
+                let keystroke = &event.keystroke;
+                if let Some(key) = ScrollKey::from_keystroke(keystroke) {
+                    this.sftp_view().update(cx, |state, cx| {
+                        let tree = state.tree_mode(this.tree_enabled);
+                        if state.navigate_files(SftpPane::Remote, key, tree) {
+                            cx.notify();
+                        }
+                    });
+                    window.prevent_default();
+                    cx.stop_propagation();
                     return;
-                };
-                this.sftp_view().update(cx, |state, cx| {
-                    let tree = state.tree_mode(this.tree_enabled);
-                    if state.navigate_files(SftpPane::Remote, key, tree) {
-                        cx.notify();
+                }
+                let key = keystroke.key.as_str();
+                if key == "escape"
+                    && !keystroke.modifiers.platform
+                    && !keystroke.modifiers.control
+                    && !keystroke.modifiers.alt
+                {
+                    // Only swallow escape while a typed run is pending; otherwise
+                    // the key keeps its default path into the terminal session.
+                    if this
+                        .sftp_view()
+                        .update(cx, |state, cx| state.clear_type_ahead(cx))
+                    {
+                        window.prevent_default();
+                        cx.stop_propagation();
                     }
-                });
-                window.prevent_default();
-                cx.stop_propagation();
+                    return;
+                }
+                if key.chars().count() == 1
+                    && !keystroke.modifiers.platform
+                    && !keystroke.modifiers.control
+                    && !keystroke.modifiers.alt
+                {
+                    // A bare letter runs the type-ahead jump; only consume the
+                    // key when the jump engages so the terminal keeps the rest.
+                    let consumed = this.sftp_view().update(cx, |state, cx| {
+                        let tree = state.tree_mode(this.tree_enabled);
+                        let consumed = state.type_ahead_select(
+                            SftpPane::Remote,
+                            tree,
+                            key.chars().next().unwrap(),
+                            cx,
+                        );
+                        if consumed {
+                            cx.notify();
+                        }
+                        consumed
+                    });
+                    if consumed {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    }
+                }
             }))
             .flex_1()
             .min_h(px(0.0))
