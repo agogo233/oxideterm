@@ -220,6 +220,7 @@ pub struct TerminalUiPreferences {
     pub render_policy: EffectiveRenderPolicy,
     pub background: Option<TerminalBackgroundPreferences>,
     pub transparent_background: bool,
+    pub workbench_canvas_tint: bool,
     pub processing_failed_message: String,
     pub function_key_prompt: [String; 3],
     pub reconnect_label: String,
@@ -390,6 +391,7 @@ impl Default for TerminalUiPreferences {
             render_policy: EffectiveRenderPolicy::quality(),
             background: None,
             transparent_background: false,
+            workbench_canvas_tint: false,
             function_key_prompt: Default::default(),
             processing_failed_message:
                 "Terminal processing stopped. Reconnect this session to continue.".into(),
@@ -421,10 +423,7 @@ pub(crate) enum TerminalRenderTier {
 }
 
 impl TerminalRenderTier {
-    pub(crate) fn localized_label<'a>(
-        self,
-        labels: &'a TerminalPerformanceOverlayLabels,
-    ) -> &'a str {
+    pub(crate) fn localized_label(self, labels: &TerminalPerformanceOverlayLabels) -> &str {
         match self {
             Self::Boost => &labels.tier_boost,
             Self::Normal => &labels.tier_normal,
@@ -605,6 +604,7 @@ pub struct TerminalNotice {
 pub struct TerminalAutosuggestLabels {
     pub selection_shortcut: Option<String>,
     pub history_source: String,
+    pub quick_command_source: String,
     pub navigation_hint: String,
     pub dismiss_hint: String,
 }
@@ -614,6 +614,7 @@ impl Default for TerminalAutosuggestLabels {
         Self {
             selection_shortcut: None,
             history_source: "history".to_string(),
+            quick_command_source: "quick".to_string(),
             navigation_hint: "{{select}} select · {{run}} run · Click fill".into(),
             dismiss_hint: "{{dismiss}} close · {{remove}} remove".into(),
         }

@@ -2,6 +2,8 @@ use std::path::Path;
 
 use oxideterm_gpui_ui::select::SelectAnchorId;
 use oxideterm_i18n::I18n;
+#[cfg(not(target_family = "wasm"))]
+use oxideterm_settings::StartupWorkspaceRestoreMode;
 use oxideterm_settings::{
     AiThinkingStyle, AnimationSpeed, BackgroundFit, ConflictAction,
     CursorStyle as SettingsCursorStyle, DiagnosticsLogLevel, FontFamily, IdeAgentMode, Language,
@@ -432,6 +434,14 @@ pub fn sftp_directory_parallelism_options() -> &'static [i64] {
     &[1, 2, 3, 4, 5, 6, 8, 10, 12, 16]
 }
 
+pub fn preview_max_size_mb_options() -> &'static [i64] {
+    &[5, 10, 20, 50, 100, 200]
+}
+
+pub fn preview_max_size_label(size_mb: i64) -> String {
+    format!("{size_mb} MB")
+}
+
 pub fn sftp_transfer_count_label(i18n: &I18n, count: i64) -> String {
     i18n.t_count("settings_view.sftp.transfer_count", count.max(0) as u64)
 }
@@ -568,6 +578,14 @@ pub fn set_diagnostics_log_level(
     level: oxideterm_settings::DiagnosticsLogLevel,
 ) {
     settings.diagnostics.set_log_level(level);
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub fn set_startup_workspace_restore(
+    settings: &mut PersistedSettings,
+    mode: StartupWorkspaceRestoreMode,
+) {
+    settings.general.startup_workspace_restore = mode;
 }
 
 pub fn set_terminal_autosuggest_enabled(settings: &mut PersistedSettings, value: bool) {
@@ -740,6 +758,24 @@ pub fn cycle_ai_thinking(settings: &mut PersistedSettings) {
         AiThinkingStyle::Detailed => AiThinkingStyle::Compact,
         AiThinkingStyle::Compact => AiThinkingStyle::Detailed,
     };
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn startup_workspace_restore_label(
+    mode: StartupWorkspaceRestoreMode,
+    i18n: &I18n,
+) -> String {
+    match mode {
+        StartupWorkspaceRestoreMode::Off => {
+            i18n.t("settings_view.general.startup_workspace_restore_off")
+        }
+        StartupWorkspaceRestoreMode::LayoutOnly => {
+            i18n.t("settings_view.general.startup_workspace_restore_layout_only")
+        }
+        StartupWorkspaceRestoreMode::RestoreAndReconnect => {
+            i18n.t("settings_view.general.startup_workspace_restore_and_reconnect")
+        }
+    }
 }
 
 pub fn diagnostics_log_level_label(level: DiagnosticsLogLevel, i18n: &I18n) -> String {

@@ -41,8 +41,9 @@ members = [
   "crates/desktop/oxideterm-remote-surface",
 
   "crates/editor/oxideterm-editor-core",
+  "crates/database/oxideterm-db-core",
   "crates/database/oxideterm-sqlite",
-  "crates/database/oxideterm-gpui-sqlite",
+  "crates/database/oxideterm-gpui-database",
   "crates/editor/oxideterm-editor-syntax",
   "crates/editor/oxideterm-gpui-editor",
   "crates/editor/oxideterm-gpui-ide",
@@ -61,6 +62,7 @@ members = [
   "crates/foundation/oxideterm-environment",
   "crates/foundation/oxideterm-i18n",
   "crates/foundation/oxideterm-notification-center",
+  "crates/foundation/oxideterm-user-regex",
   "crates/foundation/oxideterm-workspace",
 
   "crates/gpui/gpui",
@@ -174,7 +176,7 @@ suppaftp = { path = "crates/vendor/suppaftp" }
 edition = "2024"
 license = "GPL-3.0-only"
 publish = false
-version = "2.7.0-beta.4"
+version = "2.7.0-beta.5"
 
 [workspace.dependencies]
 # Local packages. Opt into defaults at the call site for dependencies shared
@@ -197,8 +199,9 @@ oxideterm-desktop-presence = { path = "crates/app/oxideterm-desktop-presence" }
 oxideterm-discovery = { path = "crates/connection/oxideterm-discovery" }
 oxideterm-docker = { path = "crates/connection/oxideterm-docker" }
 oxideterm-editor-core = { path = "crates/editor/oxideterm-editor-core" }
+oxideterm-db-core = { path = "crates/database/oxideterm-db-core" }
 oxideterm-sqlite = { path = "crates/database/oxideterm-sqlite" }
-oxideterm-gpui-sqlite = { path = "crates/database/oxideterm-gpui-sqlite" }
+oxideterm-gpui-database = { path = "crates/database/oxideterm-gpui-database" }
 oxideterm-editor-syntax = { path = "crates/editor/oxideterm-editor-syntax" }
 oxideterm-environment = { path = "crates/foundation/oxideterm-environment" }
 oxideterm-et = { path = "crates/connection/oxideterm-et", default-features = false }
@@ -283,6 +286,7 @@ oxideterm-theme = { path = "crates/ui/oxideterm-theme" }
 oxideterm-tmux = { path = "crates/terminal/oxideterm-tmux" }
 oxideterm-topology = { path = "crates/connection/oxideterm-topology" }
 oxideterm-trzsz = { path = "crates/transfer/oxideterm-trzsz" }
+oxideterm-user-regex = { path = "crates/foundation/oxideterm-user-regex" }
 oxideterm-workspace = { path = "crates/foundation/oxideterm-workspace", default-features = false }
 oxideterm-wsl-graphics = { path = "crates/terminal/oxideterm-wsl-graphics" }
 oxideterm-x11-forwarding = { path = "crates/connection/oxideterm-x11-forwarding" }
@@ -335,6 +339,7 @@ embed-resource = "3.0.9"
 encoding_rs = "0.8"
 env_logger = "0.11"
 etagere = "0.2"
+fancy-regex = "0.16"
 foreign-types = "0.5"
 futures-util = "0.3"
 futures = "0.3"

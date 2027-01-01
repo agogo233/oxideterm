@@ -1648,10 +1648,14 @@ impl WorkspaceApp {
             window,
             cx,
         );
-        let has_background_image = self.background_surface_active(tab_background_key(&tab_kind));
         let window_background_layer =
             self.render_workspace_window_background(window_background, window, cx);
         let has_window_background = window_background_layer.is_some();
+        // This window has an opaque root; in-app glass alone is not a wallpaper.
+        let has_background_image = has_window_background
+            || self
+                .terminal_background_preferences(tab_background_key(&tab_kind))
+                .is_some();
 
         let window_content = div()
             .size_full()
@@ -1786,7 +1790,8 @@ impl WorkspaceApp {
                 self.render_detached_terminal_surface(tab_id, root_pane, window, cx)
             }
             _ => {
-                let has_background = self.window_background_preferences().is_some();
+                let has_background =
+                    self.window_background_active() || self.workbench_glass(window);
                 self.render_empty_workspace(
                     f32::from(window.viewport_size().width),
                     has_background,
@@ -1808,7 +1813,9 @@ impl WorkspaceApp {
         let button_layout = sidebar::client_titlebar_button_layout(cx);
         let supported_controls = window.window_controls();
         let show_window_controls = self.window_titlebar_controls_visible(window);
-        let titlebar_bg = if oxideterm_gpui_ui::in_app_frosted_glass_enabled() {
+        let titlebar_bg = if self.window_background_active()
+            || oxideterm_gpui_ui::in_app_frosted_glass_enabled()
+        {
             self.workspace_chrome_background(theme.bg)
         } else {
             oxideterm_gpui_ui::color_for_background(theme.bg, has_background_image, 0xd9)
@@ -1822,7 +1829,9 @@ impl WorkspaceApp {
             .border_b_1()
             .border_color(self.workspace_chrome_divider())
             .when_some(
-                oxideterm_gpui_ui::in_app_frosted_glass_blur(16.0),
+                (!self.window_background_active())
+                    .then(|| oxideterm_gpui_ui::in_app_frosted_glass_blur(16.0))
+                    .flatten(),
                 |bar, radius| bar.backdrop_blur(radius),
             )
             .bg(titlebar_bg)

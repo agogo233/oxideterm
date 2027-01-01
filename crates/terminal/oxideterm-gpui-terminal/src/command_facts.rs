@@ -79,8 +79,41 @@ impl fmt::Debug for TerminalAutosuggestCommandRecord {
 }
 
 #[derive(Clone, Eq, PartialEq)]
+pub struct TerminalQuickCommandSuggestion {
+    pub id: String,
+    pub name: String,
+    pub command: String,
+    pub description: Option<String>,
+    pub requires_modal: bool,
+}
+
+impl fmt::Debug for TerminalQuickCommandSuggestion {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("TerminalQuickCommandSuggestion")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            // Quick command bodies may contain sensitive values and must not enter diagnostics.
+            .field("command", &"<redacted>")
+            .field("requires_modal", &self.requires_modal)
+            .finish()
+    }
+}
+
+#[derive(Clone, Eq, PartialEq)]
+pub(crate) enum TerminalAutosuggestCandidateKind {
+    History,
+    QuickCommand {
+        id: String,
+        name: String,
+        requires_modal: bool,
+    },
+}
+
+#[derive(Clone, Eq, PartialEq)]
 pub(crate) struct TerminalAutosuggestCandidate {
     pub(crate) command: String,
+    pub(crate) kind: TerminalAutosuggestCandidateKind,
     pub(crate) use_count: usize,
     pub(crate) last_used_at: u64,
 }
@@ -913,6 +946,40 @@ impl CommandFactLedger {
         }
     }
 
+    pub(crate) fn record_cleared_execution(&mut self, mark: &TerminalCommandMark) {
+        // An execution from the discarded grid may predate the live submission.
+        // Record it by id without advancing the live pane's open fact or audit.
+        let preserve = self
+            .latest
+            .and_then(|i| self.facts.get_index(i))
+            .is_some_and(|(id, fact)| {
+                id.as_ref() != mark.command_id.as_str()
+                    && fact.status == TerminalCommandFactStatus::Open
+            });
+        let mut live = PaneFacts::default();
+        if preserve {
+            self.swap_pane(&mut live);
+        }
+        self.create_from_mark(mark);
+        if preserve {
+            self.swap_pane(&mut live);
+        } else {
+            self.reflow_visual_ranges(&[]);
+        }
+    }
+
+    pub(crate) fn retire_cleared_submission(&mut self, mut mark: TerminalCommandMark) {
+        if self
+            .facts
+            .get(mark.command_id.as_str())
+            .is_some_and(|fact| fact.status == TerminalCommandFactStatus::Open)
+        {
+            mark.stale = true;
+            mark.closed_by = Some(TerminalCommandMarkClosedBy::TerminalReset);
+            self.close_from_mark(&mark);
+        }
+    }
+
     pub(crate) fn close_from_mark(&mut self, mark: &TerminalCommandMark) {
         if let Some(operation) = self.audit_commands.remove(&mark.command_id) {
             use oxideterm_audit::{AuditEvidence, AuditOutcome};
@@ -936,12 +1003,18 @@ impl CommandFactLedger {
         let mut end_line = None;
         if let Some((index, _, fact)) = self.facts.get_full_mut(mark.command_id.as_str()) {
             fact.submitted_by = mark.submitted_by.or(fact.submitted_by);
-            fact.end_global_line = Some(
+            // The exit status survives a host clear, but the new cursor cannot
+            // describe the end of output in the discarded grid.
+            let detached = mark.detached_from_grid();
+            fact.end_global_line = (!detached).then_some(
                 mark.end_line
                     .unwrap_or(mark.start_line)
                     .max(mark.start_line),
             );
-            fact.status = if mark.stale {
+            fact.status = if mark.stale
+                && !(detached
+                    && mark.closed_by == Some(TerminalCommandMarkClosedBy::ShellIntegration))
+            {
                 TerminalCommandFactStatus::Stale
             } else {
                 TerminalCommandFactStatus::Closed
@@ -1109,10 +1182,111 @@ fn ranked_suggestions(
         .into_iter()
         .map(|candidate| TerminalAutosuggestCandidate {
             command: candidate.command.to_owned(),
+            kind: TerminalAutosuggestCandidateKind::History,
             use_count: candidate.use_count,
             last_used_at: candidate.last_used_at,
         })
         .collect()
+}
+
+pub(crate) fn ranked_quick_command_suggestions(
+    commands: &[TerminalQuickCommandSuggestion],
+    query: &str,
+    limit: usize,
+) -> Vec<TerminalAutosuggestCandidate> {
+    let trimmed = query.trim_start();
+    if trimmed.is_empty() || limit == 0 || commands.is_empty() {
+        return Vec::new();
+    }
+    struct Match<'a> {
+        item: &'a TerminalQuickCommandSuggestion,
+        score: f64,
+    }
+    let folded_query = zeroize::Zeroizing::new(trimmed.to_lowercase());
+    let mut matches = Vec::new();
+    for item in commands {
+        let command = item.command.as_str();
+        if command.trim().is_empty() {
+            continue;
+        }
+        if !item.requires_modal && command == query {
+            continue;
+        }
+        let command_score = if command.starts_with(trimmed) {
+            1000.0 + trimmed.len() as f64 * 8.0
+        } else {
+            let folded = zeroize::Zeroizing::new(command.to_lowercase());
+            folded_autosuggest_score(&folded, &folded_query, trimmed.len())
+        };
+        let name_score = if item.name.starts_with(trimmed) {
+            1000.0 + trimmed.len() as f64 * 8.0
+        } else {
+            let folded = zeroize::Zeroizing::new(item.name.to_lowercase());
+            folded_autosuggest_score(&folded, &folded_query, trimmed.len())
+        };
+        let score = command_score.max(name_score);
+        if score <= 0.0 {
+            continue;
+        }
+        matches.push(Match { item, score });
+    }
+    let compare = |left: &Match<'_>, right: &Match<'_>| {
+        right
+            .score
+            .total_cmp(&left.score)
+            .then_with(|| left.item.name.cmp(&right.item.name))
+            .then_with(|| left.item.command.cmp(&right.item.command))
+    };
+    if matches.len() > limit {
+        matches.select_nth_unstable_by(limit - 1, compare);
+        matches.truncate(limit);
+    }
+    matches.sort_unstable_by(compare);
+    matches
+        .into_iter()
+        .map(|entry| TerminalAutosuggestCandidate {
+            command: entry.item.command.clone(),
+            kind: TerminalAutosuggestCandidateKind::QuickCommand {
+                id: entry.item.id.clone(),
+                name: entry.item.name.clone(),
+                requires_modal: entry.item.requires_modal,
+            },
+            use_count: 0,
+            last_used_at: 0,
+        })
+        .collect()
+}
+
+pub(crate) fn merge_autosuggest_candidates(
+    quick: Vec<TerminalAutosuggestCandidate>,
+    history: Vec<TerminalAutosuggestCandidate>,
+) -> Vec<TerminalAutosuggestCandidate> {
+    if quick.is_empty() {
+        return history;
+    }
+    let limit = TERMINAL_AUTOSUGGEST_MAX_CANDIDATES;
+    // Cap quick commands when history also matched so saved snippets never crowd out recent history.
+    let quick_cap = if history.is_empty() {
+        limit
+    } else {
+        (limit / 2).max(1)
+    };
+    let mut merged = Vec::with_capacity(limit);
+    let mut seen = std::collections::HashSet::with_capacity(limit);
+    for candidate in quick.into_iter().take(quick_cap) {
+        if seen.insert(candidate.command.clone()) {
+            merged.push(candidate);
+        }
+    }
+    for candidate in history {
+        if merged.len() >= limit {
+            break;
+        }
+        if seen.insert(candidate.command.clone()) {
+            merged.push(candidate);
+        }
+    }
+    merged
 }
 
 fn trim_autosuggest_records(records: &mut Vec<TerminalAutosuggestCommandRecord>) {

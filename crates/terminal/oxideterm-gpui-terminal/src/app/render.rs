@@ -163,7 +163,7 @@ fn terminal_autosuggest_highlight_ranges(
             .collect()
     } else {
         let mut remaining = query.chars().peekable();
-        normalized
+        let subseq: Vec<_> = normalized
             .chars()
             .zip(&source_ranges)
             .filter_map(|(ch, range)| {
@@ -174,7 +174,12 @@ fn terminal_autosuggest_highlight_ranges(
                     None
                 }
             })
-            .collect()
+            .collect();
+        if remaining.peek().is_some() {
+            Vec::new()
+        } else {
+            subseq
+        }
     };
     let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
     for range in matched {
@@ -723,7 +728,12 @@ impl Render for TerminalPane {
         }
         let transparent_pane_base =
             terminal_pane_base_is_transparent(self.preferences.transparent_background);
-        let background_scrim = (transparent_pane_base || background_layer.is_some()).then(|| {
+        // A wallpaper needs its own scrim. Without one, tint the pane itself
+        // with the terminal palette, independently of the application theme.
+        let has_wallpaper = transparent_pane_base || background_layer.is_some();
+        let glass_base =
+            self.native_backdrop && self.preferences.workbench_canvas_tint && !has_wallpaper;
+        let background_scrim = has_wallpaper.then(|| {
             // Keep terminal imagery behind the same uniform canvas tint used by
             // non-terminal tabs and sidebars so bright backgrounds never expose raw pixels.
             let alpha = (self
@@ -1111,7 +1121,11 @@ impl Render for TerminalPane {
             Some(TerminalElementInput {
                 focus_handle: self.focus_handle.clone(),
                 view: cx.entity(),
-                last_viewport_bounds: self.bounds,
+                // A gutter toggle, precision change or extra line-number digit can
+                // change the available PTY columns without moving the pane.
+                last_viewport_bounds: self
+                    .bounds
+                    .filter(|_| self.viewport_gutter_cells == self.gutter_cells()),
                 last_viewport_scale_factor_bits: self.viewport_scale_factor_bits,
             }),
         )
@@ -1166,7 +1180,8 @@ impl Render for TerminalPane {
         .row_timestamps(row_timestamps)
         .timestamp_precision(self.preferences.timestamp_precision)
         .line_numbers_enabled(self.terminal_line_numbers_enabled)
-        .transparent_background(background.is_some() || self.preferences.transparent_background)
+        .gutter_buffer_lines(self.gutter_buffer_lines())
+        .transparent_background(has_wallpaper || glass_base)
         .ghost_text(self.terminal_ghost_text())
         .viewport_rows(viewport_rows)
         .scrollbar_display_offset(scrollbar_display_offset)
@@ -1233,6 +1248,11 @@ impl Render for TerminalPane {
             font_family: SharedString::from(self.preferences.font_family.clone()),
             background: if transparent_pane_base {
                 rgba(0x00000000)
+            } else if glass_base {
+                oxideterm_gpui_ui::surface::glass_canvas_tint(
+                    &self.theme.tokens,
+                    self.theme.background,
+                )
             } else {
                 rgb(self.theme.background)
             },
@@ -1564,9 +1584,29 @@ impl TerminalPane {
         let row_height = tokens.metrics.ui_text_sm + tokens.metrics.ui_menu_item_padding_y * 2.0;
         let header_height = 28.0;
         let footer_height = 44.0;
-        let has_long_command = candidates
-            .iter()
-            .any(|candidate| candidate.command.chars().count() > 48);
+        let has_long_command = candidates.iter().any(|candidate| {
+            candidate.command.chars().count() > 48 || candidate.command.contains(['\n', '\r'])
+        });
+        let has_quick = candidates.iter().any(|candidate| {
+            matches!(
+                candidate.kind,
+                crate::command_facts::TerminalAutosuggestCandidateKind::QuickCommand { .. }
+            )
+        });
+        let has_history = candidates.iter().any(|candidate| {
+            matches!(
+                candidate.kind,
+                crate::command_facts::TerminalAutosuggestCandidateKind::History
+            )
+        });
+        let header_source = match (has_quick, has_history) {
+            (true, false) => labels.quick_command_source.clone(),
+            (true, true) => format!(
+                "{} · {}",
+                labels.quick_command_source, labels.history_source
+            ),
+            _ => labels.history_source.clone(),
+        };
         let desired_height = header_height
             + footer_height
             + row_height * candidates.len() as f32
@@ -1605,9 +1645,16 @@ impl TerminalPane {
             .track_scroll(&self.autosuggest_scroll);
         for (index, candidate) in candidates.iter().enumerate() {
             let active = selected == Some(index);
-            let fill_command = zeroize::Zeroizing::new(candidate.command.clone());
-            let remove_command = zeroize::Zeroizing::new(candidate.command.clone());
-            let highlights = terminal_autosuggest_highlight_ranges(&candidate.command, query)
+            let candidate_for_click = candidate.clone();
+            let display_command = if candidate.command.contains(['\n', '\r']) {
+                candidate
+                    .command
+                    .replace("\r\n", " ↵ ")
+                    .replace(['\n', '\r'], " ↵ ")
+            } else {
+                candidate.command.clone()
+            };
+            let highlights = terminal_autosuggest_highlight_ranges(&display_command, query)
                 .into_iter()
                 .map(|range| {
                     (
@@ -1618,6 +1665,20 @@ impl TerminalPane {
                         },
                     )
                 });
+            let (icon_path, icon_color, quick_name) = match &candidate.kind {
+                crate::command_facts::TerminalAutosuggestCandidateKind::History => {
+                    ("lucide/history.svg", rgb(tokens.ui.text_muted), None)
+                }
+                crate::command_facts::TerminalAutosuggestCandidateKind::QuickCommand {
+                    name,
+                    ..
+                } => ("lucide/zap.svg", rgb(tokens.ui.accent), Some(name.clone())),
+            };
+            let remove_command = matches!(
+                candidate.kind,
+                crate::command_facts::TerminalAutosuggestCandidateKind::History
+            )
+            .then(|| zeroize::Zeroizing::new(candidate.command.clone()));
             rows = rows.child(
                 div()
                     .id(("terminal-autosuggest-row", index))
@@ -1646,16 +1707,20 @@ impl TerminalPane {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
-                            this.fill_terminal_autosuggest_command(&fill_command, false, cx);
+                            this.accept_terminal_autosuggest_candidate(
+                                &candidate_for_click,
+                                false,
+                                cx,
+                            );
                             cx.stop_propagation();
                         }),
                     )
                     .child(
                         gpui::svg()
-                            .path("lucide/history.svg")
+                            .path(icon_path)
                             .size(px(14.0))
                             .flex_none()
-                            .text_color(rgb(tokens.ui.text_muted)),
+                            .text_color(icon_color),
                     )
                     .child(
                         div()
@@ -1664,41 +1729,75 @@ impl TerminalPane {
                             .truncate()
                             .font_family(mono_font.clone())
                             .child(
-                                gpui::StyledText::new(candidate.command.clone())
-                                    .with_highlights(highlights),
+                                gpui::StyledText::new(display_command).with_highlights(highlights),
                             ),
                     )
-                    .child(
-                        div()
-                            .id(("terminal-autosuggest-remove", index))
-                            .size(px(20.0))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(tokens.radii.sm))
-                            .when(!active, |button| {
-                                button
-                                    .invisible()
-                                    .group_hover("terminal-autosuggest-row", |style| {
-                                        style.visible()
-                                    })
-                            })
-                            .hover(|button| button.bg(rgb(tokens.ui.bg_hover)))
-                            .child(
-                                gpui::svg()
-                                    .path("lucide/trash-2.svg")
-                                    .size(px(13.0))
-                                    .text_color(rgb(tokens.ui.text_muted)),
-                            )
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.remove_terminal_autosuggest_command(&remove_command, cx);
-                                    cx.stop_propagation();
-                                }),
-                            ),
-                    ),
+                    .when_some(quick_name, |row, name| {
+                        let name_highlights = terminal_autosuggest_highlight_ranges(&name, query)
+                            .into_iter()
+                            .map(|range| {
+                                (
+                                    range,
+                                    gpui::HighlightStyle {
+                                        color: Some(rgb(tokens.ui.accent).into()),
+                                        font_weight: Some(gpui::FontWeight::SEMIBOLD),
+                                        ..Default::default()
+                                    },
+                                )
+                            });
+                        row.child(
+                            div()
+                                .max_w(px(150.0))
+                                .flex_none()
+                                .truncate()
+                                .rounded(px(tokens.radii.sm))
+                                .bg(rgba((tokens.ui.accent << 8) | 0x1a))
+                                .px(px(6.0))
+                                .py(px(1.0))
+                                .text_size(px(10.0))
+                                .line_height(px(14.0))
+                                .text_color(rgb(tokens.ui.text_secondary))
+                                .child(
+                                    gpui::StyledText::new(name).with_highlights(name_highlights),
+                                ),
+                        )
+                    })
+                    .when_some(remove_command, |row, remove_command| {
+                        row.child(
+                            div()
+                                .id(("terminal-autosuggest-remove", index))
+                                .size(px(20.0))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(tokens.radii.sm))
+                                .when(!active, |button| {
+                                    button
+                                        .invisible()
+                                        .group_hover("terminal-autosuggest-row", |style| {
+                                            style.visible()
+                                        })
+                                })
+                                .hover(|button| button.bg(rgb(tokens.ui.bg_hover)))
+                                .child(
+                                    gpui::svg()
+                                        .path("lucide/trash-2.svg")
+                                        .size(px(13.0))
+                                        .text_color(rgb(tokens.ui.text_muted)),
+                                )
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.remove_terminal_autosuggest_command(
+                                            &remove_command,
+                                            cx,
+                                        );
+                                        cx.stop_propagation();
+                                    }),
+                                ),
+                        )
+                    }),
             );
         }
         let menu = menu_content(tokens)
@@ -1722,7 +1821,7 @@ impl TerminalPane {
                     .border_color(rgb(tokens.ui.border))
                     .text_size(px(tokens.metrics.ui_text_xs))
                     .text_color(rgb(tokens.ui.text_muted))
-                    .child(labels.history_source.clone())
+                    .child(header_source)
                     .child(
                         self.preferences
                             .i18n
@@ -3378,7 +3477,7 @@ impl TerminalPane {
                             .w(px(w))
                             .child(self.render_terminal_context_menu_item(
                                 "lucide/shield.svg",
-                                copy_redacted_label.clone(),
+                                copy_redacted_label,
                                 !menu.has_selection,
                                 |this, _, _, cx| {
                                     this.dismiss_terminal_context_menu(cx);
@@ -3399,7 +3498,7 @@ impl TerminalPane {
                             ))
                             .child(self.render_terminal_context_menu_item(
                                 "lucide/terminal.svg",
-                                copy_command_label.clone(),
+                                copy_command_label,
                                 !has_command_text,
                                 move |this, _event, _window, cx| {
                                     this.dismiss_terminal_context_menu(cx);
@@ -3420,7 +3519,7 @@ impl TerminalPane {
                             ))
                             .child(self.render_terminal_context_menu_item(
                                 "lucide/corner-down-left.svg",
-                                insert_selection_label.clone(),
+                                insert_selection_label,
                                 !free_type_insert_selection_available,
                                 move |this, _event, _window, cx| {
                                     this.dismiss_terminal_context_menu(cx);
@@ -3434,7 +3533,7 @@ impl TerminalPane {
                             ))
                             .child(self.render_terminal_context_menu_item(
                                 "lucide/refresh-cw.svg",
-                                replace_command_label.clone(),
+                                replace_command_label,
                                 !free_type_replace_command_available,
                                 move |this, _event, _window, cx| {
                                     this.dismiss_terminal_context_menu(cx);
@@ -3448,7 +3547,7 @@ impl TerminalPane {
                             ))
                             .child(self.render_terminal_context_menu_item(
                                 "lucide/terminal.svg",
-                                fill_command_bar_label.clone(),
+                                fill_command_bar_label,
                                 !menu.has_selection,
                                 |this, _event, _window, cx| {
                                     this.request_context_action(
@@ -3479,7 +3578,7 @@ impl TerminalPane {
                             .w(px(w))
                             .child(self.render_terminal_context_menu_item(
                                 "lucide/check-square.svg",
-                                select_command_label.clone(),
+                                select_command_label,
                                 !has_command_mark,
                                 move |this, _event, _window, cx| {
                                     this.dismiss_terminal_context_menu(cx);
@@ -3505,7 +3604,7 @@ impl TerminalPane {
                             .child(context_menu_separator(tokens))
                             .child(self.render_terminal_context_menu_item(
                                 "lucide/arrow-up.svg",
-                                previous_command_label.clone(),
+                                previous_command_label,
                                 !menu.has_previous_command,
                                 move |this, _event, _window, cx| {
                                     this.dismiss_terminal_context_menu(cx);
@@ -3519,7 +3618,7 @@ impl TerminalPane {
                             ))
                             .child(self.render_terminal_context_menu_item(
                                 "lucide/arrow-down.svg",
-                                next_command_label.clone(),
+                                next_command_label,
                                 !menu.has_next_command,
                                 move |this, _event, _window, cx| {
                                     this.dismiss_terminal_context_menu(cx);
@@ -3604,7 +3703,7 @@ impl TerminalPane {
                                 } else {
                                     "lucide/arrow-left-right.svg"
                                 },
-                                long_line_label.clone(),
+                                long_line_label,
                                 false,
                                 |this, _, _, cx| {
                                     this.toggle_long_line_view(cx);
@@ -3644,7 +3743,7 @@ impl TerminalPane {
                             ))
                             .child(self.render_terminal_context_menu_item(
                                 "lucide/zap.svg",
-                                manage_triggers_label.clone(),
+                                manage_triggers_label,
                                 false,
                                 |this, _event, _window, cx| {
                                     this.request_context_action(
@@ -4542,11 +4641,7 @@ edit:Some(self.render_terminal_context_submenu_trigger(
                         .child(format!("{}/s", stats.writes_per_sec)),
                 )
                 .child(div().text_color(rgb(tokens.ui.divider)).child("·"))
-                .child(
-                    div()
-                        .text_color(rgb(memory_color))
-                        .child(memory_display.clone()),
-                )
+                .child(div().text_color(rgb(memory_color)).child(memory_display))
                 .child(div().text_color(rgb(tokens.ui.divider)).child("·"))
                 .child(
                     div()
@@ -5543,10 +5638,10 @@ edit:Some(self.render_terminal_context_submenu_trigger(
 
 use oxideterm_gpui_background::background_layer as terminal_background_layer;
 
-fn performance_backend_label<'a>(
+fn performance_backend_label(
     kind: TerminalSessionKind,
-    labels: &'a TerminalPerformanceOverlayLabels,
-) -> &'a str {
+    labels: &TerminalPerformanceOverlayLabels,
+) -> &str {
     match kind {
         TerminalSessionKind::LocalPty => &labels.backend_local,
         TerminalSessionKind::SshPty => &labels.backend_ssh,

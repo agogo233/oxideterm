@@ -314,6 +314,13 @@ fn hash_settings_section_layout(
                     .hash(hasher);
             }
         }
+        SettingsTab::Connections => {
+            if section == Some(SettingsSectionId::ConnectionsHostTools) {
+                settings.sidebar_ui.group_host_tools.hash(hasher);
+                settings.sidebar_ui.host_tools_layout.groups.hash(hasher);
+                settings.sidebar_ui.host_tools_layout.hidden.hash(hasher);
+            }
+        }
         SettingsTab::Help => {
             settings.general.effective_offline_mode().hash(hasher);
             // The community toggle expands extra Help rows, so its state is part

@@ -58,6 +58,9 @@ impl SettingsSelectAnchorExt for SettingsSelect {
         match self {
             Self::PluginMarketplaceSort => SelectAnchorId::PluginMarketplaceSort,
             Self::Language => SelectAnchorId::SettingsLanguage,
+            // General and Help never mount together, so they can share this trigger slot.
+            #[cfg(not(target_family = "wasm"))]
+            Self::StartupWorkspaceRestore => SelectAnchorId::SettingsStartupWorkspaceRestore,
             Self::DiagnosticsLogLevel => SelectAnchorId::SettingsDiagnosticsLogLevel,
             Self::AppearanceTheme => SelectAnchorId::SettingsAppearanceTheme,
             Self::AppearanceTerminalTheme => SelectAnchorId::SettingsAppearanceTerminalTheme,
@@ -156,6 +159,8 @@ impl SettingsSelectAnchorExt for SettingsSelect {
             Self::SftpExternalEditConflict => SelectAnchorId::SettingsSftpExternalEditConflict,
             Self::SftpConcurrent => SelectAnchorId::SettingsSftpConcurrent,
             Self::SftpDirectoryParallelism => SelectAnchorId::SettingsSftpDirectoryParallelism,
+            Self::SftpPreviewMaxSize => SelectAnchorId::SettingsSftpPreviewMaxSize,
+            Self::LocalPreviewMaxSize => SelectAnchorId::SettingsLocalPreviewMaxSize,
             Self::SftpConflict => SelectAnchorId::SettingsSftpConflict,
             Self::TerminalSemanticScheme => SelectAnchorId::SettingsTerminalSemanticScheme,
             Self::SemanticSchemeRuleClass(index) => {

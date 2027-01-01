@@ -147,6 +147,7 @@ pub enum SelectAnchorId {
     SettingsLanguage,
     SessionManagerBatchTemplate,
     SessionManagerBatchKeyAuth,
+    SettingsStartupWorkspaceRestore,
     SettingsDiagnosticsLogLevel,
     SettingsAppearanceTheme,
     SettingsAppearanceTerminalTheme,
@@ -250,6 +251,8 @@ pub enum SelectAnchorId {
     SettingsSftpExternalEditConflict,
     SettingsSftpConcurrent,
     SettingsSftpDirectoryParallelism,
+    SettingsSftpPreviewMaxSize,
+    SettingsLocalPreviewMaxSize,
     SettingsSftpConflict,
     SettingsTerminalSemanticScheme,
     SettingsSemanticSchemeRuleClass(usize),
@@ -357,6 +360,7 @@ impl SelectAnchorId {
         matches!(
             self,
             Self::SettingsLanguage
+                | Self::SettingsStartupWorkspaceRestore
                 | Self::SettingsDiagnosticsLogLevel
                 | Self::SettingsAppearanceTheme
                 | Self::SettingsAppearanceTerminalTheme
@@ -433,6 +437,8 @@ impl SelectAnchorId {
                 | Self::SettingsSftpExternalEditConflict
                 | Self::SettingsSftpConcurrent
                 | Self::SettingsSftpDirectoryParallelism
+                | Self::SettingsSftpPreviewMaxSize
+                | Self::SettingsLocalPreviewMaxSize
                 | Self::SettingsSftpConflict
                 | Self::SettingsTerminalSemanticScheme
                 | Self::SettingsSemanticSchemeRuleClass(_)

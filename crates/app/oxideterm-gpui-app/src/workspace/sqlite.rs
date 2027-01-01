@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::*;
-use oxideterm_gpui_settings_view::components::settings_mono_font_family;
-use oxideterm_gpui_sftp::{SftpPane, SftpRemoteId, native::SftpRoutes};
-use oxideterm_gpui_sqlite::{
+use oxideterm_gpui_database::{
     SqliteHostRequest, SqliteWorkbenchEntity, SqliteWorkbenchView, SqliteWorkspaceEnvironment,
 };
+use oxideterm_gpui_settings_view::components::settings_mono_font_family;
+use oxideterm_gpui_sftp::{SftpPane, SftpRemoteId, native::SftpRoutes};
 use oxideterm_sftp::{SftpFileEntry, SftpFileType};
 use oxideterm_sqlite::{
     DatabaseWorker, OpenedDatabase, SnapshotDir, SqliteDatabase, SqliteOpenMode,
@@ -57,7 +57,7 @@ impl WorkspaceApp {
         SqliteWorkspaceEnvironment {
             tokens: self.tokens,
             i18n: self.i18n.clone(),
-            mono_font: settings_mono_font_family(self.settings_store.settings()).into(),
+            mono_font: settings_mono_font_family(self.settings_store.settings()),
             has_background: self.background_surface_active("sqlite"),
         }
     }
@@ -306,6 +306,57 @@ impl WorkspaceApp {
         .detach();
     }
 
+    pub(in crate::workspace) fn open_local_sqlite_preview_active_window(
+        &mut self,
+        path: PathBuf,
+        display_name: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(window_handle) = cx
+            .active_window()
+            .or_else(|| cx.windows().into_iter().next())
+        else {
+            return;
+        };
+        cx.spawn(async move |workspace, cx| {
+            let _ = cx.update_window(window_handle, |_, window, cx| {
+                let _ = workspace.update(cx, |this, cx| {
+                    this.open_sqlite_tab(
+                        path,
+                        Some(display_name),
+                        SqliteOpenMode::ReadOnly,
+                        window,
+                        cx,
+                    );
+                });
+            });
+        })
+        .detach();
+    }
+
+    pub(in crate::workspace) fn open_sftp_file_in_sqlite_active_window(
+        &mut self,
+        pane: SftpPane,
+        file: &SftpFileEntry,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(window_handle) = cx
+            .active_window()
+            .or_else(|| cx.windows().into_iter().next())
+        else {
+            return;
+        };
+        let file = file.clone();
+        cx.spawn(async move |workspace, cx| {
+            let _ = cx.update_window(window_handle, |_, window, cx| {
+                let _ = workspace.update(cx, |this, cx| {
+                    this.open_sftp_file_in_sqlite(pane, &file, window, cx);
+                });
+            });
+        })
+        .detach();
+    }
+
     pub(in crate::workspace) fn open_sftp_file_in_sqlite(
         &mut self,
         pane: SftpPane,
@@ -373,10 +424,7 @@ impl WorkspaceApp {
                     .map_err(|err| err.to_string())?;
                 let temp_dir = SnapshotDir::new(temp_dir);
                 let local_path = temp_dir.path().join(&safe_name);
-                let active_sftp = backend
-                    .acquire_transfer_sftp()
-                    .await
-                    .map_err(|err| err.to_string())?;
+                let active_sftp = backend.acquire_transfer_sftp().await?;
                 // SFTP cannot take a SQLite lock. Reject live journal files and changes
                 // during transfer rather than pairing unrelated main/WAL generations.
                 let check = || async {
@@ -456,6 +504,41 @@ impl WorkspaceApp {
             },
             cx,
         );
+    }
+
+    pub(in crate::workspace) fn mount_database_backend_tab(
+        &mut self,
+        tab_id: TabId,
+        title: String,
+        source_badge: Option<String>,
+        backend: Arc<dyn oxideterm_db_core::DatabaseBackend>,
+        cx: &mut Context<Self>,
+    ) {
+        self.sqlite.entity.update(cx, |state, cx| {
+            state.open_backend_session(tab_id, title.clone(), source_badge, backend, cx);
+        });
+        let env = self.sqlite_environment();
+        self.sqlite.entity.update(cx, |state, cx| {
+            state.sync_environment(env, cx);
+        });
+        let entity = self.sqlite.entity.clone();
+        let view = cx.new(|cx| SqliteWorkbenchView::new(tab_id, entity, cx));
+        self.sqlite.views.insert(tab_id, view);
+        self.insert_tab(
+            Tab {
+                id: tab_id,
+                kind: TabKind::Sqlite,
+                title,
+                title_source: TabTitleSource::Static,
+                root_pane: None,
+                active_pane_id: None,
+            },
+            cx,
+        );
+        self.set_main_window_active_tab(Some(tab_id), cx);
+        self.active_surface = ActiveSurface::Terminal;
+        self.needs_active_pane_focus = false;
+        cx.notify();
     }
 
     pub(in crate::workspace) fn open_sqlite_tab(
@@ -1032,7 +1115,7 @@ impl WorkspaceApp {
                         })
                         .await
                 }
-                Ok(Err(err)) => Err(err.into()),
+                Ok(Err(err)) => Err(err),
                 _ => return,
             };
             let _ = workspace.update(cx, |this, cx| {

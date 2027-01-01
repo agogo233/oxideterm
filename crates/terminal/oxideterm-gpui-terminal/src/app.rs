@@ -179,6 +179,8 @@ pub enum TerminalPaneEvent {
     // CWD payloads stay pane-owned; Workspace only recomputes the active metadata key.
     CurrentDirectoryChanged,
     CommandCompleted,
+    // DEC alternate-screen entry (?1049h / ?47h / ?1047h) signals a full-screen TUI took over.
+    AlternateScreenEntered,
     // Recording contents stay pane-owned; consumers only reschedule visible elapsed chrome.
     RecordingStatusChanged,
     // Session log contents and paths stay pane-owned; consumers only refresh log controls.
@@ -214,6 +216,9 @@ pub enum TerminalPaneEvent {
     ToolbarActionInvoked {
         id: SharedString,
     },
+    // Quick commands requiring parameters, runtime tokens, or multi-line editing
+    // route back to the workspace so dialogs and safety policies stay centralized.
+    QuickCommandRequested(String),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -627,6 +632,7 @@ pub struct TerminalPane {
     selection_highlight_cache: Option<SelectionHighlightCache>,
     preferences: TerminalUiPreferences,
     sheet_corners: oxideterm_gpui_terminal_view::surface::TerminalSheetCorners,
+    native_backdrop: bool,
     settings: TerminalUiSettings,
     theme: TerminalUiTheme,
     theme_transition: Option<TerminalThemeTransition>,
@@ -742,6 +748,7 @@ pub struct TerminalPane {
     command_mark_id_aliases: HashMap<String, String>,
     input_tracker: TerminalInputTracker,
     command_history: SharedTerminalCommandHistory,
+    quick_commands: Arc<[crate::command_facts::TerminalQuickCommandSuggestion]>,
     // Shell integration opens this boundary at a prompt and command submission closes it.
     autosuggest_prompt_active: bool,
     autosuggest_input_start: Option<oxideterm_terminal::TerminalCommandPosition>,
@@ -765,6 +772,7 @@ pub struct TerminalPane {
     bell_flash_started_at: Option<Instant>,
     bell_flash_generation: u64,
     terminal_exited: bool,
+    last_alt_screen: bool,
     crt_power_off_started_at: Option<Instant>,
     ssh_reconnect_state: SshReconnectState,
     discovery_reopen_label: Option<String>,
@@ -831,6 +839,7 @@ pub struct TerminalPane {
     background_image_completion: Option<gpui::Task<()>>,
     bounds: Option<Bounds<Pixels>>,
     viewport_scale_factor_bits: Option<u32>,
+    viewport_gutter_cells: usize,
     last_pty_resize: Option<(usize, usize, u16, u16)>,
     last_pixel_area: Option<(u32, u32)>,
     pending_pty_resize: Option<(usize, usize, u16, u16)>,
@@ -966,7 +975,8 @@ enum SearchReveal {
 #[derive(Clone)]
 struct TerminalSearchCache {
     query: String,
-    content_revision: u64,
+    // Explicit advanced searches remain navigable as output arrives.
+    content_revision: Option<u64>,
     matches: Arc<[oxideterm_terminal::TerminalSearchMatch]>,
 }
 
@@ -1004,7 +1014,10 @@ impl SmoothScrollAnimation {
 
 impl TerminalSearchCache {
     fn is_current(&self, query: &str, content_revision: u64) -> bool {
-        self.query == query && self.content_revision == content_revision
+        self.query == query
+            && self
+                .content_revision
+                .is_none_or(|rev| rev == content_revision)
     }
 }
 
@@ -1890,6 +1903,7 @@ impl TerminalPane {
             command_mark_id_aliases: HashMap::new(),
             input_tracker: TerminalInputTracker::default(),
             command_history: preferences.command_history.clone(),
+            quick_commands: Arc::from([]),
             autosuggest_prompt_active: false,
             autosuggest_input_start: None,
             last_shell_prompt_start_line: None,
@@ -1912,6 +1926,7 @@ impl TerminalPane {
             bell_flash_started_at: None,
             bell_flash_generation: 0,
             terminal_exited: false,
+            last_alt_screen: false,
             crt_power_off_started_at: None,
             ssh_reconnect_state: SshReconnectState::Idle,
             discovery_reopen_label: None,
@@ -1983,6 +1998,7 @@ impl TerminalPane {
             background_image_completion: None,
             bounds: None,
             viewport_scale_factor_bits: None,
+            viewport_gutter_cells: 0,
             last_pty_resize: None,
             last_pixel_area: None,
             pending_pty_resize: None,
@@ -2010,6 +2026,7 @@ impl TerminalPane {
             window_subscriptions,
             preferences,
             sheet_corners: Default::default(),
+            native_backdrop: false,
         };
         pane.sync_terminal_output_events_enabled();
         cx.on_release(|pane, cx| {
@@ -2309,8 +2326,7 @@ impl TerminalPane {
         }
         self.set_horizontal_offset(px(0.0));
         self.horizontal_scrollbar_drag = None;
-        // Timestamp visibility is paint-only. Do not restamp or resize here:
-        // both would make old scrollback look like it was modified at toggle time.
+        self.command_folding.release_snapshot();
         cx.notify();
     }
 
@@ -2322,6 +2338,7 @@ impl TerminalPane {
         self.terminal_line_numbers_enabled = !self.terminal_line_numbers_enabled;
         self.set_horizontal_offset(px(0.0));
         self.horizontal_scrollbar_drag = None;
+        self.command_folding.release_snapshot();
         cx.notify();
     }
 
@@ -2603,6 +2620,19 @@ impl TerminalPane {
         cx.notify();
     }
 
+    pub fn set_quick_commands(
+        &mut self,
+        commands: Arc<[crate::command_facts::TerminalQuickCommandSuggestion]>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.quick_commands == commands {
+            return;
+        }
+        self.quick_commands = commands;
+        self.autosuggest_selected_index = None;
+        cx.notify();
+    }
+
     fn ssh_client_side_history_fallback_active(&self) -> bool {
         self.session_kind == TerminalSessionKind::SshPty
             && self.preferences.ssh_client_side_history_fallback
@@ -2765,8 +2795,52 @@ impl TerminalPane {
         {
             return Vec::new();
         }
-        self.command_history
-            .pane_candidates(&self.input_tracker.value, &mut self.suggestion_cache)
+        let history = self
+            .command_history
+            .pane_candidates(&self.input_tracker.value, &mut self.suggestion_cache);
+        if self.quick_commands.is_empty() {
+            return history;
+        }
+        let quick = crate::command_facts::ranked_quick_command_suggestions(
+            &self.quick_commands,
+            &self.input_tracker.value,
+            8,
+        );
+        crate::command_facts::merge_autosuggest_candidates(quick, history)
+    }
+
+    fn accept_terminal_autosuggest_candidate(
+        &mut self,
+        candidate: &crate::command_facts::TerminalAutosuggestCandidate,
+        from_enter_key: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match &candidate.kind {
+            crate::command_facts::TerminalAutosuggestCandidateKind::History => {
+                let append_enter =
+                    from_enter_key && !self.ssh_client_side_history_fallback_active();
+                self.fill_terminal_autosuggest_command(&candidate.command, append_enter, cx)
+            }
+            crate::command_facts::TerminalAutosuggestCandidateKind::QuickCommand {
+                id,
+                requires_modal,
+                ..
+            } => {
+                if *requires_modal {
+                    // Clear the typed query from the live prompt before opening the
+                    // workspace modal or multi-line command sender.
+                    let _ = self.clear_terminal_autosuggest_input(cx);
+                    self.autosuggest_selected_index = None;
+                    self.close_suggestion_popup();
+                    cx.emit(TerminalPaneEvent::QuickCommandRequested(id.clone()));
+                    cx.notify();
+                    true
+                } else {
+                    // Quick commands always fill without executing to prevent accidental runs.
+                    self.fill_terminal_autosuggest_command(&candidate.command, false, cx)
+                }
+            }
+        }
     }
 
     fn dismiss_terminal_autosuggest(&mut self, cx: &mut Context<Self>) {
@@ -2850,6 +2924,44 @@ impl TerminalPane {
         };
         self.autosuggest_selected_index = None;
         self.autosuggest_dismissed_query = Some(command.to_string());
+        self.send_user_protocol_bytes(&bytes, cx);
+        true
+    }
+
+    fn clear_terminal_autosuggest_input(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.input_tracker.untracked {
+            return false;
+        }
+        let state = self.input_tracker.state();
+        let fallback = self.ssh_client_side_history_fallback_active();
+        let mode = {
+            let terminal = self.terminal.lock();
+            let mode = terminal.mode();
+            if fallback || self.input_tracker.recovered_from_screen {
+                if !self.history_input_available(mode) {
+                    return false;
+                }
+                let snapshot = terminal.snapshot();
+                if fallback && !ssh_history_input_echoed(&snapshot, &self.input_tracker.value) {
+                    return false;
+                }
+                if self.input_tracker.recovered_from_screen {
+                    let confirmed = self
+                        .autosuggest_input_start
+                        .and_then(|start| interactions::terminal_prompt_input(&snapshot, start));
+                    if confirmed.as_deref().map(|text| text.as_str()) != Some(state.value.as_str())
+                    {
+                        return false;
+                    }
+                }
+            }
+            mode
+        };
+        let Some(bytes) = interactions::terminal_autosuggest_clear_bytes(&state, mode) else {
+            return false;
+        };
+        self.autosuggest_selected_index = None;
+        self.autosuggest_dismissed_query = None;
         self.send_user_protocol_bytes(&bytes, cx);
         true
     }
@@ -3207,6 +3319,7 @@ impl TerminalPane {
         theme: TerminalUiTheme,
         background: Option<TerminalBackgroundPreferences>,
         transparent_background: bool,
+        workbench_canvas_tint: bool,
         cx: &mut Context<Self>,
     ) {
         let palette = theme.palette();
@@ -3218,6 +3331,7 @@ impl TerminalPane {
         self.preferences.theme = theme;
         self.preferences.background = background;
         self.preferences.transparent_background = transparent_background;
+        self.preferences.workbench_canvas_tint = workbench_canvas_tint;
         cx.notify();
     }
 
@@ -4141,6 +4255,13 @@ impl TerminalPane {
         self.selection_highlight_cache = None;
         self.memory_stats_dirty = true;
         self.terminal_content_revision = self.terminal_content_revision.wrapping_add(1).max(1);
+        if self
+            .search_pattern
+            .as_ref()
+            .is_some_and(|p| p.is_advanced())
+        {
+            return;
+        }
         self.search_cache = None;
         self.schedule_search_refresh(cx);
     }
@@ -4171,6 +4292,7 @@ impl TerminalPane {
         let Some(pattern) = self.search_pattern.clone() else {
             return;
         };
+        let advanced = pattern.is_advanced();
         let query = query.clone();
         let generation = self.search_generation.load(Ordering::Acquire);
         let cancellation = self.search_generation.clone();
@@ -4190,7 +4312,16 @@ impl TerminalPane {
                 let started = Instant::now();
                 let is_cancelled = || cancellation.load(Ordering::Acquire) != generation;
                 let source = terminal.lock().search_source()?;
-                let matches = source.search_compiled(&pattern, &is_cancelled);
+                let (matches, limited) = if advanced {
+                    let result = source.search(&pattern, &is_cancelled);
+                    if is_cancelled() {
+                        return None;
+                    }
+                    let limited = result.limit_error.is_some();
+                    (source.resolve_search_result(result), limited)
+                } else {
+                    (source.search_compiled(&pattern, &is_cancelled), false)
+                };
                 if is_cancelled() {
                     return None;
                 }
@@ -4198,7 +4329,7 @@ impl TerminalPane {
                 let resolved = source
                     .same_grid(&current)
                     .then(|| Arc::<[TerminalSearchMatch]>::from(matches));
-                Some((resolved, started.elapsed()))
+                Some((resolved, limited, started.elapsed()))
             });
             let result = search_task.await;
             let _ = weak.update(cx, |this, cx| {
@@ -4208,17 +4339,23 @@ impl TerminalPane {
                     return;
                 }
                 this.search_task = None;
-                let Some((matches, elapsed)) = result else {
+                let Some((matches, limited, elapsed)) = result else {
                     return;
                 };
+                this.search_invalid_regex = limited;
                 let Some(matches) = matches else {
-                    this.schedule_search_refresh(cx);
+                    if !advanced {
+                        this.schedule_search_refresh(cx);
+                    } else {
+                        cx.emit(TerminalPaneEvent::SearchStatusChanged);
+                        cx.notify();
+                    }
                     return;
                 };
                 let dirty = this.terminal_content_revision != content_revision;
                 this.search_cache = Some(TerminalSearchCache {
                     query,
-                    content_revision: this.terminal_content_revision,
+                    content_revision: (!advanced).then_some(this.terminal_content_revision),
                     matches: matches.clone(),
                 });
                 this.render_stats.search_micros =
@@ -4241,7 +4378,7 @@ impl TerminalPane {
                 }
                 cx.emit(TerminalPaneEvent::SearchStatusChanged);
                 cx.notify();
-                if dirty {
+                if dirty && !advanced {
                     this.schedule_search_refresh(cx);
                 }
             });
@@ -4927,17 +5064,21 @@ impl TerminalPane {
         // send Ctrl-L or other bytes to the running shell. The emulator and the
         // command fact ledger are both owned by this pane, so keep the mutation
         // on the GPUI entity thread.
-        let snapshot = {
+        let (shell_id, snapshot) = {
             let mut terminal = self.terminal.lock();
-            terminal.clear_buffer();
-            terminal.snapshot_consuming_damage()
+            let shell_id = terminal.clear_buffer_for_shell();
+            (shell_id, terminal.snapshot_consuming_damage())
         };
         self.clear_smooth_scroll_remainder();
         self.snapshot = self.stamp_snapshot(snapshot);
         self.mark_terminal_content_changed(cx);
         self.set_selection(None);
         self.set_search_query(None, None, cx);
-        self.reset_command_marks_for_terminal_reset();
+        if let Some(id) = shell_id {
+            // The backend may have changed focus ahead of the next UI event drain.
+            self.focus_shell(id, cx);
+            self.clear_host_command_marks();
+        }
         cx.notify();
     }
 
@@ -5126,8 +5267,15 @@ impl TerminalPane {
             cx.emit(TerminalPaneEvent::CommandCompleted);
         }
 
+        let alt_screen = mode.contains(TermMode::ALT_SCREEN);
+        let entered_alt_screen = alt_screen && !self.last_alt_screen;
+        self.last_alt_screen = alt_screen;
+        if entered_alt_screen && self.is_presented() {
+            cx.emit(TerminalPaneEvent::AlternateScreenEntered);
+        }
+
         let cleared_command_mark_selection = self.clear_command_mark_selection_for_tui_mode(mode);
-        let cleared_privilege_prompt_hint = if mode.contains(TermMode::ALT_SCREEN) {
+        let cleared_privilege_prompt_hint = if alt_screen {
             // Full-screen applications own the alternate screen and Enter.
             // Clear terminal-local ghost text even when no tracker event fires
             // during the mode transition.
@@ -5832,6 +5980,8 @@ impl TerminalPane {
             TerminalEvent::SessionRestarted => {
                 self.command_fact_ledger.interrupt_audit_commands();
                 self.invalidate_open_marks(TerminalCommandMarkClosedBy::SessionLost);
+                self.mark_window.pending_host_clears = 0;
+                self.mark_window.cleared_alias = None;
                 self.mime_grant = None;
                 self.mime_sender = None;
                 self.program_activity = Default::default();
@@ -6069,7 +6219,10 @@ impl TerminalPane {
                 TerminalEventEffect::default()
             }
             TerminalEvent::ShellIntegration(event) => {
-                if event.kind == oxideterm_terminal::ShellIntegrationEventKind::CommandEnd {
+                let current = self.mark_window.pending_host_clears == 0;
+                if current
+                    && event.kind == oxideterm_terminal::ShellIntegrationEventKind::CommandEnd
+                {
                     // A shell can return in the same read as the last nested echo.
                     if self.mark_window.inference.input.is_some() {
                         let mode = self.terminal.lock().maintenance_mode();
@@ -6078,7 +6231,7 @@ impl TerminalPane {
                     self.retire_inference();
                 }
                 self.autosuggest_input_start = match event.kind {
-                    oxideterm_terminal::ShellIntegrationEventKind::CommandStart => {
+                    oxideterm_terminal::ShellIntegrationEventKind::CommandStart if current => {
                         Some(oxideterm_terminal::TerminalCommandPosition {
                             line: event.line,
                             column: event.col,
@@ -6086,8 +6239,11 @@ impl TerminalPane {
                     }
                     _ => None,
                 };
-                if self.ssh_client_side_history_fallback_active()
-                    || event.kind == oxideterm_terminal::ShellIntegrationEventKind::PromptStart
+                // A delayed prompt redraw must not cancel history navigation
+                // started after the pane requested a clear.
+                if current
+                    && (self.ssh_client_side_history_fallback_active()
+                        || event.kind == oxideterm_terminal::ShellIntegrationEventKind::PromptStart)
                 {
                     self.reset_history_input();
                 }
@@ -6098,7 +6254,7 @@ impl TerminalPane {
                 );
                 match event.kind {
                     oxideterm_terminal::ShellIntegrationEventKind::PromptStart => {
-                        self.last_shell_prompt_start_line = Some(event.line);
+                        self.last_shell_prompt_start_line = current.then_some(event.line);
                     }
                     oxideterm_terminal::ShellIntegrationEventKind::CommandStart => {}
                     oxideterm_terminal::ShellIntegrationEventKind::OutputStart
@@ -6106,7 +6262,8 @@ impl TerminalPane {
                         self.last_shell_prompt_start_line = None;
                     }
                 }
-                if let Some(prompt) = &mut self.ai_command_prompt
+                if current
+                    && let Some(prompt) = &mut self.ai_command_prompt
                     && self
                         .command_fact_ledger
                         .ai_command_status(&prompt.command_id)
@@ -6146,11 +6303,40 @@ impl TerminalPane {
                 TerminalEventEffect::notify()
             }
             TerminalEvent::CommandMark(event) => {
+                if self.mark_window.pending_host_clears != 0
+                    && !matches!(event, TerminalCommandMarkEvent::HostCleared { .. })
+                {
+                    self.record_cleared_command_event(event);
+                    return TerminalEventEffect::default();
+                }
                 if !matches!(event, TerminalCommandMarkEvent::HistoryTrimmed { .. }) {
                     self.materialize_command_origin();
                 }
                 // Command boundaries drive AI ownership even when their visual marks are hidden.
                 match event {
+                    TerminalCommandMarkEvent::HostCleared {
+                        count,
+                        cols,
+                        rows,
+                        prompt_start,
+                        input_start,
+                    } => {
+                        self.mark_window.pending_host_clears =
+                            self.mark_window.pending_host_clears.saturating_sub(count);
+                        if self.mark_window.pending_host_clears != 0 {
+                            return TerminalEventEffect::default();
+                        }
+                        if let Some(submission) = self.mark_window.cleared_submission.take() {
+                            self.command_fact_ledger
+                                .retire_cleared_submission(*submission);
+                        }
+                        self.autosuggest_input_start = input_start;
+                        self.last_shell_prompt_start_line = prompt_start.map(|point| point.line);
+                        self.command_reflow_pending = self
+                            .last_pty_resize
+                            .is_some_and(|(width, height, _, _)| (cols, rows) != (width, height));
+                        self.snapshot_dirty = true;
+                    }
                     TerminalCommandMarkEvent::Bookmark(mark) => {
                         self.command_marks.push(mark);
                         self.trim_command_marks();
@@ -6209,6 +6395,10 @@ impl TerminalPane {
                         self.trim_command_marks();
                     }
                     TerminalCommandMarkEvent::Closed(mut mark) => {
+                        if mark.detached_from_grid() {
+                            self.close_cleared_command(mark);
+                            return TerminalEventEffect::notify();
+                        }
                         if let Some(frontend_command_id) =
                             self.command_mark_id_aliases.get(&mark.command_id).cloned()
                         {
@@ -7053,6 +7243,7 @@ impl TerminalPane {
         }
         self.bounds = Some(bounds);
         self.viewport_scale_factor_bits = Some(scale_factor.to_bits());
+        self.viewport_gutter_cells = self.gutter_cells();
         if self.cast_grid {
             return;
         }
@@ -7101,7 +7292,7 @@ impl TerminalPane {
         let width = terminal_grid_span_for_viewport(
             bounds.size.width,
             cell_width,
-            self.command_mark_gutter_width(),
+            self.timestamp_gutter_width() + self.command_mark_gutter_width(),
         );
         let height =
             (f32::from(bounds.size.height) - TERMINAL_CONTENT_PADDING * 2.0).max(line_height * 2.0);
@@ -7243,15 +7434,28 @@ impl TerminalPane {
             .unwrap_or_else(|| gpui::point(px(0.0), px(0.0)))
     }
 
+    fn gutter_buffer_lines(&self) -> usize {
+        self.snapshot
+            .scrollback_lines
+            .saturating_add(self.snapshot.rows)
+    }
+
+    fn gutter_cells(&self) -> usize {
+        oxideterm_gpui_terminal_view::metrics::terminal_gutter_cells(
+            self.terminal_timestamps_enabled,
+            self.preferences.timestamp_precision,
+            self.terminal_line_numbers_enabled,
+            self.gutter_buffer_lines(),
+        )
+    }
+
     fn timestamp_gutter_width(&self) -> f32 {
         oxideterm_gpui_terminal_view::metrics::terminal_gutter_width(
             &self.metrics,
             self.terminal_timestamps_enabled,
             self.preferences.timestamp_precision,
             self.terminal_line_numbers_enabled,
-            self.snapshot
-                .scrollback_lines
-                .saturating_add(self.snapshot.rows),
+            self.gutter_buffer_lines(),
         )
     }
 
@@ -7260,10 +7464,8 @@ impl TerminalPane {
     }
 
     fn terminal_horizontal_scroll_limit(&self) -> Pixels {
-        self.logical_viewport().map_or_else(
-            || px(self.timestamp_gutter_width()),
-            |view| self.long_line_limit(view),
-        )
+        self.logical_viewport()
+            .map_or(px(0.0), |view| self.long_line_limit(view))
     }
 
     fn command_mark_gutter_width(&self) -> f32 {
@@ -7273,6 +7475,15 @@ impl TerminalPane {
         } else {
             0.0
         }
+    }
+
+    /// Detached windows reuse the same pane but have an opaque native backdrop.
+    pub fn set_native_backdrop(&mut self, enabled: bool) -> bool {
+        if self.native_backdrop == enabled {
+            return false;
+        }
+        self.native_backdrop = enabled;
+        true
     }
 
     pub fn set_sheet_corners(
@@ -7396,8 +7607,8 @@ fn terminal_grid_span_for_viewport(
     left_gutter_width: f32,
 ) -> f32 {
     // Overlay scrollbars never subtract from the PTY grid width.
-    // Timestamp labels are a visual overlay and must not change PTY columns;
-    // toggling them should never reflow scrollback or restamp old rows.
+    // Timestamps, line numbers, and command-fold gutters fit within the viewport;
+    // horizontal overflow is handled explicitly by Long Line View.
     (f32::from(viewport_width) - TERMINAL_CONTENT_PADDING * 2.0 - left_gutter_width)
         .max(cell_width * 2.0)
 }
@@ -8538,7 +8749,13 @@ mod tests {
                 oxideterm_theme::theme_by_id("solarized-light"),
             ));
             pane.update(cx, |pane, cx| {
-                pane.set_appearance(TerminalUiTheme::default(), None, false, cx);
+                pane.set_appearance(
+                    TerminalUiTheme::default(),
+                    None,
+                    false,
+                    !appearance_only,
+                    cx,
+                );
                 let settled = {
                     let mut terminal = pane.terminal.lock();
                     // The cursor row is always damaged, so leave it below the colored row.
@@ -8552,7 +8769,8 @@ mod tests {
                 let mut preferences = pane.preferences.clone();
                 preferences.theme = light.clone();
                 if appearance_only {
-                    pane.set_appearance(light.clone(), None, false, cx);
+                    pane.set_appearance(light.clone(), None, false, appearance_only, cx);
+                    assert_eq!(pane.preferences.workbench_canvas_tint, appearance_only);
                 } else {
                     pane.set_preferences(preferences, cx);
                 }

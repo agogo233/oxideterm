@@ -663,9 +663,9 @@ impl UiMotion {
         Self {
             enabled: true,
             spatial_enabled: true,
-            short_duration_ms: 90,
-            normal_duration_ms: 150,
-            long_duration_ms: 220,
+            short_duration_ms: 95,
+            normal_duration_ms: 160,
+            long_duration_ms: 230,
         }
     }
 
@@ -682,16 +682,16 @@ impl UiMotion {
                 enabled: true,
                 spatial_enabled: false,
                 short_duration_ms: 80,
-                normal_duration_ms: 120,
-                long_duration_ms: 150,
+                normal_duration_ms: 125,
+                long_duration_ms: 170,
             },
             UiMotionProfile::Normal => Self::normal(),
             UiMotionProfile::Fast => Self {
                 enabled: true,
                 spatial_enabled: true,
-                short_duration_ms: 75,
-                normal_duration_ms: 120,
-                long_duration_ms: 175,
+                short_duration_ms: 70,
+                normal_duration_ms: 115,
+                long_duration_ms: 165,
             },
         }
     }
@@ -1392,6 +1392,7 @@ mod tests {
                 "inverted-castle",
                 "obsidian-beast",
                 "twilight-garden",
+                "spring-rice",
                 "baka",
                 "magnetite",
                 "cobalt",

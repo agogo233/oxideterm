@@ -14,7 +14,8 @@ use oxideterm_settings_model::SettingsSectionId;
 use crate::{
     SettingsInput, SettingsSelect,
     components::{SettingsControls, SettingsWindowRequest},
-    conflict_label, file_transfer_protocol_label, sftp_transfer_count_label,
+    conflict_label, file_transfer_protocol_label, preview_max_size_label,
+    sftp_transfer_count_label,
 };
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -280,6 +281,26 @@ impl SettingsControls<'_> {
                 self.sftp_select_control(
                     SettingsSelect::SftpDirectoryParallelism,
                     sftp_transfer_count_label(self.i18n, settings.sftp.directory_parallelism),
+                    cx,
+                ),
+                cx,
+            ),
+            self.setting_row(
+                "settings_view.sftp.preview_max_size",
+                "",
+                self.sftp_select_control(
+                    SettingsSelect::SftpPreviewMaxSize,
+                    preview_max_size_label(settings.sftp.preview_max_size_mb),
+                    cx,
+                ),
+                cx,
+            ),
+            self.setting_row(
+                "settings_view.sftp.local_preview_max_size",
+                "",
+                self.sftp_select_control(
+                    SettingsSelect::LocalPreviewMaxSize,
+                    preview_max_size_label(settings.sftp.local_preview_max_size_mb),
                     cx,
                 ),
                 cx,

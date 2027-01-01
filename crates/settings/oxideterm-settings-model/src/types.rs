@@ -89,6 +89,8 @@ pub enum SettingsKeybindingScopeFilter {
 pub enum SettingsSelect {
     PluginMarketplaceSort,
     Language,
+    #[cfg(not(target_family = "wasm"))]
+    StartupWorkspaceRestore,
     DiagnosticsLogLevel,
     AppearanceTheme,
     AppearanceTerminalTheme,
@@ -171,6 +173,8 @@ pub enum SettingsSelect {
     SftpExternalEditConflict,
     SftpConcurrent,
     SftpDirectoryParallelism,
+    SftpPreviewMaxSize,
+    LocalPreviewMaxSize,
     SftpConflict,
     TerminalSemanticScheme,
     SemanticSchemeRuleClass(usize),

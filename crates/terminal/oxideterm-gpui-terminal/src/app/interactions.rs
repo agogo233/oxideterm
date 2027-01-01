@@ -704,6 +704,12 @@ impl TerminalPane {
                     self.autosuggest_selected_index = None;
                     return false;
                 };
+                if !matches!(
+                    candidate.kind,
+                    crate::command_facts::TerminalAutosuggestCandidateKind::History
+                ) {
+                    return false;
+                }
                 let command = Zeroizing::new(candidate.command.clone());
                 self.remove_terminal_autosuggest_command(&command, cx);
                 true
@@ -713,13 +719,11 @@ impl TerminalPane {
                     // WindTerm leaves the list unselected so Enter keeps the shell's normal meaning.
                     return false;
                 };
-                let Some(candidate) = candidates.get(index) else {
+                let Some(candidate) = candidates.get(index).cloned() else {
                     self.autosuggest_selected_index = None;
                     return false;
                 };
-                let command = Zeroizing::new(candidate.command.clone());
-                let append_enter = !self.ssh_client_side_history_fallback_active();
-                self.fill_terminal_autosuggest_command(&command, append_enter, cx);
+                self.accept_terminal_autosuggest_candidate(&candidate, true, cx);
                 // Failed validation must not turn suggestion acceptance into a plain Enter.
                 self.autosuggest_selected_index = None;
                 cx.notify();
@@ -4334,6 +4338,19 @@ pub(super) fn terminal_autosuggest_edit_bytes(
     Some(bytes)
 }
 
+pub(super) fn terminal_autosuggest_clear_bytes(
+    state: &TerminalAutosuggestInputState,
+    mode: TermMode,
+) -> Option<Zeroizing<Vec<u8>>> {
+    if !state.is_cursor_at_end || state.cursor_index != state.value.len() || state.value.is_empty()
+    {
+        return None;
+    }
+    Some(Zeroizing::new(free_type_current_command_delete_bytes(
+        state, mode,
+    )?))
+}
+
 fn free_type_current_command_delete_bytes(
     input_state: &TerminalAutosuggestInputState,
     mode: TermMode,
@@ -5509,6 +5526,223 @@ mod tests {
             terminal_autosuggest_edit_bytes(&mid_line, "git status", true, TermMode::empty())
                 .is_none()
         );
+    }
+
+    #[gpui::test]
+    fn host_clear_recovers_the_whole_wrapped_history_entry_before_accepting_a_suggestion(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, cx) = cx.add_window_view(|_, _| TerminalScrollTestRoot);
+        let pane = cx.update(|window, cx| {
+            cx.new(|cx| {
+                ssh_history_pane(
+                    TerminalUiPreferences {
+                        command_history: SharedTerminalCommandHistory::from_commands(vec![
+                            "git status".into(),
+                            "echo 123456789012345678 git branch".into(),
+                        ]),
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                )
+            })
+        });
+        pane.update(cx, |pane, cx| {
+            command_frame(pane, b"old\r\n\x1b]133;A\x07$ \x1b]133;B\x07", cx);
+            // The redraw reaches the pane after the user has pressed Up.
+            pane.terminal
+                .lock()
+                .feed_recording_output(b"\r\x1b]133;A\x07$ \x1b]133;B\x07");
+            pane.clear_buffer(cx);
+            pane.observe_autosuggest_input_bytes(b"\x1b[A", cx);
+            // In 24 columns the old input position now points at just "git".
+            {
+                let mut terminal = pane.terminal.lock();
+                terminal.feed_recording_output(b"echo 123456789012345678 git");
+                pane.snapshot = terminal.snapshot();
+            }
+            pane.recover_terminal_autosuggest_input();
+            assert!(pane.terminal_autosuggest_candidates().is_empty());
+            pane.tick(cx);
+            pane.recover_terminal_autosuggest_input();
+            assert_eq!(
+                pane.input_tracker.state().value,
+                "echo 123456789012345678 git"
+            );
+
+            let attempted = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let writes = attempted.clone();
+            pane.set_plugin_input_interceptor(Some(Arc::new(move |bytes, _| {
+                writes.lock().unwrap().push(bytes.to_vec());
+                super::super::TerminalInputInterceptorResult::Suppress
+            })));
+            for key in ["alt-down", "enter"] {
+                assert!(
+                    pane.handle_terminal_autosuggest_key(&gpui::Keystroke::parse(key).unwrap(), cx)
+                );
+            }
+            assert_eq!(*attempted.lock().unwrap(), [b" branch\r".to_vec()]);
+        });
+    }
+
+    #[gpui::test]
+    fn host_clear_rejects_queued_marks_and_reflows_without_losing_command_facts(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, cx) = cx.add_window_view(|_, _| TerminalScrollTestRoot);
+        let pane =
+            cx.update(|window, cx| cx.new(|cx| ssh_history_pane(Default::default(), window, cx)));
+        pane.update(cx, |pane, cx| {
+            {
+                let mut terminal = pane.terminal.lock();
+                terminal.feed_recording_output(
+                    b"\x1b]133;A\x07$ \x1b]133;B\x07first\r\n\x1b]133;C\x07a\r\n\
+                      \x1b]133;D;3\x07\x1b]133;A\x07$ \x1b]133;B\x07",
+                );
+                terminal.resize_with_cell_size(28, 8, 8, 16).unwrap();
+            }
+            pane.clear_buffer(cx);
+            pane.terminal.lock().feed_recording_output(
+                b"second\r\n\x1b]133;C\x07b\r\n\x1b]133;D;4\x07\x1b]133;A\x07$ \x1b]133;B\x07",
+            );
+            // The first acknowledgement is queued. The next two clears coalesce.
+            pane.clear_buffer(cx);
+            pane.clear_buffer(cx);
+            let id = pane
+                .begin_command_mark(
+                    "echo 1",
+                    oxideterm_terminal::TerminalCommandMarkDetectionSource::CommandBar,
+                    cx,
+                )
+                .unwrap();
+            pane.tick(cx);
+            assert_eq!(pane.command_marks().len(), 1);
+            assert_eq!(
+                pane.ai_command_status(&id),
+                Some(crate::TerminalCommandFactStatus::Open)
+            );
+            command_frame(pane, b"echo 1\r\n\x1b]133;C\x071\r\n\x1b]133;D;0\x07", cx);
+            assert_eq!(pane.command_mark_id_at_absolute_line(0), Some(id));
+            assert_eq!(pane.command_marks().len(), 1);
+            let facts = pane.command_facts();
+            let mut results = facts
+                .iter()
+                .map(|f| (f.command.as_deref(), f.exit_code))
+                .collect::<Vec<_>>();
+            results.sort_unstable();
+            assert_eq!(
+                results,
+                [
+                    (Some("echo 1"), Some(0)),
+                    (Some("first"), Some(3)),
+                    (Some("second"), Some(4)),
+                ]
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn host_clear_before_tmux_focus_delivery_spares_the_previous_shell(cx: &mut TestAppContext) {
+        use oxideterm_terminal::TerminalCommandMarkDetectionSource;
+
+        let (_, cx) = cx.add_window_view(|_, _| TerminalScrollTestRoot);
+        let pane =
+            cx.update(|window, cx| cx.new(|cx| ssh_history_pane(Default::default(), window, cx)));
+        pane.update(cx, |pane, cx| {
+            // The backend has returned to the outer shell, but the UI still shows a tmux pane.
+            pane.handle_terminal_event(TerminalEvent::TmuxFocus(42), cx);
+            let id = pane
+                .begin_command_mark("run", TerminalCommandMarkDetectionSource::Ai, cx)
+                .unwrap();
+            pane.clear_buffer(cx);
+            pane.handle_terminal_event(TerminalEvent::TmuxFocus(0), cx);
+            command_frame(pane, b"\x1b]133;A\x07$ \x1b]133;B\x07", cx);
+            pane.handle_terminal_event(TerminalEvent::TmuxFocus(42), cx);
+            assert_eq!(
+                pane.command_marks()
+                    .into_iter()
+                    .map(|mark| mark.command_id)
+                    .collect::<Vec<_>>(),
+                [id]
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn queued_execution_before_clear_cannot_close_a_newer_ai_submission(cx: &mut TestAppContext) {
+        use crate::TerminalCommandFactStatus;
+        use oxideterm_terminal::TerminalCommandMarkDetectionSource;
+
+        let (_, cx) = cx.add_window_view(|_, _| TerminalScrollTestRoot);
+        let pane =
+            cx.update(|window, cx| cx.new(|cx| ssh_history_pane(Default::default(), window, cx)));
+        pane.update(cx, |pane, cx| {
+            command_frame(pane, b"\x1b]133;A\x07$ \x1b]133;B\x07", cx);
+            pane.terminal.lock().feed_recording_output(
+                b"old\r\n\x1b]133;C\x07\x1b]133;D;3\x07\x1b]133;A\x07$ \x1b]133;B\x07",
+            );
+            let id = pane.begin_command_mark("run", TerminalCommandMarkDetectionSource::Ai, cx).unwrap();
+            pane.terminal.lock().feed_recording_output(b"run\r\n\x1b]133;C\x07working\r\n");
+            pane.clear_buffer(cx);
+            command_frame(pane, b"tail\r\n", cx);
+            assert_eq!(pane.ai_command_status(&id), Some(TerminalCommandFactStatus::Open));
+            command_frame(pane, b"\x1b]133;D;7\x07", cx);
+            let facts = pane.command_facts();
+            assert_eq!(facts.len(), 2);
+            let run = facts.iter().find(|fact| fact.client_mark_id == id).unwrap();
+            assert_eq!(run.exit_code, Some(7));
+            assert_eq!(run.closed_by, Some(oxideterm_terminal::TerminalCommandMarkClosedBy::ShellIntegration));
+            assert!(facts.iter().any(|fact| fact.command.as_deref() == Some("old") && fact.exit_code == Some(3)));
+        });
+    }
+
+    #[gpui::test]
+    fn host_clear_finishes_the_original_submission_without_a_visual_mark(cx: &mut TestAppContext) {
+        use crate::TerminalCommandFactStatus;
+        use oxideterm_terminal::{
+            ShellIntegrationLifecycleState, TerminalCommandMarkDetectionSource,
+        };
+
+        let (_, cx) = cx.add_window_view(|_, _| TerminalScrollTestRoot);
+        for queued in [false, true] {
+            let pane = cx
+                .update(|window, cx| cx.new(|cx| ssh_history_pane(Default::default(), window, cx)));
+            pane.update(cx, |pane, cx| {
+                command_frame(pane, b"\x1b]133;A\x07$ \x1b]133;B\x07", cx);
+                let id = pane
+                    .begin_command_mark("run", TerminalCommandMarkDetectionSource::Ai, cx)
+                    .unwrap();
+                pane.terminal
+                    .lock()
+                    .feed_recording_output(b"run\r\n\x1b]133;C\x07working\r\n");
+                if !queued {
+                    pane.tick(cx);
+                    assert_eq!(pane.command_mark_id_at_absolute_line(0), Some(id.clone()));
+                }
+                pane.clear_buffer(cx);
+                command_frame(pane, b"tail\r\n", cx);
+                assert_eq!(
+                    pane.ai_command_status(&id),
+                    Some(TerminalCommandFactStatus::Open)
+                );
+                assert!(pane.command_marks().is_empty());
+                command_frame(pane, b"\x1b]133;D;7\x07", cx);
+                assert_eq!(
+                    pane.shell_integration_status().state,
+                    ShellIntegrationLifecycleState::Closed
+                );
+                assert!(pane.command_marks().is_empty());
+                let facts = pane.command_facts();
+                let [fact] = facts.as_slice() else {
+                    panic!("expected one command fact")
+                };
+                assert_eq!(fact.client_mark_id, id);
+                assert_eq!(fact.status, TerminalCommandFactStatus::Closed);
+                assert_eq!(fact.exit_code, Some(7));
+                assert_eq!(fact.end_global_line, None);
+            });
+        }
     }
 
     #[gpui::test]
@@ -8613,10 +8847,8 @@ mod tests {
             assert_eq!(pane.selected_command_mark_id, None)
         });
         pane.update(cx, |pane, _| {
-            let shift = px(pane.timestamp_gutter_width());
-            pane.horizontal_scroll_offset_px = shift;
             let mut text = row(1.);
-            text.x = pane.content_origin().x + px(pane.terminal_content_padding_x() + 1.) - shift;
+            text.x = pane.content_origin().x + px(pane.terminal_content_padding_x() + 1.);
             assert_eq!(
                 pane.command_at_position(text),
                 Some(pane.command_marks[0].command_id.as_str())

@@ -7358,7 +7358,7 @@ dependencies = [
 
 [[package]]
 name = "oxideterm-cli"
-version = "2.7.0-beta.4"
+version = "2.7.0-beta.5"
 dependencies = [
  "chrono",
  "clap",
@@ -7483,6 +7483,7 @@ dependencies = [
  "serde_yaml",
  "sha1 0.10.7",
  "sha2 0.10.9",
+ "sha3 0.11.0",
  "tar",
  "tempfile",
  "thiserror 2.0.20",
@@ -7493,6 +7494,18 @@ dependencies = [
  "windows-sys 0.61.2",
  "zeroize",
  "zip",
+]
+
+[[package]]
+name = "oxideterm-db-core"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "hex-simd",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
 ]
 
 [[package]]
@@ -7728,7 +7741,7 @@ dependencies = [
 
 [[package]]
 name = "oxideterm-gpui-app"
-version = "2.7.0-beta.4"
+version = "2.7.0-beta.5"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7753,6 +7766,7 @@ dependencies = [
  "oxideterm-cloud-sync",
  "oxideterm-connection-monitor",
  "oxideterm-connections",
+ "oxideterm-db-core",
  "oxideterm-desktop-presence",
  "oxideterm-discovery",
  "oxideterm-docker",
@@ -7768,6 +7782,7 @@ dependencies = [
  "oxideterm-gpui-cloud-sync",
  "oxideterm-gpui-command-sender",
  "oxideterm-gpui-connections",
+ "oxideterm-gpui-database",
  "oxideterm-gpui-editor",
  "oxideterm-gpui-file-manager",
  "oxideterm-gpui-forwards",
@@ -7784,7 +7799,6 @@ dependencies = [
  "oxideterm-gpui-settings-view",
  "oxideterm-gpui-sftp",
  "oxideterm-gpui-shell",
- "oxideterm-gpui-sqlite",
  "oxideterm-gpui-ssh-runtime",
  "oxideterm-gpui-terminal",
  "oxideterm-gpui-terminal-tools",
@@ -7977,6 +7991,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxideterm-gpui-database"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "gpui",
+ "hex-simd",
+ "memchr",
+ "oxideterm-db-core",
+ "oxideterm-editor-syntax",
+ "oxideterm-gpui-datagrid",
+ "oxideterm-gpui-editor",
+ "oxideterm-gpui-ui",
+ "oxideterm-i18n",
+ "oxideterm-sqlite",
+ "oxideterm-theme",
+ "oxideterm-workspace",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "oxideterm-gpui-datagrid"
 version = "0.1.0"
 dependencies = [
@@ -7998,6 +8033,7 @@ dependencies = [
  "oxideterm-gpui-ui",
  "oxideterm-plugin-manifest",
  "oxideterm-theme",
+ "oxideterm-user-regex",
  "regex",
  "serde",
  "serde_json",
@@ -8185,6 +8221,7 @@ dependencies = [
  "tokio-util",
  "windows 0.62.2",
  "x11-dl",
+ "x11rb",
  "zeroize",
 ]
 
@@ -8201,6 +8238,7 @@ dependencies = [
  "oxideterm-ai",
  "oxideterm-audit",
  "oxideterm-connections",
+ "oxideterm-db-core",
  "oxideterm-discovery",
  "oxideterm-editor-syntax",
  "oxideterm-environment",
@@ -8420,25 +8458,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxideterm-gpui-sqlite"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "gpui",
- "hex-simd",
- "memchr",
- "oxideterm-editor-syntax",
- "oxideterm-gpui-datagrid",
- "oxideterm-gpui-editor",
- "oxideterm-gpui-ui",
- "oxideterm-i18n",
- "oxideterm-sqlite",
- "oxideterm-theme",
- "oxideterm-workspace",
- "serde_json",
-]
-
-[[package]]
 name = "oxideterm-gpui-ssh-runtime"
 version = "0.1.0"
 dependencies = [
@@ -8585,7 +8604,7 @@ dependencies = [
 
 [[package]]
 name = "oxideterm-gpui-web"
-version = "2.7.0-beta.4"
+version = "2.7.0-beta.5"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -9267,11 +9286,13 @@ name = "oxideterm-sqlite"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "futures",
  "hex-simd",
  "image",
  "memchr",
  "oxideterm-atomic-file",
+ "oxideterm-db-core",
  "quick-xml 0.39.4",
  "rusqlite",
  "serde",
@@ -9420,6 +9441,7 @@ dependencies = [
  "oxideterm-terminal-engine",
  "oxideterm-terminal-graphics",
  "oxideterm-terminal-model",
+ "oxideterm-user-regex",
  "regex",
  "smallvec",
  "web-time",
@@ -9543,6 +9565,7 @@ dependencies = [
  "criterion",
  "oxideterm-atomic-file",
  "oxideterm-terminal-engine-core",
+ "oxideterm-user-regex",
  "regex",
  "regex-syntax",
  "serde",
@@ -9606,9 +9629,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxideterm-user-regex"
+version = "0.1.0"
+dependencies = [
+ "fancy-regex 0.16.2",
+ "regex",
+ "web-time",
+]
+
+[[package]]
 name = "oxideterm-workspace"
 version = "0.1.0"
 dependencies = [
+ "oxideterm-atomic-file",
+ "serde",
+ "serde_json",
+ "tempfile",
  "tokio",
  "web-time",
 ]

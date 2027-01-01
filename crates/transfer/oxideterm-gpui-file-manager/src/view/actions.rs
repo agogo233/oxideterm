@@ -933,7 +933,11 @@ impl FileManagerView {
                 cx,
             );
         }
-        let work = self.file_manager.read(cx).fs.preview(&entry.path, cx);
+        let work =
+            self.file_manager
+                .read(cx)
+                .fs
+                .preview(&entry.path, self.preview_max_size_bytes, cx);
         let task = work.deliver(self, cx, move |this, preview, cx| {
             this.show_file_preview(entry, preview, cx)
         });
@@ -948,6 +952,18 @@ impl FileManagerView {
         cx: &mut Context<Self>,
     ) {
         match &preview {
+            LocalPreview::Document { path, mime_type }
+                if matches!(
+                    mime_type.as_str(),
+                    "application/vnd.sqlite3" | "application/x-sqlite3"
+                ) =>
+            {
+                let path = path.clone();
+                let name = entry.name;
+                self.close_file_manager_dialog(cx);
+                self.request(FileManagerRequest::OpenSqlitePreview { path, name }, cx);
+                return;
+            }
             LocalPreview::Document { path, mime_type } => {
                 let view =
                     (self.bindings.document)(path, mime_type, self.tokens, self.i18n.clone(), cx);
