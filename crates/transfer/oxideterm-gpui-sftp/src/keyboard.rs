@@ -211,10 +211,11 @@ mod tests {
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(1_500));
         cx.run_until_parked();
-        let state = view.read(cx);
-        assert!(state.type_ahead.is_empty());
-        assert!(state.type_ahead_pane.is_none());
-        assert!(state.type_ahead_task.is_none());
+        view.read_with(cx, |state, _app| {
+            assert!(state.type_ahead.is_empty());
+            assert!(state.type_ahead_pane.is_none());
+            assert!(state.type_ahead_task.is_none());
+        });
     }
 }
 

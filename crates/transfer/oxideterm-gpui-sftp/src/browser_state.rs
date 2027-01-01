@@ -1285,7 +1285,7 @@ mod tests {
         assert!(state.type_ahead_step(SftpPane::Remote, false, 'q'));
         // Engaged (the key was consumed) but no row matches, so the selection
         // stays untouched while the letter survives for the next step.
-        assert_eq!(state.selected_names(SftpPane::Remote), []);
+        assert!(state.selected_names(SftpPane::Remote).is_empty());
         assert_eq!(state.type_ahead, "q");
     }
 
